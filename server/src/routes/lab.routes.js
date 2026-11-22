@@ -2680,7 +2680,12 @@ router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res)
 
     const where = { labId: id };
     if (classId) where.classId = classId;
-    if (sessionId) where.sessionId = sessionId;
+    if (sessionId) {
+        where.OR = [
+            { sessionId },
+            { sessionId: null }
+        ];
+    }
 
     const allocations = await prisma.labChairAllocation.findMany({
         where,
@@ -2703,8 +2708,20 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
     const { id } = req.params;
     const { classId, studentId, chairIdentifier, computerIdentifier, sessionId, academicYearId, stationNumber, batch = 'ALL' } = req.body;
 
-    if (!classId || !studentId || !chairIdentifier) {
-        return res.status(400).json({ success: false, message: 'classId, studentId, and chairIdentifier are required' });
+    if (!classId || !chairIdentifier) {
+        return res.status(400).json({ success: false, message: 'classId and chairIdentifier are required' });
+    }
+
+    // If studentId is null/empty, unassign the chair for this class
+    if (!studentId) {
+        await prisma.labChairAllocation.deleteMany({
+            where: {
+                labId: id,
+                classId,
+                chairIdentifier
+            }
+        });
+        return res.json({ success: true, message: 'Chair unassigned successfully', data: null });
     }
 
     const lab = await prisma.lab.findUnique({ where: { id } });

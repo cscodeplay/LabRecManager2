@@ -19,17 +19,41 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
     let where = { ...(req.user.schoolId && { schoolId: req.user.schoolId }) };
 
     if (sessionId) {
-        // Check if classes exist for this session
-        const count = await prisma.class.count({
-            where: {
-                ...(req.user.schoolId && { schoolId: req.user.schoolId }),
-                academicYearId: sessionId
-            }
-        });
-        if (count > 0) {
-            where.academicYearId = sessionId;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId);
+        let resolvedYearId = null;
+
+        if (isUuid) {
+            resolvedYearId = sessionId;
         } else {
-            // Check if current session has classes
+            // Resolve session name like '2026-2027' or '2026-27' to AcademicYear id
+            const matchedYear = await prisma.academicYear.findFirst({
+                where: {
+                    ...(req.user.schoolId && { schoolId: req.user.schoolId }),
+                    OR: [
+                        { yearLabel: sessionId },
+                        { yearLabel: sessionId.replace('2026-2027', '2026-27') }
+                    ]
+                }
+            });
+            if (matchedYear) {
+                resolvedYearId = matchedYear.id;
+            }
+        }
+
+        if (resolvedYearId) {
+            const count = await prisma.class.count({
+                where: {
+                    ...(req.user.schoolId && { schoolId: req.user.schoolId }),
+                    academicYearId: resolvedYearId
+                }
+            });
+            if (count > 0) {
+                where.academicYearId = resolvedYearId;
+            }
+        }
+
+        if (!where.academicYearId) {
+            // Fallback: Check if current session has classes
             const currentYear = await prisma.academicYear.findFirst({
                 where: {
                     ...(req.user.schoolId && { schoolId: req.user.schoolId }),
