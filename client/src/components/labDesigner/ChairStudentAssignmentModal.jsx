@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
     X, User, Users, Check, Search, Trash2, Sparkles,
-    ShieldCheck, AlertCircle, ArrowRight, RefreshCw
+    ShieldCheck, AlertCircle, ArrowRight, RefreshCw, Monitor, Calendar
 } from 'lucide-react';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
@@ -13,17 +13,23 @@ export default function ChairStudentAssignmentModal({
     onClose,
     labId,
     chair,
+    matchedComputer = null,
+    sessionId = '2026-2027',
+    preSelectedClassId = '',
     onAllocationUpdated
 }) {
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [autoSeating, setAutoSeating] = useState(false);
     const [classes, setClasses] = useState([]);
-    const [selectedClassId, setSelectedClassId] = useState('');
+    const [selectedClassId, setSelectedClassId] = useState(preSelectedClassId || '');
     const [classStudents, setClassStudents] = useState([]);
     const [chairAllocations, setChairAllocations] = useState([]);
     const [searchStudent, setSearchStudent] = useState('');
     const [selectedStudentId, setSelectedStudentId] = useState('');
+    const [selectedComputerIdent, setSelectedComputerIdent] = useState(
+        matchedComputer?.itemNumber || matchedComputer?.label || chair?.computerIdentifier || ''
+    );
 
     const chairIdent = chair?.chairIdentifier || chair?.itemNumber || chair?.label || chair?.invId || '';
 
@@ -33,30 +39,44 @@ export default function ChairStudentAssignmentModal({
         loadInitialData();
     }, [isOpen, labId]);
 
+    useEffect(() => {
+        if (preSelectedClassId) {
+            setSelectedClassId(preSelectedClassId);
+        }
+    }, [preSelectedClassId]);
+
+    useEffect(() => {
+        if (matchedComputer) {
+            setSelectedComputerIdent(matchedComputer.itemNumber || matchedComputer.label || '');
+        }
+    }, [matchedComputer]);
+
     const loadInitialData = async () => {
         setLoading(true);
         try {
-            // Fetch lab's assigned classes and current chair allocations
             const [allocRes, classesRes] = await Promise.all([
                 api.get(`/labs/${labId}/chair-allocations`),
                 api.get('/classes')
             ]);
 
-            const allAllocations = allocRes.data?.data?.allocations || [];
+            const allAllocations = allocRes.data?.data?.allocations || allocRes.data?.allocations || allocRes.data?.data || [];
             setChairAllocations(allAllocations);
 
             const allClasses = classesRes.data?.data?.classes || [];
-            // Filter classes assigned to this lab (or show all if not restricted)
+            // Filter classes assigned to this lab
             const labClasses = allClasses.filter(c => !c.assignedComputerLabId || c.assignedComputerLabId === labId);
             setClasses(labClasses);
 
             if (labClasses.length > 0) {
-                // If current chair has an allocation, pick that class first
-                const existingForChair = allAllocations.find(a => a.chairIdentifier === chairIdent);
-                if (existingForChair && labClasses.some(c => c.id === existingForChair.classId)) {
-                    setSelectedClassId(existingForChair.classId);
-                } else if (!selectedClassId) {
-                    setSelectedClassId(labClasses[0].id);
+                if (preSelectedClassId && labClasses.some(c => c.id === preSelectedClassId)) {
+                    setSelectedClassId(preSelectedClassId);
+                } else {
+                    const existingForChair = allAllocations.find(a => a.chairIdentifier === chairIdent);
+                    if (existingForChair && labClasses.some(c => c.id === existingForChair.classId)) {
+                        setSelectedClassId(existingForChair.classId);
+                    } else if (!selectedClassId) {
+                        setSelectedClassId(labClasses[0].id);
+                    }
                 }
             }
         } catch (error) {
@@ -85,6 +105,9 @@ export default function ChairStudentAssignmentModal({
                 a => a.classId === classId && a.chairIdentifier === chairIdent
             );
             setSelectedStudentId(currentAlloc?.studentId || '');
+            if (currentAlloc?.computerIdentifier) {
+                setSelectedComputerIdent(currentAlloc.computerIdentifier);
+            }
         } catch (error) {
             console.error('Failed to load students for class:', error);
         }
@@ -114,7 +137,7 @@ export default function ChairStudentAssignmentModal({
         );
     }, [classStudents, searchStudent]);
 
-    // Save allocation for selected class & student
+    // Save allocation for selected class & student & computer
     const handleSaveAllocation = async () => {
         if (!selectedClassId) {
             toast.error('Please select a class');
@@ -126,18 +149,20 @@ export default function ChairStudentAssignmentModal({
             const res = await api.post(`/labs/${labId}/chair-allocation`, {
                 classId: selectedClassId,
                 chairIdentifier: chairIdent,
+                computerIdentifier: selectedComputerIdent || null,
+                sessionId,
                 studentId: selectedStudentId || null
             });
 
             toast.success(
                 selectedStudentId
-                    ? `Assigned student to ${chairIdent}!`
+                    ? `Assigned student to ${chairIdent}${selectedComputerIdent ? ` & ${selectedComputerIdent}` : ''}!`
                     : `Unassigned student from ${chairIdent}`,
                 { icon: '🪑' }
             );
 
             // Refresh allocations
-            const updatedAlloc = res.data?.data?.allocation;
+            const updatedAlloc = res.data?.data?.allocation || res.data?.data;
             setChairAllocations(prev => {
                 const filtered = prev.filter(a => !(a.classId === selectedClassId && a.chairIdentifier === chairIdent));
                 return updatedAlloc ? [...filtered, updatedAlloc] : filtered;
@@ -163,10 +188,11 @@ export default function ChairStudentAssignmentModal({
         setAutoSeating(true);
         try {
             const res = await api.post(`/labs/${labId}/auto-seat-allocation`, {
-                classId: selectedClassId
+                classId: selectedClassId,
+                sessionId
             });
 
-            toast.success(res.data?.message || 'Students automatically assigned to chairs!', { icon: '✨' });
+            toast.success(res.data?.message || 'Students automatically assigned to chairs & computers!', { icon: '✨' });
             loadInitialData();
             if (onAllocationUpdated) onAllocationUpdated();
         } catch (error) {
@@ -194,14 +220,14 @@ export default function ChairStudentAssignmentModal({
                         <div>
                             <div className="flex items-center gap-2">
                                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                    Chair Allocation: <span className="font-mono text-emerald-600 dark:text-emerald-400">{chairIdent}</span>
+                                    Workstation Seat Mapping: <span className="font-mono text-emerald-600 dark:text-emerald-400">{chairIdent}</span>
                                 </h3>
                                 <span className="text-2xs uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                                    Inventory Backed
+                                    Session Dependent
                                 </span>
                             </div>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                                1 Student per Class limit. Supports multi-class schedule mapping across periods.
+                                Binds student to chair & computer for the academic session. 1 student per class limit.
                             </p>
                         </div>
                     </div>
@@ -215,27 +241,67 @@ export default function ChairStudentAssignmentModal({
 
                 {/* Body Content */}
                 <div className="p-6 overflow-y-auto flex-1 space-y-5">
+                    {/* Workstation Hardware Pairing Card (Chair + Computer + Session) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
+                        <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-xs font-bold">
+                                🪑
+                            </div>
+                            <div>
+                                <div className="text-3xs uppercase font-bold text-slate-400">Assigned Chair</div>
+                                <div className="text-xs font-bold font-mono text-slate-900 dark:text-white">{chairIdent}</div>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-sky-100 dark:bg-sky-950 text-sky-600 dark:text-sky-400 flex items-center justify-center text-xs font-bold">
+                                <Monitor className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <div className="text-3xs uppercase font-bold text-slate-400">Paired Computer</div>
+                                <input
+                                    type="text"
+                                    placeholder="e.g. CL1-PC-001"
+                                    value={selectedComputerIdent}
+                                    onChange={(e) => setSelectedComputerIdent(e.target.value)}
+                                    className="text-xs font-bold font-mono text-slate-900 dark:text-white bg-transparent border-b border-dashed border-slate-400 dark:border-slate-600 focus:outline-none focus:border-sky-500 w-28"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-purple-100 dark:bg-purple-950 text-purple-600 dark:text-purple-400 flex items-center justify-center text-xs font-bold">
+                                <Calendar className="w-4 h-4" />
+                            </div>
+                            <div>
+                                <div className="text-3xs uppercase font-bold text-slate-400">Academic Session</div>
+                                <div className="text-xs font-bold font-mono text-purple-700 dark:text-purple-300">{sessionId}</div>
+                            </div>
+                        </div>
+                    </div>
+
                     {/* Multi-Class Active Allocations Pill Grid */}
                     {allAssignmentsForThisChair.length > 0 && (
-                        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
-                            <div className="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2 flex items-center gap-1.5">
-                                <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                                Current Active Allocations on <span className="font-mono text-slate-900 dark:text-white">{chairIdent}</span>:
+                        <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+                            <div className="text-2xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                                Active Student Assignments on this Workstation across Scheduled Classes:
                             </div>
                             <div className="flex flex-wrap gap-2">
                                 {allAssignmentsForThisChair.map(a => (
                                     <div
                                         key={a.id}
                                         onClick={() => setSelectedClassId(a.classId)}
-                                        className={`cursor-pointer px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-2 transition-all ${
+                                        className={`cursor-pointer px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-all ${
                                             selectedClassId === a.classId
-                                                ? 'bg-emerald-500 text-white border-emerald-600 shadow-sm'
+                                                ? 'bg-emerald-500 text-white border-emerald-600 shadow-xs'
                                                 : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
                                         }`}
                                     >
                                         <span className="font-semibold">{a.class?.name || 'Class'}:</span>
                                         <span>{a.student?.firstName} {a.student?.lastName}</span>
-                                        {a.student?.rollNumber && <span className="opacity-75 font-mono text-2xs">(#{a.student.rollNumber})</span>}
+                                        {a.student?.rollNumber && <span className="opacity-75 font-mono text-3xs">(#{a.student.rollNumber})</span>}
+                                        {a.computerIdentifier && <span className="font-mono text-3xs opacity-80">• {a.computerIdentifier}</span>}
                                     </div>
                                 ))}
                             </div>
@@ -246,7 +312,7 @@ export default function ChairStudentAssignmentModal({
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
                         <div className="md:col-span-2">
                             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                                Select Assigned Class
+                                Select Active Class
                             </label>
                             <select
                                 className="w-full text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2.5 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
@@ -268,25 +334,26 @@ export default function ChairStudentAssignmentModal({
                                 className="w-full flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-semibold shadow-md shadow-emerald-600/20 disabled:opacity-50 transition-all"
                             >
                                 {autoSeating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                                Auto-Seat Class
+                                Auto-Seat Entire Class
                             </button>
                         </div>
                     </div>
 
-                    {/* Current Student Assigned */}
+                    {/* Currently Assigned Student Banner */}
                     <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 flex items-center justify-between">
                         <div>
-                            <div className="text-2xs uppercase tracking-wider font-bold text-emerald-800 dark:text-emerald-300">
-                                Allocated Student for Selected Class
+                            <div className="text-3xs uppercase tracking-wider font-bold text-emerald-800 dark:text-emerald-300">
+                                Allocated Student for Selected Class ({classes.find(c => c.id === selectedClassId)?.name || 'Class'})
                             </div>
                             <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
                                 {currentAssignment?.student
                                     ? `${currentAssignment.student.firstName} ${currentAssignment.student.lastName}`
-                                    : 'None Assigned (Available)'}
+                                    : 'None Assigned (Seat is Vacant)'}
                             </div>
                             {currentAssignment?.student?.admissionNumber && (
                                 <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
                                     Adm: {currentAssignment.student.admissionNumber} {currentAssignment.student.rollNumber ? `• Roll: ${currentAssignment.student.rollNumber}` : ''}
+                                    {currentAssignment.computerIdentifier ? ` • PC: ${currentAssignment.computerIdentifier}` : ''}
                                 </div>
                             )}
                         </div>
@@ -302,7 +369,7 @@ export default function ChairStudentAssignmentModal({
                         )}
                     </div>
 
-                    {/* Student Picker List */}
+                    {/* Student Selection List */}
                     <div>
                         <div className="flex items-center justify-between mb-2">
                             <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
@@ -326,7 +393,7 @@ export default function ChairStudentAssignmentModal({
                         </div>
 
                         {/* Student selection scroll area */}
-                        <div className="max-h-56 overflow-y-auto space-y-1 border border-slate-200 dark:border-slate-800 rounded-xl p-2 bg-slate-50/50 dark:bg-slate-800/40 divide-y divide-slate-100 dark:divide-slate-800">
+                        <div className="max-h-52 overflow-y-auto space-y-1 border border-slate-200 dark:border-slate-800 rounded-xl p-2 bg-slate-50/50 dark:bg-slate-800/40 divide-y divide-slate-100 dark:divide-slate-800">
                             {filteredStudents.length === 0 ? (
                                 <div className="text-center py-6 text-xs text-slate-500">
                                     No students found for this class.
@@ -334,7 +401,6 @@ export default function ChairStudentAssignmentModal({
                             ) : (
                                 filteredStudents.map((st) => {
                                     const isSelected = selectedStudentId === st.id;
-                                    // Check if this student is already seated at another chair in this class
                                     const otherChairAlloc = chairAllocations.find(
                                         a => a.classId === selectedClassId && a.studentId === st.id && a.chairIdentifier !== chairIdent
                                     );
@@ -345,7 +411,7 @@ export default function ChairStudentAssignmentModal({
                                             onClick={() => setSelectedStudentId(st.id)}
                                             className={`p-2.5 rounded-lg flex items-center justify-between cursor-pointer transition-all ${
                                                 isSelected
-                                                    ? 'bg-emerald-500 text-white font-semibold shadow-sm'
+                                                    ? 'bg-emerald-500 text-white font-semibold shadow-xs'
                                                     : 'hover:bg-slate-200/60 dark:hover:bg-slate-700/60 text-slate-800 dark:text-slate-200'
                                             }`}
                                         >
@@ -399,7 +465,7 @@ export default function ChairStudentAssignmentModal({
                         className="px-5 py-2 text-sm font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20 flex items-center gap-2 transition-all disabled:opacity-50"
                     >
                         {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                        Save Allocation
+                        Save Mapping
                     </button>
                 </div>
             </div>

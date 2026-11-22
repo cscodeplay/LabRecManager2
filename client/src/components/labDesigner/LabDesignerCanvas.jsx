@@ -6,14 +6,14 @@ import {
     RotateCcw, RotateCw, Maximize2, Minimize2, Grid, Magnet,
     Layers, Plus, Check, Save, Download, RefreshCw, X,
     Monitor, Armchair, HardDrive, Wifi, Shield, Box, FileText,
-    Settings, Eye, ChevronRight, AlertCircle, Info, Lock
+    Settings, Eye, ChevronRight, AlertCircle, Info, Lock,
+    Sparkles, DoorOpen, Maximize, UserCheck, Calendar, Sliders
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
 import AlmirahShelfModal from './AlmirahShelfModal';
 import ChairStudentAssignmentModal from './ChairStudentAssignmentModal';
 
-// Cable type color specifications
 const CABLE_COLORS = {
     cat6: { stroke: '#2563eb', label: 'Cat6 UTP', bg: 'bg-blue-500' },
     fiber: { stroke: '#f97316', label: 'Fiber OM3', bg: 'bg-orange-500' },
@@ -24,78 +24,150 @@ export default function LabDesignerCanvas({
     labId,
     labName = 'Computer Lab',
     initialLayout = null,
+    assignedClasses = [],
+    selectedClassId: externalClassId = '',
     onSaveSuccess
 }) {
-    // Canvas View State
-    const [zoom, setZoom] = useState(1);
-    const [pan, setPan] = useState({ x: 80, y: 60 });
+    // 1. Room Physical Boundaries State (Default: 12m length × 8m breadth)
+    const [roomDimensions, setRoomDimensions] = useState(() => {
+        const saved = initialLayout?.roomDimensions;
+        return {
+            lengthMeters: saved?.lengthMeters || 12.0,
+            breadthMeters: saved?.breadthMeters || 8.0,
+            scale: 100 // 1 meter = 100 pixels
+        };
+    });
+
+    // 2. Class & Academic Session Selection State
+    const [classes, setClasses] = useState(assignedClasses || []);
+    const [selectedClassId, setSelectedClassId] = useState(externalClassId || '');
+    const [selectedSessionId, setSelectedSessionId] = useState('2026-2027');
+    const [chairAllocations, setChairAllocations] = useState([]);
+    const [classStudents, setClassStudents] = useState([]);
+
+    // 3. Canvas View State
+    const [zoom, setZoom] = useState(0.85);
+    const [pan, setPan] = useState({ x: 120, y: 70 });
     const [activeTool, setActiveTool] = useState('select'); // 'select' | 'pan' | 'cable'
     const [snapToGrid, setSnapToGrid] = useState(true);
     const [showGrid, setShowGrid] = useState(true);
     const [isPanning, setIsPanning] = useState(false);
     const [panStart, setPanStart] = useState({ x: 0, y: 0 });
 
-    // Inventory & Placement State
+    // 4. Inventory & Placement State (Initially Clean/Empty Floor)
     const [inventory, setInventory] = useState([]);
     const [loadingInventory, setLoadingInventory] = useState(false);
     const [showInventoryDrawer, setShowInventoryDrawer] = useState(false);
     const [activeInventoryTab, setActiveInventoryTab] = useState('all');
 
-    // Layout Elements & Cables
+    // 5. Layout Elements & Cables (Zero dummies - starts empty unless previously saved)
     const [elements, setElements] = useState([]);
     const [cables, setCables] = useState([]);
     const [history, setHistory] = useState([]);
     const [historyIndex, setHistoryIndex] = useState(-1);
 
-    // Selection & Drag State
+    // 6. Selection & Drag State
     const [selectedId, setSelectedId] = useState(null);
     const [selectedCableId, setSelectedCableId] = useState(null);
     const [draggingId, setDraggingId] = useState(null);
     const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-    const [resizingData, setResizingData] = useState(null); // { id, handle, startW, startH, startX, startY }
+    const [resizingData, setResizingData] = useState(null);
 
-    // Cable Connection Wire State
-    const [connectingPort, setConnectingPort] = useState(null); // { elementId, port: 'top'|'bottom'|'left'|'right' }
+    // 7. Cable Connection Wire State
+    const [connectingPort, setConnectingPort] = useState(null);
     const [connectingMousePos, setConnectingMousePos] = useState(null);
 
-    // Modals
+    // 8. Modals
     const [activeAlmirah, setActiveAlmirah] = useState(null);
     const [activeChair, setActiveChair] = useState(null);
     const [saving, setSaving] = useState(false);
+    const [autoSeating, setAutoSeating] = useState(false);
 
     const canvasRef = useRef(null);
 
-    // Load Initial Layout & Inventory
+    // Calculate room dimensions in pixels
+    const roomWidthPx = roomDimensions.lengthMeters * roomDimensions.scale;
+    const roomHeightPx = roomDimensions.breadthMeters * roomDimensions.scale;
+
+    // Load Initial Layout & Real Inventory
     useEffect(() => {
         if (!labId) return;
         loadLayoutAndInventory();
     }, [labId]);
 
+    // Sync external selected class
+    useEffect(() => {
+        if (externalClassId) {
+            setSelectedClassId(externalClassId);
+        }
+    }, [externalClassId]);
+
+    // Load Chair Allocations & Students whenever selectedClassId or selectedSessionId changes
+    useEffect(() => {
+        if (!selectedClassId || !labId) return;
+        loadClassAllocations(selectedClassId);
+    }, [selectedClassId, selectedSessionId, labId]);
+
     const loadLayoutAndInventory = async () => {
         setLoadingInventory(true);
         try {
-            const [layoutRes, invRes] = await Promise.all([
+            const [layoutRes, invRes, classesRes] = await Promise.all([
                 api.get(`/labs/${labId}/layout`),
-                api.get(`/labs/${labId}/inventory-pool`)
+                api.get(`/labs/${labId}/inventory-pool`),
+                api.get('/classes')
             ]);
 
             const layoutData = layoutRes.data?.data?.layoutConfig || initialLayout;
             if (layoutData) {
+                if (layoutData.roomDimensions) {
+                    setRoomDimensions(layoutData.roomDimensions);
+                }
                 const loadedElements = layoutData.elements || [];
                 const loadedCables = layoutData.cables || [];
                 setElements(loadedElements);
                 setCables(loadedCables);
                 setHistory([{ elements: loadedElements, cables: loadedCables }]);
                 setHistoryIndex(0);
+            } else {
+                // Initially empty floor
+                setElements([]);
+                setCables([]);
+                setHistory([{ elements: [], cables: [] }]);
+                setHistoryIndex(0);
             }
 
-            const invPool = invRes.data?.data?.inventory || [];
+            const invPool = invRes.data?.data?.inventory || invRes.data?.data?.items || [];
             setInventory(invPool);
+
+            const allClasses = classesRes.data?.data?.classes || [];
+            const labClasses = allClasses.filter(c => !c.assignedComputerLabId || c.assignedComputerLabId === labId);
+            setClasses(labClasses);
+
+            if (labClasses.length > 0 && !selectedClassId) {
+                setSelectedClassId(labClasses[0].id);
+            }
         } catch (error) {
             console.error('Failed to load lab layout/inventory:', error);
             toast.error('Failed to load lab inventory');
         } finally {
             setLoadingInventory(false);
+        }
+    };
+
+    const loadClassAllocations = async (classId) => {
+        try {
+            const [allocRes, classRes] = await Promise.all([
+                api.get(`/labs/${labId}/chair-allocations`, { params: { classId, sessionId: selectedSessionId } }),
+                api.get(`/classes/${classId}`)
+            ]);
+
+            const allocs = allocRes.data?.data?.allocations || allocRes.data?.allocations || [];
+            setChairAllocations(allocs);
+
+            const cls = classRes.data?.data?.class || classRes.data?.data;
+            setClassStudents(cls?.students || []);
+        } catch (error) {
+            console.error('Failed to load class allocations:', error);
         }
     };
 
@@ -125,7 +197,7 @@ export default function LabDesignerCanvas({
         }
     };
 
-    // Calculate which inventory items are placed on canvas
+    // Calculate placed inventory IDs
     const placedInvIds = useMemo(() => {
         const set = new Set();
         elements.forEach(el => {
@@ -134,6 +206,34 @@ export default function LabDesignerCanvas({
         });
         return set;
     }, [elements]);
+
+    // Active selected class object
+    const activeClass = useMemo(() => {
+        return classes.find(c => c.id === selectedClassId);
+    }, [classes, selectedClassId]);
+
+    // Placed Chairs & Computers Counts
+    const placedStats = useMemo(() => {
+        const chairsCount = elements.filter(el => el.type === 'chair').length;
+        const tablesCount = elements.filter(el => el.type === 'table').length;
+        const pcsCount = elements.filter(el => el.type === 'pc' || el.type === 'laptop').length;
+        const enrolledCount = classStudents.length || 0;
+        const allocatedCount = chairAllocations.length || 0;
+
+        const occupancyRate = chairsCount > 0 ? Math.round((allocatedCount / chairsCount) * 100) : 0;
+        const isOvercapacity = enrolledCount > (chairsCount || 40);
+
+        return {
+            chairsCount,
+            tablesCount,
+            pcsCount,
+            enrolledCount,
+            allocatedCount,
+            occupancyRate,
+            isOvercapacity,
+            vacantCount: Math.max(0, chairsCount - allocatedCount)
+        };
+    }, [elements, classStudents, chairAllocations]);
 
     // Screen to Canvas Coordinates Converter
     const getCanvasCoords = useCallback((clientX, clientY) => {
@@ -156,21 +256,16 @@ export default function LabDesignerCanvas({
         if (!element) return { x: 0, y: 0 };
         const { x, y, width, height } = element;
         switch (port) {
-            case 'top':
-                return { x: x + width / 2, y };
-            case 'bottom':
-                return { x: x + width / 2, y: y + height };
-            case 'left':
-                return { x, y: y + height / 2 };
-            case 'right':
-                return { x: x + width, y: y + height / 2 };
-            default:
-                return { x: x + width / 2, y: y + height / 2 };
+            case 'top': return { x: x + width / 2, y };
+            case 'bottom': return { x: x + width / 2, y: y + height };
+            case 'left': return { x, y: y + height / 2 };
+            case 'right': return { x: x + width, y: y + height / 2 };
+            default: return { x: x + width / 2, y: y + height / 2 };
         }
     }, []);
 
     // -------------------------------------------------------------
-    // Canvas Mouse / Pointer Event Handlers
+    // Pointer / Mouse Event Handlers
     // -------------------------------------------------------------
     const handleCanvasPointerDown = (e) => {
         if (e.button === 1 || activeTool === 'pan' || e.spaceKey) {
@@ -179,15 +274,13 @@ export default function LabDesignerCanvas({
             return;
         }
 
-        // Cancel port connection wire if clicking empty canvas
         if (connectingPort) {
             setConnectingPort(null);
             setConnectingMousePos(null);
             return;
         }
 
-        // Click on background deselects
-        if (e.target === canvasRef.current || e.target.tagName === 'svg' || e.target.classList.contains('canvas-bg')) {
+        if (e.target === canvasRef.current || e.target.classList.contains('canvas-room-floor') || e.target.tagName === 'svg') {
             setSelectedId(null);
             setSelectedCableId(null);
         }
@@ -204,13 +297,11 @@ export default function LabDesignerCanvas({
 
         const mouse = getCanvasCoords(e.clientX, e.clientY);
 
-        // Update active cable dragging line
         if (connectingPort) {
             setConnectingMousePos(mouse);
             return;
         }
 
-        // Resizing Table Handle
         if (resizingData) {
             const { id, handle, startW, startH, startX, startY, origX, origY } = resizingData;
             const deltaX = (mouse.x - startX);
@@ -241,7 +332,6 @@ export default function LabDesignerCanvas({
             return;
         }
 
-        // Dragging Elements
         if (draggingId) {
             const targetEl = elements.find(el => el.id === draggingId);
             if (!targetEl) return;
@@ -256,7 +346,6 @@ export default function LabDesignerCanvas({
                 if (el.id === draggingId) {
                     return { ...el, x: newX, y: newY };
                 }
-                // If moving a table, also move all children attached to this table
                 if (el.parentId === draggingId) {
                     return { ...el, x: el.x + dx, y: el.y + dy };
                 }
@@ -266,18 +355,14 @@ export default function LabDesignerCanvas({
     };
 
     const handleCanvasPointerUp = () => {
-        if (isPanning) {
-            setIsPanning(false);
-        }
+        if (isPanning) setIsPanning(false);
         if (resizingData) {
             setResizingData(null);
             recordHistory(elements, cables);
         }
         if (draggingId) {
-            // Check if dragged PC/laptop or chair should snap to a Table surface
             const dragged = elements.find(el => el.id === draggingId);
-            if (dragged && (dragged.type === 'pc' || dragged.type === 'laptop' || dragged.type === 'tablet')) {
-                // Find table under this device
+            if (dragged && (dragged.type === 'pc' || dragged.type === 'laptop')) {
                 const tables = elements.filter(el => el.type === 'table');
                 const underTable = tables.find(t =>
                     dragged.x >= t.x && dragged.x + dragged.width <= t.x + t.width + 30 &&
@@ -289,7 +374,6 @@ export default function LabDesignerCanvas({
                         el.id === draggingId ? { ...el, parentId: underTable.id } : el
                     ));
                 } else if (dragged.parentId) {
-                    // Detach from previous parent table
                     setElements(prev => prev.map(el =>
                         el.id === draggingId ? { ...el, parentId: null } : el
                     ));
@@ -301,16 +385,15 @@ export default function LabDesignerCanvas({
         }
     };
 
-    // Zoom on wheel
     const handleWheel = (e) => {
         e.preventDefault();
-        const zoomDelta = e.deltaY < 0 ? 1.1 : 0.9;
-        const newZoom = Math.min(Math.max(zoom * zoomDelta, 0.3), 3);
+        const zoomDelta = e.deltaY < 0 ? 1.08 : 0.92;
+        const newZoom = Math.min(Math.max(zoom * zoomDelta, 0.3), 2.5);
         setZoom(newZoom);
     };
 
     // -------------------------------------------------------------
-    // Item Placement from Inventory
+    // Item Placement from Genuine Lab Inventory
     // -------------------------------------------------------------
     const handlePlaceInventoryItem = (item) => {
         if (placedInvIds.has(item.id) || placedInvIds.has(item.itemNumber)) {
@@ -318,43 +401,42 @@ export default function LabDesignerCanvas({
             return;
         }
 
-        // Determine shape dimensions and default styling based on category
         let type = 'table';
         let width = 140;
         let height = 70;
-        let category = item.category?.toLowerCase() || '';
-        let itemNum = item.itemNumber || item.name || '';
+        const itemType = (item.itemType || item.category || '').toLowerCase();
+        const itemNum = (item.itemNumber || item.name || '').toUpperCase();
 
-        if (category.includes('table') || itemNum.includes('-TL-')) {
+        if (itemType.includes('table') || itemNum.includes('-TL-')) {
             type = 'table';
             width = 140;
             height = 70;
-        } else if (category.includes('chair') || itemNum.includes('-CH-')) {
+        } else if (itemType.includes('chair') || itemNum.includes('-CH-')) {
             type = 'chair';
-            width = 44;
-            height = 44;
-        } else if (category.includes('computer') || category.includes('pc') || itemNum.includes('-PC-')) {
+            width = 46;
+            height = 46;
+        } else if (itemType.includes('pc') || itemType.includes('computer') || itemNum.includes('-PC-')) {
             type = 'pc';
             width = 54;
-            height = 46;
-        } else if (category.includes('switch') || itemNum.includes('-SW-')) {
+            height = 48;
+        } else if (itemType.includes('switch') || itemNum.includes('-SW-')) {
             type = 'switch';
             width = 110;
             height = 44;
-        } else if (category.includes('router') || itemNum.includes('-RT-')) {
+        } else if (itemType.includes('router') || itemNum.includes('-RT-')) {
             type = 'router';
             width = 80;
             height = 44;
-        } else if (category.includes('almirah') || itemNum.includes('-AL-')) {
+        } else if (itemType.includes('almirah') || itemNum.includes('-AL-')) {
             type = 'almirah';
             width = 120;
             height = 65;
         }
 
-        // Position at center of visible canvas
+        // Place inside room boundaries
         const centerPos = {
-            x: snap((-pan.x + 400) / zoom),
-            y: snap((-pan.y + 300) / zoom)
+            x: snap(roomWidthPx / 2 - width / 2),
+            y: snap(roomHeightPx / 2 - height / 2)
         };
 
         const newElement = {
@@ -382,25 +464,162 @@ export default function LabDesignerCanvas({
         setElements(nextElements);
         setSelectedId(newElement.id);
         recordHistory(nextElements, cables);
-        toast.success(`Placed ${newElement.label} on canvas!`, { icon: '📍' });
+        toast.success(`Placed ${newElement.label} onto room floor!`, { icon: '📍' });
     };
 
-    // Remove element from canvas (returns to available inventory pool)
+    // Remove element from canvas (returns to inventory)
     const handleDeleteElement = (id) => {
         const toDelete = elements.find(el => el.id === id);
         const nextElements = elements.filter(el => el.id !== id && el.parentId !== id);
-        // Also remove connected cables
         const nextCables = cables.filter(c => c.fromId !== id && c.toId !== id);
 
         setElements(nextElements);
         setCables(nextCables);
         setSelectedId(null);
         recordHistory(nextElements, nextCables);
-        toast.success(`Removed ${toDelete?.label || 'item'} from canvas`, { icon: '🗑️' });
+        toast.success(`Returned ${toDelete?.label || 'item'} to inventory`, { icon: '📦' });
+    };
+
+    // Clear All Placed Elements from Room
+    const handleClearFloor = () => {
+        if (elements.length === 0) return;
+        if (window.confirm('Clear all placed tables, chairs, and computers from the lab floor? They will return to your inventory.')) {
+            setElements([]);
+            setCables([]);
+            setSelectedId(null);
+            recordHistory([], []);
+            toast.success('Lab floor cleared. All items are now in the inventory table.', { icon: '🧹' });
+        }
+    };
+
+    // Quick Action: Place Standard 40-Seat Room Template (4 Rows of 10 Desks, Chairs, PCs)
+    const handlePlaceStandardTemplate = () => {
+        const tables = inventory.filter(i => (i.itemNumber || '').includes('-TL-') || (i.itemType || '').includes('table'));
+        const chairs = inventory.filter(i => (i.itemNumber || '').includes('-CH-') || (i.itemType || '').includes('chair'));
+        const pcs = inventory.filter(i => (i.itemNumber || '').includes('-PC-') || (i.itemType || '').includes('pc'));
+        const almirahs = inventory.filter(i => (i.itemNumber || '').includes('-AL-') || (i.itemType || '').includes('almirah'));
+
+        if (tables.length === 0) {
+            toast.error('No computer tables found in lab inventory');
+            return;
+        }
+
+        const newElements = [];
+        const startX = 80;
+        const startY = 120;
+        const deskW = 100;
+        const deskH = 50;
+        const colSpacing = 110;
+        const rowSpacing = 140;
+
+        // 4 rows of 10 desks
+        let placedCount = 0;
+        for (let row = 0; row < 4; row++) {
+            for (let col = 0; col < 10; col++) {
+                if (placedCount >= 40) break;
+                const idx = placedCount;
+                const tableItem = tables[idx];
+                const chairItem = chairs[idx];
+                const pcItem = pcs[idx];
+
+                if (tableItem) {
+                    const tableId = `el_tbl_${Date.now()}_${idx}`;
+                    const x = startX + col * colSpacing;
+                    const y = startY + row * rowSpacing;
+
+                    // 1. Table
+                    newElements.push({
+                        id: tableId,
+                        invId: tableItem.id,
+                        itemNumber: tableItem.itemNumber,
+                        label: tableItem.itemNumber,
+                        type: 'table',
+                        x,
+                        y,
+                        width: deskW,
+                        height: deskH,
+                        rotation: 0,
+                        parentId: null
+                    });
+
+                    // 2. PC (placed on top of table)
+                    if (pcItem) {
+                        newElements.push({
+                            id: `el_pc_${Date.now()}_${idx}`,
+                            invId: pcItem.id,
+                            itemNumber: pcItem.itemNumber,
+                            label: pcItem.itemNumber,
+                            type: 'pc',
+                            x: x + 25,
+                            y: y + 4,
+                            width: 50,
+                            height: 42,
+                            rotation: 0,
+                            parentId: tableId
+                        });
+                    }
+
+                    // 3. Chair (placed behind table)
+                    if (chairItem) {
+                        newElements.push({
+                            id: `el_ch_${Date.now()}_${idx}`,
+                            invId: chairItem.id,
+                            itemNumber: chairItem.itemNumber,
+                            label: chairItem.itemNumber,
+                            type: 'chair',
+                            x: x + 28,
+                            y: y + deskH + 10,
+                            width: 44,
+                            height: 44,
+                            rotation: 0,
+                            parentId: null
+                        });
+                    }
+                }
+                placedCount++;
+            }
+        }
+
+        // Place Almirahs along back wall
+        if (almirahs[0]) {
+            newElements.push({
+                id: `el_alm_${Date.now()}_0`,
+                invId: almirahs[0].id,
+                itemNumber: almirahs[0].itemNumber,
+                label: almirahs[0].itemNumber,
+                type: 'almirah',
+                x: 80,
+                y: roomHeightPx - 85,
+                width: 120,
+                height: 60,
+                rotation: 0,
+                parentId: null
+            });
+        }
+        if (almirahs[1]) {
+            newElements.push({
+                id: `el_alm_${Date.now()}_1`,
+                invId: almirahs[1].id,
+                itemNumber: almirahs[1].itemNumber,
+                label: almirahs[1].itemNumber,
+                type: 'almirah',
+                x: roomWidthPx - 200,
+                y: roomHeightPx - 85,
+                width: 120,
+                height: 60,
+                rotation: 0,
+                parentId: null
+            });
+        }
+
+        setElements(newElements);
+        setCables([]);
+        recordHistory(newElements, []);
+        toast.success(`Arranged standard 40-seat layout from lab inventory!`, { icon: '🏫' });
     };
 
     // -------------------------------------------------------------
-    // Cable & Port Connection Handling
+    // Cable Port Snapping
     // -------------------------------------------------------------
     const handlePortPointerDown = (e, elementId, port) => {
         e.stopPropagation();
@@ -430,7 +649,6 @@ export default function LabDesignerCanvas({
 
         if (!sourceEl || !targetEl) return;
 
-        // Determine cable type: If router to switch -> Fiber; PC to switch -> Cat6
         const isFiber = (sourceEl.type === 'router' || targetEl.type === 'router');
         const cableType = isFiber ? 'fiber' : 'cat6';
 
@@ -449,7 +667,31 @@ export default function LabDesignerCanvas({
         setConnectingPort(null);
         setConnectingMousePos(null);
         recordHistory(elements, nextCables);
-        toast.success(`Connected ${sourceEl.label} ↔ ${targetEl.label} via ${cableType.toUpperCase()}`, { icon: '🔌' });
+        toast.success(`Connected ${sourceEl.label} ↔ ${targetEl.label}`, { icon: '🔌' });
+    };
+
+    // Auto-seat entire class to placed chairs & computers
+    const handleAutoSeatActive = async () => {
+        if (!selectedClassId) {
+            toast.error('Please select a class first');
+            return;
+        }
+
+        setAutoSeating(true);
+        try {
+            const res = await api.post(`/labs/${labId}/auto-seat-allocation`, {
+                classId: selectedClassId,
+                sessionId: selectedSessionId
+            });
+
+            toast.success(res.data?.message || 'Students allocated to workstations!', { icon: '✨' });
+            loadClassAllocations(selectedClassId);
+        } catch (error) {
+            console.error('Auto seat error:', error);
+            toast.error(error.response?.data?.message || 'Failed to auto-seat class');
+        } finally {
+            setAutoSeating(false);
+        }
     };
 
     // Save Complete Layout to Backend
@@ -457,68 +699,150 @@ export default function LabDesignerCanvas({
         setSaving(true);
         try {
             const layoutConfig = {
+                roomDimensions,
                 elements,
                 cables,
-                canvasBounds: { width: 3000, height: 2000 },
                 updatedAt: new Date().toISOString()
             };
 
             await api.put(`/labs/${labId}/layout`, { layoutConfig });
-            toast.success('Lab capacity layout saved successfully!', { icon: '💾' });
+            toast.success('Lab room dimensions & layout saved successfully!', { icon: '💾' });
             if (onSaveSuccess) onSaveSuccess(layoutConfig);
         } catch (error) {
             console.error('Failed to save layout:', error);
-            toast.error(error.response?.data?.message || 'Failed to save lab layout');
+            toast.error(error.response?.data?.message || 'Failed to save layout');
         } finally {
             setSaving(false);
         }
     };
 
-    // Selected Element Reference
+    // Find allocated student for a chair in the active class & session
+    const getAllocatedStudent = (chairIdent) => {
+        if (!chairIdent) return null;
+        return chairAllocations.find(a => a.chairIdentifier === chairIdent);
+    };
+
     const selectedElement = useMemo(() => {
         return elements.find(el => el.id === selectedId);
     }, [elements, selectedId]);
 
-    // Keyboard Shortcuts
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-
-            if (e.key === 'Delete' || e.key === 'Backspace') {
-                if (selectedId) handleDeleteElement(selectedId);
-                if (selectedCableId) {
-                    const nextCables = cables.filter(c => c.id !== selectedCableId);
-                    setCables(nextCables);
-                    setSelectedCableId(null);
-                    recordHistory(elements, nextCables);
-                    toast.success('Cable removed', { icon: '✂️' });
-                }
-            } else if (e.key === 'v' || e.key === 'V') {
-                setActiveTool('select');
-            } else if (e.key === 'h' || e.key === 'H') {
-                setActiveTool('pan');
-            } else if (e.key === 'c' || e.key === 'C') {
-                setActiveTool('cable');
-            } else if (e.key === 'i' || e.key === 'I') {
-                setShowInventoryDrawer(prev => !prev);
-            } else if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
-                if (e.shiftKey) handleRedo();
-                else handleUndo();
-            } else if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-                e.preventDefault();
-                handleSaveLayout();
-            }
-        };
-
-        window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [selectedId, selectedCableId, elements, cables, historyIndex]);
-
     return (
-        <div className="relative w-full h-[calc(100vh-4rem)] bg-slate-950 overflow-hidden select-none font-sans flex flex-col">
-            {/* 1. TOP FLOATING COMPACT ICON-ONLY TOOLBAR */}
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 p-1.5 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-300">
-                {/* Pointer / Select */}
+        <div className="relative w-full h-[calc(100vh-3.5rem)] bg-slate-950 overflow-hidden select-none font-sans flex flex-col">
+            {/* 1. TOP DEDICATED CONTROL BAR: CLASS SELECTOR, OCCUPANCY METRICS & ROOM DIMENSIONS */}
+            <div className="h-14 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between z-30 select-none gap-4">
+                {/* Left: Active Class & Academic Session Selector */}
+                <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2">
+                        <label className="text-3xs uppercase font-bold text-slate-400">Class:</label>
+                        <select
+                            value={selectedClassId}
+                            onChange={(e) => setSelectedClassId(e.target.value)}
+                            className="text-xs font-semibold rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                        >
+                            {classes.map(c => (
+                                <option key={c.id} value={c.id}>
+                                    {c.name} {c.stream ? `(${c.stream})` : ''}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="flex items-center gap-2 border-l border-slate-800 pl-3">
+                        <label className="text-3xs uppercase font-bold text-slate-400">Session:</label>
+                        <span className="text-xs font-mono font-bold px-2 py-1 rounded bg-slate-800 text-purple-300 border border-slate-700">
+                            {selectedSessionId}
+                        </span>
+                    </div>
+
+                    {/* Auto-Seat Button */}
+                    <button
+                        type="button"
+                        onClick={handleAutoSeatActive}
+                        disabled={autoSeating || !selectedClassId || placedStats.chairsCount === 0}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold text-xs shadow-md shadow-emerald-600/20 disabled:opacity-40 transition-all"
+                    >
+                        {autoSeating ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                        <span>Auto-Seat Class</span>
+                    </button>
+                </div>
+
+                {/* Center: Live Lab Occupancy Status Badge */}
+                <div className="flex items-center gap-3 text-xs font-mono">
+                    <div className={`px-3 py-1.5 rounded-xl border flex items-center gap-2 ${
+                        placedStats.isOvercapacity
+                            ? 'bg-amber-950/50 border-amber-800 text-amber-300'
+                            : 'bg-emerald-950/50 border-emerald-800 text-emerald-300'
+                    }`}>
+                        <UserCheck className="w-4 h-4 text-emerald-400" />
+                        <span>
+                            Occupancy: <strong className="text-white">{placedStats.allocatedCount}</strong> / {placedStats.chairsCount || 40} Seats ({placedStats.occupancyRate}%)
+                        </span>
+                    </div>
+
+                    <div className="hidden lg:flex items-center gap-2 text-slate-400 text-2xs">
+                        <span>Enrolled: <strong className="text-white">{placedStats.enrolledCount}</strong></span>
+                        <span>•</span>
+                        <span>Desks: <strong className="text-white">{placedStats.tablesCount}</strong></span>
+                        <span>•</span>
+                        <span>PCs: <strong className="text-white">{placedStats.pcsCount}</strong></span>
+                        <span>•</span>
+                        <span>Vacant: <strong className="text-emerald-400">{placedStats.vacantCount}</strong></span>
+                    </div>
+                </div>
+
+                {/* Right: Editable Room Dimensions & Inventory Drawer Toggle */}
+                <div className="flex items-center gap-2">
+                    {/* Room Dimension Editor */}
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 text-xs font-mono">
+                        <span className="text-3xs text-slate-400">Room:</span>
+                        <input
+                            type="number"
+                            min="6"
+                            max="30"
+                            step="0.5"
+                            value={roomDimensions.lengthMeters}
+                            onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 12;
+                                setRoomDimensions(prev => ({ ...prev, lengthMeters: val }));
+                            }}
+                            className="w-12 px-1 py-0.5 rounded bg-slate-900 border border-slate-700 text-center font-bold text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            title="Room Length (meters)"
+                        />
+                        <span className="text-slate-500">m ×</span>
+                        <input
+                            type="number"
+                            min="4"
+                            max="20"
+                            step="0.5"
+                            value={roomDimensions.breadthMeters}
+                            onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 8;
+                                setRoomDimensions(prev => ({ ...prev, breadthMeters: val }));
+                            }}
+                            className="w-12 px-1 py-0.5 rounded bg-slate-900 border border-slate-700 text-center font-bold text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            title="Room Breadth (meters)"
+                        />
+                        <span className="text-slate-500">m</span>
+                    </div>
+
+                    {/* Inventory Table Flyout Toggle */}
+                    <button
+                        type="button"
+                        onClick={() => setShowInventoryDrawer(prev => !prev)}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-xs border transition-all ${
+                            showInventoryDrawer
+                                ? 'bg-indigo-600 text-white border-indigo-500 shadow-md shadow-indigo-600/30'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                        }`}
+                    >
+                        <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                        <span>Inventory Pool ({inventory.length - placedInvIds.size} Ready)</span>
+                    </button>
+                </div>
+            </div>
+
+            {/* 2. FLOATING ICON-ONLY TOOLBAR */}
+            <div className="absolute top-18 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 p-1.5 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl text-slate-300">
                 <button
                     type="button"
                     title="Select & Move (V)"
@@ -532,7 +856,6 @@ export default function LabDesignerCanvas({
                     <MousePointer className="w-4 h-4" />
                 </button>
 
-                {/* Pan / Hand */}
                 <button
                     type="button"
                     title="Pan Viewport (H / Space+Drag)"
@@ -546,11 +869,10 @@ export default function LabDesignerCanvas({
                     <Hand className="w-4 h-4" />
                 </button>
 
-                {/* Cable Connector */}
                 <button
                     type="button"
-                    title="Connect Cables (C) - Snap Cat6/Fiber cables between devices"
-                    onClick={() => { setActiveTool('cable'); }}
+                    title="Connect Network Cables (C) - Snap Cat6/Fiber cables"
+                    onClick={() => setActiveTool('cable')}
                     className={`p-2 rounded-xl transition-all ${
                         activeTool === 'cable' || Boolean(connectingPort)
                             ? 'bg-blue-600 text-white shadow-md shadow-blue-500/30'
@@ -562,29 +884,9 @@ export default function LabDesignerCanvas({
 
                 <div className="w-px h-5 bg-slate-800 my-auto" />
 
-                {/* Inventory Drawer Toggle */}
                 <button
                     type="button"
-                    title="Open Inventory Equipment Pool (I)"
-                    onClick={() => setShowInventoryDrawer(prev => !prev)}
-                    className={`p-2 rounded-xl transition-all relative ${
-                        showInventoryDrawer
-                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/30'
-                            : 'hover:bg-slate-800 hover:text-white'
-                    }`}
-                >
-                    <Layers className="w-4 h-4" />
-                    {inventory.length > 0 && (
-                        <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-slate-950 font-bold text-3xs flex items-center justify-center">
-                            {inventory.length - placedInvIds.size}
-                        </span>
-                    )}
-                </button>
-
-                {/* Snap To Grid */}
-                <button
-                    type="button"
-                    title={`Snap to Grid: ${snapToGrid ? 'ON' : 'OFF'}`}
+                    title={`Snap to 20px Grid: ${snapToGrid ? 'ON' : 'OFF'}`}
                     onClick={() => setSnapToGrid(prev => !prev)}
                     className={`p-2 rounded-xl transition-all ${
                         snapToGrid ? 'text-emerald-400 bg-slate-800/80' : 'text-slate-500 hover:bg-slate-800'
@@ -593,10 +895,9 @@ export default function LabDesignerCanvas({
                     <Magnet className="w-4 h-4" />
                 </button>
 
-                {/* Show Grid */}
                 <button
                     type="button"
-                    title={`Toggle Background Grid: ${showGrid ? 'ON' : 'OFF'}`}
+                    title={`Toggle Grid: ${showGrid ? 'ON' : 'OFF'}`}
                     onClick={() => setShowGrid(prev => !prev)}
                     className={`p-2 rounded-xl transition-all ${
                         showGrid ? 'text-emerald-400 bg-slate-800/80' : 'text-slate-500 hover:bg-slate-800'
@@ -607,7 +908,6 @@ export default function LabDesignerCanvas({
 
                 <div className="w-px h-5 bg-slate-800 my-auto" />
 
-                {/* Undo / Redo */}
                 <button
                     type="button"
                     title="Undo (Ctrl+Z)"
@@ -629,7 +929,6 @@ export default function LabDesignerCanvas({
 
                 <div className="w-px h-5 bg-slate-800 my-auto" />
 
-                {/* Zoom In / Out / Reset */}
                 <button
                     type="button"
                     title="Zoom Out (-)"
@@ -644,7 +943,7 @@ export default function LabDesignerCanvas({
                 <button
                     type="button"
                     title="Zoom In (+)"
-                    onClick={() => setZoom(z => Math.min(z * 1.15, 3))}
+                    onClick={() => setZoom(z => Math.min(z * 1.15, 2.5))}
                     className="p-2 rounded-xl text-slate-300 hover:bg-slate-800"
                 >
                     <ZoomIn className="w-4 h-4" />
@@ -652,7 +951,7 @@ export default function LabDesignerCanvas({
                 <button
                     type="button"
                     title="Fit to Screen"
-                    onClick={() => { setZoom(1); setPan({ x: 80, y: 60 }); }}
+                    onClick={() => { setZoom(0.85); setPan({ x: 120, y: 70 }); }}
                     className="p-2 rounded-xl text-slate-300 hover:bg-slate-800"
                 >
                     <Maximize2 className="w-4 h-4" />
@@ -660,10 +959,30 @@ export default function LabDesignerCanvas({
 
                 <div className="w-px h-5 bg-slate-800 my-auto" />
 
-                {/* Save Layout Button */}
+                {/* Quick Templates & Clear */}
                 <button
                     type="button"
-                    title="Save Lab Layout (Ctrl+S)"
+                    title="Place Standard 40-Seat Room Template (4 Rows of 10 Desks & PCs)"
+                    onClick={handlePlaceStandardTemplate}
+                    className="p-2 rounded-xl text-indigo-400 hover:bg-slate-800 hover:text-indigo-300 transition-colors"
+                >
+                    <Sparkles className="w-4 h-4" />
+                </button>
+                <button
+                    type="button"
+                    title="Clear All Placed Items from Room Floor"
+                    onClick={handleClearFloor}
+                    className="p-2 rounded-xl text-rose-400 hover:bg-slate-800 hover:text-rose-300 transition-colors"
+                >
+                    <Trash2 className="w-4 h-4" />
+                </button>
+
+                <div className="w-px h-5 bg-slate-800 my-auto" />
+
+                {/* Save Layout */}
+                <button
+                    type="button"
+                    title="Save Layout (Ctrl+S)"
                     onClick={handleSaveLayout}
                     disabled={saving}
                     className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 disabled:opacity-50 transition-all"
@@ -673,16 +992,7 @@ export default function LabDesignerCanvas({
                 </button>
             </div>
 
-            {/* 2. LAB TITLE & STATS PILL (TOP-LEFT) */}
-            <div className="absolute top-4 left-4 z-20 flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/80 backdrop-blur-md border border-slate-800 text-slate-200 shadow-lg pointer-events-auto">
-                <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-xs font-bold">{labName}</span>
-                <span className="text-3xs text-slate-400 font-mono">
-                    ({elements.length} placed • {cables.length} cables)
-                </span>
-            </div>
-
-            {/* 3. MAIN INTERACTIVE CANVAS VIEWPORT */}
+            {/* 3. MAIN CANVAS VIEWPORT */}
             <div
                 ref={canvasRef}
                 onPointerDown={handleCanvasPointerDown}
@@ -693,440 +1003,445 @@ export default function LabDesignerCanvas({
                     activeTool === 'pan' || isPanning ? 'grab' : activeTool === 'cable' ? 'crosshair' : 'default'
                 } overflow-hidden`}
                 style={{
-                    backgroundColor: '#090d16',
-                    backgroundImage: showGrid
-                        ? `radial-gradient(circle, rgba(255, 255, 255, 0.08) 1px, transparent 1px)`
-                        : 'none',
-                    backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
-                    backgroundPosition: `${pan.x}px ${pan.y}px`
+                    backgroundColor: '#0a0e17'
                 }}
             >
-                {/* Unified Scaled & Panned Canvas Layer */}
+                {/* Scaled & Panned Canvas Layer */}
                 <div
-                    className="absolute origin-top-left pointer-events-none"
+                    className="absolute origin-top-left"
                     style={{
-                        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                        width: '3200px',
-                        height: '2200px'
+                        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
                     }}
                 >
-                    {/* SVG CABLING & WIRE LAYER */}
-                    <svg
-                        className="absolute inset-0 w-full h-full overflow-visible pointer-events-auto"
-                        style={{ zIndex: 5 }}
+                    {/* ======================================================== */}
+                    {/* LAB ROOM ARCHITECTURAL BOUNDARIES & CLEAN WHITE FLOOR    */}
+                    {/* ======================================================== */}
+                    <div
+                        className="canvas-room-floor relative shadow-2xl transition-all"
+                        style={{
+                            width: `${roomWidthPx}px`,
+                            height: `${roomHeightPx}px`,
+                            backgroundColor: '#ffffff', // Clean white background for lab floor!
+                            backgroundImage: showGrid
+                                ? `radial-gradient(circle, rgba(15, 23, 42, 0.12) 1.5px, transparent 1.5px)`
+                                : 'none',
+                            backgroundSize: '20px 20px',
+                            border: '14px solid #1e293b', // Heavy architectural perimeter wall
+                            borderRadius: '4px'
+                        }}
                     >
-                        <defs>
-                            <filter id="glow-cable" x="-20%" y="-20%" width="140%" height="140%">
-                                <feGaussianBlur stdDeviation="3" result="blur" />
-                                <feMerge>
-                                    <feMergeNode in="blur" />
-                                    <feMergeNode in="SourceGraphic" />
-                                </feMerge>
-                            </filter>
-                        </defs>
+                        {/* 1. TOP WALL DIMENSION RULER */}
+                        <div className="absolute -top-10 inset-x-0 flex items-center justify-between text-2xs font-mono font-bold text-slate-400 select-none px-2 pointer-events-none">
+                            <span>◄</span>
+                            <div className="flex-1 border-b border-dashed border-slate-600 mx-2" />
+                            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-white">
+                                {roomDimensions.lengthMeters.toFixed(2)} m (Length)
+                            </span>
+                            <div className="flex-1 border-b border-dashed border-slate-600 mx-2" />
+                            <span>►</span>
+                        </div>
 
-                        {/* Placed Dynamic Bezier Cables */}
-                        {cables.map(cable => {
-                            const fromEl = elements.find(el => el.id === cable.fromId);
-                            const toEl = elements.find(el => el.id === cable.toId);
-                            if (!fromEl || !toEl) return null;
+                        {/* 2. LEFT WALL DIMENSION RULER */}
+                        <div
+                            className="absolute -left-12 inset-y-0 flex flex-col items-center justify-between text-2xs font-mono font-bold text-slate-400 select-none py-2 pointer-events-none"
+                            style={{ width: '40px' }}
+                        >
+                            <span>▲</span>
+                            <div className="flex-1 border-l border-dashed border-slate-600 my-2" />
+                            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-white -rotate-90 whitespace-nowrap">
+                                {roomDimensions.breadthMeters.toFixed(2)} m
+                            </span>
+                            <div className="flex-1 border-l border-dashed border-slate-600 my-2" />
+                            <span>▼</span>
+                        </div>
 
-                            const p1 = getPortCoordinates(fromEl, cable.fromPort);
-                            const p2 = getPortCoordinates(toEl, cable.toPort);
+                        {/* 3. FRONT OF LAB TEACHING ZONE (Whiteboard & Projector) */}
+                        <div className="absolute top-2 inset-x-8 h-12 rounded-xl bg-slate-100 border-2 border-slate-300 flex items-center justify-center gap-3 shadow-xs select-none pointer-events-none">
+                            <Monitor className="w-5 h-5 text-emerald-600" />
+                            <span className="text-xs font-bold text-slate-800 tracking-widest font-mono uppercase">
+                                FRONT OF ROOM • TEACHER PODIUM & INTERACTIVE SCREEN
+                            </span>
+                        </div>
 
-                            // Bezier Curvature
-                            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                            const curvature = Math.min(Math.max(dist * 0.4, 30), 120);
+                        {/* 4. MAIN ENTRANCE DOORWAY (Cutout on Bottom Wall) */}
+                        <div className="absolute -bottom-3.5 left-16 w-24 h-4 bg-white z-20 flex items-center justify-center pointer-events-none">
+                            <span className="text-3xs font-mono font-bold text-emerald-700 uppercase tracking-widest">
+                                MAIN DOOR 🚪
+                            </span>
+                        </div>
 
-                            const normals = {
-                                top: { x: 0, y: -1 },
-                                bottom: { x: 0, y: 1 },
-                                left: { x: -1, y: 0 },
-                                right: { x: 1, y: 0 }
-                            };
+                        {/* Empty Floor Helper (when no elements placed yet) */}
+                        {elements.length === 0 && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 select-none pointer-events-none">
+                                <div className="w-16 h-16 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center text-2xl font-bold mb-3 shadow-sm">
+                                    📐
+                                </div>
+                                <h3 className="text-lg font-bold text-slate-800">
+                                    Clean Lab Floor ({roomDimensions.lengthMeters}m × {roomDimensions.breadthMeters}m)
+                                </h3>
+                                <p className="text-xs text-slate-500 max-w-md mt-1">
+                                    No furniture or computers are placed on the floor yet. Open the <strong>Inventory Pool</strong> drawer to place tables, chairs, PCs, and almirahs, or click <strong>✨ Template</strong> in the toolbar to place the standard 40-seat layout.
+                                </p>
+                            </div>
+                        )}
 
-                            const n1 = normals[cable.fromPort] || { x: 0, y: 1 };
-                            const n2 = normals[cable.toPort] || { x: 0, y: -1 };
+                        {/* ======================================================== */}
+                        {/* SVG CABLING & WIRE LAYER                                */}
+                        {/* ======================================================== */}
+                        <svg
+                            className="absolute inset-0 w-full h-full overflow-visible pointer-events-auto"
+                            style={{ zIndex: 10 }}
+                        >
+                            <defs>
+                                <filter id="glow-cable" x="-20%" y="-20%" width="140%" height="140%">
+                                    <feGaussianBlur stdDeviation="3" result="blur" />
+                                    <feMerge>
+                                        <feMergeNode in="blur" />
+                                        <feMergeNode in="SourceGraphic" />
+                                    </feMerge>
+                                </filter>
+                            </defs>
 
-                            const cp1 = { x: p1.x + n1.x * curvature, y: p1.y + n1.y * curvature };
-                            const cp2 = { x: p2.x + n2.x * curvature, y: p2.y + n2.y * curvature };
+                            {/* Placed Bezier Cables */}
+                            {cables.map(cable => {
+                                const fromEl = elements.find(el => el.id === cable.fromId);
+                                const toEl = elements.find(el => el.id === cable.toId);
+                                if (!fromEl || !toEl) return null;
 
-                            const pathD = `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${p2.x} ${p2.y}`;
-                            const isSelected = selectedCableId === cable.id;
-                            const colorConf = CABLE_COLORS[cable.type] || CABLE_COLORS.cat6;
+                                const p1 = getPortCoordinates(fromEl, cable.fromPort);
+                                const p2 = getPortCoordinates(toEl, cable.toPort);
 
-                            const midX = (p1.x + p2.x) / 2;
-                            const midY = (p1.y + p2.y) / 2;
+                                const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                                const curvature = Math.min(Math.max(dist * 0.4, 30), 120);
 
-                            return (
-                                <g key={cable.id} className="cursor-pointer">
-                                    {/* Transparent hit area */}
+                                const normals = {
+                                    top: { x: 0, y: -1 },
+                                    bottom: { x: 0, y: 1 },
+                                    left: { x: -1, y: 0 },
+                                    right: { x: 1, y: 0 }
+                                };
+
+                                const n1 = normals[cable.fromPort] || { x: 0, y: 1 };
+                                const n2 = normals[cable.toPort] || { x: 0, y: -1 };
+
+                                const cp1 = { x: p1.x + n1.x * curvature, y: p1.y + n1.y * curvature };
+                                const cp2 = { x: p2.x + n2.x * curvature, y: p2.y + n2.y * curvature };
+
+                                const pathD = `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${p2.x} ${p2.y}`;
+                                const isSelected = selectedCableId === cable.id;
+                                const colorConf = CABLE_COLORS[cable.type] || CABLE_COLORS.cat6;
+
+                                const midX = (p1.x + p2.x) / 2;
+                                const midY = (p1.y + p2.y) / 2;
+
+                                return (
+                                    <g key={cable.id} className="cursor-pointer">
+                                        <path
+                                            d={pathD}
+                                            fill="none"
+                                            stroke="transparent"
+                                            strokeWidth={16}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setSelectedCableId(cable.id);
+                                                setSelectedId(null);
+                                            }}
+                                        />
+                                        <path
+                                            d={pathD}
+                                            fill="none"
+                                            stroke={isSelected ? '#38bdf8' : colorConf.stroke}
+                                            strokeWidth={isSelected ? 4 : 2.5}
+                                            filter={isSelected ? 'url(#glow-cable)' : undefined}
+                                        />
+                                        <g
+                                            transform={`translate(${midX}, ${midY})`}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                setSelectedCableId(cable.id);
+                                            }}
+                                        >
+                                            <rect
+                                                x={-35}
+                                                y={-10}
+                                                width={70}
+                                                height={20}
+                                                rx={6}
+                                                fill={isSelected ? '#0369a1' : '#1e293b'}
+                                                stroke={isSelected ? '#38bdf8' : '#475569'}
+                                                strokeWidth={1}
+                                            />
+                                            <text
+                                                x={0}
+                                                y={3}
+                                                textAnchor="middle"
+                                                fill="#f8fafc"
+                                                fontSize={9}
+                                                fontWeight={600}
+                                                fontFamily="monospace"
+                                            >
+                                                {cable.label || colorConf.label}
+                                            </text>
+                                        </g>
+                                    </g>
+                                );
+                            })}
+
+                            {/* Rubber-band Connection Wire */}
+                            {connectingPort && connectingMousePos && (() => {
+                                const sourceEl = elements.find(el => el.id === connectingPort.elementId);
+                                if (!sourceEl) return null;
+                                const p1 = getPortCoordinates(sourceEl, connectingPort.port);
+                                const p2 = connectingMousePos;
+
+                                const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                                const curvature = Math.min(Math.max(dist * 0.45, 25), 120);
+
+                                const normals = {
+                                    top: { x: 0, y: -1 },
+                                    bottom: { x: 0, y: 1 },
+                                    left: { x: -1, y: 0 },
+                                    right: { x: 1, y: 0 }
+                                };
+                                const n1 = normals[connectingPort.port] || { x: 0, y: 1 };
+                                const cp1 = { x: p1.x + n1.x * curvature, y: p1.y + n1.y * curvature };
+                                const liveD = `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${p2.x} ${p2.y}, ${p2.x} ${p2.y}`;
+
+                                return (
                                     <path
-                                        d={pathD}
+                                        d={liveD}
                                         fill="none"
-                                        stroke="transparent"
-                                        strokeWidth={16}
-                                        onClick={(e) => {
+                                        stroke="#eab308"
+                                        strokeWidth={3}
+                                        strokeDasharray="6 4"
+                                        className="pointer-events-none drop-shadow-md"
+                                    />
+                                );
+                            })()}
+                        </svg>
+
+                        {/* ======================================================== */}
+                        {/* FURNITURE & EQUIPMENT ELEMENTS ON WHITE ROOM FLOOR       */}
+                        {/* ======================================================== */}
+                        <div className="absolute inset-0 pointer-events-auto" style={{ zIndex: 15 }}>
+                            {elements.map(el => {
+                                const isSelected = selectedId === el.id;
+                                const allocation = el.type === 'chair' ? getAllocatedStudent(el.label || el.itemNumber) : null;
+                                const seatedStudent = allocation?.student;
+
+                                return (
+                                    <div
+                                        key={el.id}
+                                        id={el.id}
+                                        onPointerDown={(e) => {
+                                            if (activeTool === 'cable') return;
                                             e.stopPropagation();
-                                            setSelectedCableId(cable.id);
-                                            setSelectedId(null);
+                                            setSelectedId(el.id);
+                                            setSelectedCableId(null);
+                                            setDraggingId(el.id);
+                                            const mouse = getCanvasCoords(e.clientX, e.clientY);
+                                            setDragOffset({ x: mouse.x - el.x, y: mouse.y - el.y });
                                         }}
-                                    />
-                                    {/* Visual Cable Line */}
-                                    <path
-                                        d={pathD}
-                                        fill="none"
-                                        stroke={isSelected ? '#38bdf8' : colorConf.stroke}
-                                        strokeWidth={isSelected ? 4 : 2.5}
-                                        filter={isSelected ? 'url(#glow-cable)' : undefined}
-                                        className="transition-colors"
-                                    />
-                                    {/* Cable Label Badge */}
-                                    <g
-                                        transform={`translate(${midX}, ${midY})`}
-                                        onClick={(e) => {
+                                        onDoubleClick={(e) => {
                                             e.stopPropagation();
-                                            setSelectedCableId(cable.id);
+                                            if (el.type === 'almirah') {
+                                                setActiveAlmirah(el);
+                                            } else if (el.type === 'chair') {
+                                                setActiveChair(el);
+                                            }
+                                        }}
+                                        className={`absolute cursor-move select-none transition-shadow ${
+                                            isSelected
+                                                ? 'ring-2 ring-emerald-500 ring-offset-2 shadow-xl z-30'
+                                                : 'hover:ring-1 hover:ring-slate-400'
+                                        }`}
+                                        style={{
+                                            left: `${el.x}px`,
+                                            top: `${el.y}px`,
+                                            width: `${el.width}px`,
+                                            height: `${el.height}px`,
+                                            transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined
                                         }}
                                     >
-                                        <rect
-                                            x={-35}
-                                            y={-10}
-                                            width={70}
-                                            height={20}
-                                            rx={6}
-                                            fill={isSelected ? '#0369a1' : '#1e293b'}
-                                            stroke={isSelected ? '#38bdf8' : '#475569'}
-                                            strokeWidth={1}
-                                        />
-                                        <text
-                                            x={0}
-                                            y={3}
-                                            textAnchor="middle"
-                                            fill="#f8fafc"
-                                            fontSize={9}
-                                            fontWeight={600}
-                                            fontFamily="monospace"
-                                        >
-                                            {cable.label || colorConf.label}
-                                        </text>
-                                    </g>
-                                </g>
-                            );
-                        })}
-
-                        {/* Interactive Dragged Cable Line (Rubber-band Wire) */}
-                        {connectingPort && connectingMousePos && (() => {
-                            const sourceEl = elements.find(el => el.id === connectingPort.elementId);
-                            if (!sourceEl) return null;
-                            const p1 = getPortCoordinates(sourceEl, connectingPort.port);
-                            const p2 = connectingMousePos;
-
-                            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-                            const curvature = Math.min(Math.max(dist * 0.45, 25), 120);
-
-                            const normals = {
-                                top: { x: 0, y: -1 },
-                                bottom: { x: 0, y: 1 },
-                                left: { x: -1, y: 0 },
-                                right: { x: 1, y: 0 }
-                            };
-                            const n1 = normals[connectingPort.port] || { x: 0, y: 1 };
-                            const cp1 = { x: p1.x + n1.x * curvature, y: p1.y + n1.y * curvature };
-                            const liveD = `M ${p1.x} ${p1.y} C ${cp1.x} ${cp1.y}, ${p2.x} ${p2.y}, ${p2.x} ${p2.y}`;
-
-                            return (
-                                <path
-                                    d={liveD}
-                                    fill="none"
-                                    stroke="#eab308"
-                                    strokeWidth={3}
-                                    strokeDasharray="6 4"
-                                    className="pointer-events-none drop-shadow-md"
-                                />
-                            );
-                        })()}
-                    </svg>
-
-                    {/* ELEMENTS LAYER */}
-                    <div className="absolute inset-0 pointer-events-auto" style={{ zIndex: 10 }}>
-                        {elements.map(el => {
-                            const isSelected = selectedId === el.id;
-
-                            return (
-                                <div
-                                    key={el.id}
-                                    id={el.id}
-                                    onPointerDown={(e) => {
-                                        if (activeTool === 'cable') return;
-                                        e.stopPropagation();
-                                        setSelectedId(el.id);
-                                        setSelectedCableId(null);
-                                        setDraggingId(el.id);
-                                        const mouse = getCanvasCoords(e.clientX, e.clientY);
-                                        setDragOffset({ x: mouse.x - el.x, y: mouse.y - el.y });
-                                    }}
-                                    onDoubleClick={(e) => {
-                                        e.stopPropagation();
-                                        if (el.type === 'almirah') {
-                                            setActiveAlmirah(el);
-                                        } else if (el.type === 'chair') {
-                                            setActiveChair(el);
-                                        }
-                                    }}
-                                    className={`absolute cursor-move transition-shadow rounded-lg select-none ${
-                                        isSelected
-                                            ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950 shadow-xl'
-                                            : 'hover:ring-1 hover:ring-slate-500'
-                                    }`}
-                                    style={{
-                                        left: `${el.x}px`,
-                                        top: `${el.y}px`,
-                                        width: `${el.width}px`,
-                                        height: `${el.height}px`,
-                                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined
-                                    }}
-                                >
-                                    {/* RENDER BY ELEMENT TYPE */}
-                                    {el.type === 'table' && (
-                                        <div className="w-full h-full rounded-xl bg-gradient-to-b from-amber-900/40 via-amber-950/70 to-amber-900/40 border-2 border-amber-600/70 shadow-lg flex flex-col justify-between p-2 relative overflow-hidden backdrop-blur-xs">
-                                            {/* Table Wood Surface Texture Lines */}
-                                            <div className="absolute inset-x-0 top-1/2 h-px bg-amber-500/20" />
-                                            <div className="flex items-center justify-between z-10">
-                                                <span className="text-2xs font-mono font-bold text-amber-200 tracking-wider">
-                                                    {el.label || el.itemNumber}
-                                                </span>
-                                                <span className="text-3xs text-amber-400/80 font-mono">
-                                                    {el.width}×{el.height}cm
-                                                </span>
-                                            </div>
-
-                                            <div className="text-center z-10">
-                                                <span className="text-3xs text-amber-300/60 uppercase font-semibold">
-                                                    Computer Desk
-                                                </span>
-                                            </div>
-
-                                            {/* 8-Point Resize Handles (When Table Selected) */}
-                                            {isSelected && (
-                                                <>
-                                                    {['top-left', 'top', 'top-right', 'right', 'bottom-right', 'bottom', 'bottom-left', 'left'].map(handle => {
-                                                        const handlePositions = {
-                                                            'top-left': '-top-1.5 -left-1.5 cursor-nwse-resize',
-                                                            'top': '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
-                                                            'top-right': '-top-1.5 -right-1.5 cursor-nesw-resize',
-                                                            'right': 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize',
-                                                            'bottom-right': '-bottom-1.5 -right-1.5 cursor-nwse-resize',
-                                                            'bottom': '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
-                                                            'bottom-left': '-bottom-1.5 -left-1.5 cursor-nesw-resize',
-                                                            'left': 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize'
-                                                        };
-
-                                                        return (
-                                                            <div
-                                                                key={handle}
-                                                                onPointerDown={(e) => {
-                                                                    e.stopPropagation();
-                                                                    const mouse = getCanvasCoords(e.clientX, e.clientY);
-                                                                    setResizingData({
-                                                                        id: el.id,
-                                                                        handle,
-                                                                        startW: el.width,
-                                                                        startH: el.height,
-                                                                        startX: mouse.x,
-                                                                        startY: mouse.y,
-                                                                        origX: el.x,
-                                                                        origY: el.y
-                                                                    });
-                                                                }}
-                                                                className={`absolute w-3 h-3 bg-white border-2 border-emerald-500 rounded-sm shadow-md z-30 ${handlePositions[handle]}`}
-                                                            />
-                                                        );
-                                                    })}
-                                                </>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {el.type === 'chair' && (
-                                        <div
-                                            onClick={() => setActiveChair(el)}
-                                            className="w-full h-full rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-800 border-2 border-emerald-400/80 shadow-md flex flex-col items-center justify-center p-1 relative text-white group cursor-pointer hover:scale-105 transition-transform"
-                                        >
-                                            <Armchair className="w-4 h-4 text-emerald-100" />
-                                            <span className="text-3xs font-mono font-bold leading-none mt-0.5 text-center">
-                                                {el.label?.replace(/.*-CH-/, 'C') || 'CH'}
-                                            </span>
-                                            {/* Chair Mapping Indicator Tooltip */}
-                                            <div className="absolute -bottom-6 left-1/2 -translate-x-1/2 hidden group-hover:flex items-center px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-3xs font-mono text-emerald-300 whitespace-nowrap z-30 shadow-lg">
-                                                {el.label} (Click to Assign Student)
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {el.type === 'pc' && (
-                                        <div className="w-full h-full rounded-xl bg-gradient-to-br from-slate-800 to-slate-900 border-2 border-sky-500/80 shadow-md flex flex-col items-center justify-center p-1 relative text-sky-300">
-                                            <Monitor className="w-5 h-5 text-sky-400" />
-                                            <span className="text-3xs font-mono font-bold text-white mt-0.5">
-                                                {el.label?.replace(/.*-PC-/, 'PC') || 'PC'}
-                                            </span>
-
-                                            {/* RJ45 Network Connection Port Anchors (Top / Bottom) */}
-                                            {['top', 'bottom', 'left', 'right'].map(port => {
-                                                const portClass = {
-                                                    top: '-top-1.5 left-1/2 -translate-x-1/2',
-                                                    bottom: '-bottom-1.5 left-1/2 -translate-x-1/2',
-                                                    left: 'top-1/2 -left-1.5 -translate-y-1/2',
-                                                    right: 'top-1/2 -right-1.5 -translate-y-1/2'
-                                                }[port];
-
-                                                const isPortActive = connectingPort?.elementId === el.id && connectingPort?.port === port;
-
-                                                return (
-                                                    <div
-                                                        key={port}
-                                                        title={`Connect Port (${port})`}
-                                                        onPointerDown={(e) => handlePortPointerDown(e, el.id, port)}
-                                                        className={`absolute w-3 h-3 rounded-full cursor-crosshair z-20 transition-transform ${portClass} ${
-                                                            isPortActive
-                                                                ? 'bg-amber-400 ring-4 ring-amber-400/40 scale-125'
-                                                                : 'bg-sky-400 hover:scale-125 hover:ring-4 hover:ring-sky-400/40'
-                                                        }`}
-                                                    />
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-
-                                    {el.type === 'switch' && (
-                                        <div className="w-full h-full rounded-xl bg-gradient-to-r from-blue-950 via-slate-900 to-blue-950 border-2 border-blue-500/80 shadow-lg flex items-center justify-between px-2.5 relative text-blue-300">
-                                            <div className="flex items-center gap-1.5">
-                                                <HardDrive className="w-4 h-4 text-blue-400" />
-                                                <div>
-                                                    <div className="text-2xs font-mono font-bold text-white leading-tight">
-                                                        {el.label || 'Switch'}
-                                                    </div>
-                                                    <div className="text-3xs text-blue-400 font-mono">
-                                                        24-Port GbE
-                                                    </div>
+                                        {/* TABLE */}
+                                        {el.type === 'table' && (
+                                            <div className="w-full h-full rounded-xl bg-gradient-to-b from-amber-100 to-amber-200 border-2 border-amber-600 shadow-md flex flex-col justify-between p-1.5 relative overflow-hidden">
+                                                <div className="flex items-center justify-between text-3xs font-mono font-bold text-amber-900">
+                                                    <span>{el.label}</span>
+                                                    <span>{el.width}×{el.height}</span>
                                                 </div>
-                                            </div>
-
-                                            {/* Ports */}
-                                            {['top', 'bottom', 'left', 'right'].map(port => {
-                                                const portClass = {
-                                                    top: '-top-1.5 left-1/2 -translate-x-1/2',
-                                                    bottom: '-bottom-1.5 left-1/2 -translate-x-1/2',
-                                                    left: 'top-1/2 -left-1.5 -translate-y-1/2',
-                                                    right: 'top-1/2 -right-1.5 -translate-y-1/2'
-                                                }[port];
-
-                                                const isPortActive = connectingPort?.elementId === el.id && connectingPort?.port === port;
-
-                                                return (
-                                                    <div
-                                                        key={port}
-                                                        title={`Network Port (${port})`}
-                                                        onPointerDown={(e) => handlePortPointerDown(e, el.id, port)}
-                                                        className={`absolute w-3 h-3 rounded-full cursor-crosshair z-20 transition-transform ${portClass} ${
-                                                            isPortActive
-                                                                ? 'bg-amber-400 ring-4 ring-amber-400/40 scale-125'
-                                                                : 'bg-blue-400 hover:scale-125 hover:ring-4 hover:ring-blue-400/40'
-                                                        }`}
-                                                    />
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-
-                                    {el.type === 'router' && (
-                                        <div className="w-full h-full rounded-xl bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 border-2 border-indigo-500/80 shadow-lg flex items-center justify-between px-2.5 relative text-indigo-300">
-                                            <div className="flex items-center gap-1.5">
-                                                <Wifi className="w-4 h-4 text-indigo-400" />
-                                                <div>
-                                                    <div className="text-2xs font-mono font-bold text-white leading-tight">
-                                                        {el.label || 'Router'}
-                                                    </div>
-                                                    <div className="text-3xs text-indigo-400 font-mono">
-                                                        Fiber Gateway
-                                                    </div>
+                                                <div className="text-center text-3xs text-amber-800 font-semibold uppercase">
+                                                    Desk
                                                 </div>
+
+                                                {/* Resize Handles */}
+                                                {isSelected && (
+                                                    <>
+                                                        {['top-left', 'top', 'top-right', 'right', 'bottom-right', 'bottom', 'bottom-left', 'left'].map(handle => {
+                                                            const handlePositions = {
+                                                                'top-left': '-top-1.5 -left-1.5 cursor-nwse-resize',
+                                                                'top': '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
+                                                                'top-right': '-top-1.5 -right-1.5 cursor-nesw-resize',
+                                                                'right': 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize',
+                                                                'bottom-right': '-bottom-1.5 -right-1.5 cursor-nwse-resize',
+                                                                'bottom': '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
+                                                                'bottom-left': '-bottom-1.5 -left-1.5 cursor-nesw-resize',
+                                                                'left': 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize'
+                                                            };
+                                                            return (
+                                                                <div
+                                                                    key={handle}
+                                                                    onPointerDown={(e) => {
+                                                                        e.stopPropagation();
+                                                                        const mouse = getCanvasCoords(e.clientX, e.clientY);
+                                                                        setResizingData({
+                                                                            id: el.id,
+                                                                            handle,
+                                                                            startW: el.width,
+                                                                            startH: el.height,
+                                                                            startX: mouse.x,
+                                                                            startY: mouse.y,
+                                                                            origX: el.x,
+                                                                            origY: el.y
+                                                                        });
+                                                                    }}
+                                                                    className={`absolute w-3 h-3 bg-white border-2 border-emerald-500 rounded-sm shadow-md z-30 ${handlePositions[handle]}`}
+                                                                />
+                                                            );
+                                                        })}
+                                                    </>
+                                                )}
                                             </div>
+                                        )}
 
-                                            {/* Ports */}
-                                            {['top', 'bottom', 'left', 'right'].map(port => {
-                                                const portClass = {
-                                                    top: '-top-1.5 left-1/2 -translate-x-1/2',
-                                                    bottom: '-bottom-1.5 left-1/2 -translate-x-1/2',
-                                                    left: 'top-1/2 -left-1.5 -translate-y-1/2',
-                                                    right: 'top-1/2 -right-1.5 -translate-y-1/2'
-                                                }[port];
-
-                                                const isPortActive = connectingPort?.elementId === el.id && connectingPort?.port === port;
-
-                                                return (
-                                                    <div
-                                                        key={port}
-                                                        title={`Gateway Uplink Port (${port})`}
-                                                        onPointerDown={(e) => handlePortPointerDown(e, el.id, port)}
-                                                        className={`absolute w-3 h-3 rounded-full cursor-crosshair z-20 transition-transform ${portClass} ${
-                                                            isPortActive
-                                                                ? 'bg-amber-400 ring-4 ring-amber-400/40 scale-125'
-                                                                : 'bg-orange-400 hover:scale-125 hover:ring-4 hover:ring-orange-400/40'
-                                                        }`}
-                                                    />
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-
-                                    {el.type === 'almirah' && (
-                                        <div
-                                            onClick={() => setActiveAlmirah(el)}
-                                            className="w-full h-full rounded-xl bg-gradient-to-b from-slate-700 via-slate-800 to-slate-900 border-2 border-slate-400 shadow-xl flex flex-col justify-between p-2 relative text-slate-200 cursor-pointer hover:border-emerald-400 transition-colors group"
-                                        >
-                                            <div className="flex items-center justify-between">
-                                                <div className="flex items-center gap-1.5">
-                                                    <Box className="w-4 h-4 text-emerald-400" />
-                                                    <span className="text-2xs font-mono font-bold text-white">
-                                                        {el.label || el.itemNumber}
-                                                    </span>
+                                        {/* CHAIR (WITH LIVE STUDENT MAPPING & SESSION BADGE) */}
+                                        {el.type === 'chair' && (
+                                            <div
+                                                onClick={() => setActiveChair(el)}
+                                                className={`w-full h-full rounded-2xl border-2 shadow-md flex flex-col items-center justify-between p-1 relative text-center cursor-pointer transition-all ${
+                                                    seatedStudent
+                                                        ? 'bg-emerald-600 border-emerald-800 text-white shadow-emerald-500/20'
+                                                        : 'bg-slate-700 border-slate-900 text-slate-200 hover:bg-slate-600'
+                                                }`}
+                                            >
+                                                <div className="flex items-center justify-between w-full px-0.5 text-3xs font-mono font-bold leading-none">
+                                                    <span>{el.label?.replace(/.*-CH-/, 'C')}</span>
+                                                    {seatedStudent && (
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-200 animate-pulse" />
+                                                    )}
                                                 </div>
-                                                <Lock className="w-3.5 h-3.5 text-amber-400" />
-                                            </div>
 
-                                            <div className="text-center">
-                                                <span className="text-3xs text-emerald-400 font-semibold uppercase tracking-wider">
+                                                <Armchair className="w-4 h-4 my-auto shrink-0" />
+
+                                                {seatedStudent ? (
+                                                    <div className="w-full text-3xs font-bold truncate leading-tight">
+                                                        {seatedStudent.firstName}
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-3xs opacity-60">Vacant</span>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* COMPUTER / PC (SNAPPED TO TABLE) */}
+                                        {el.type === 'pc' && (
+                                            <div className="w-full h-full rounded-xl bg-slate-900 border-2 border-sky-500 shadow-md flex flex-col items-center justify-center p-1 relative text-sky-300">
+                                                <Monitor className="w-5 h-5 text-sky-400" />
+                                                <span className="text-3xs font-mono font-bold text-white mt-0.5 truncate max-w-full">
+                                                    {el.label?.replace(/.*-PC-/, 'PC') || 'PC'}
+                                                </span>
+
+                                                {/* RJ45 Network Ports */}
+                                                {['top', 'bottom', 'left', 'right'].map(port => {
+                                                    const portClass = {
+                                                        top: '-top-1.5 left-1/2 -translate-x-1/2',
+                                                        bottom: '-bottom-1.5 left-1/2 -translate-x-1/2',
+                                                        left: 'top-1/2 -left-1.5 -translate-y-1/2',
+                                                        right: 'top-1/2 -right-1.5 -translate-y-1/2'
+                                                    }[port];
+                                                    const isPortActive = connectingPort?.elementId === el.id && connectingPort?.port === port;
+
+                                                    return (
+                                                        <div
+                                                            key={port}
+                                                            title={`Connect Port (${port})`}
+                                                            onPointerDown={(e) => handlePortPointerDown(e, el.id, port)}
+                                                            className={`absolute w-3 h-3 rounded-full cursor-crosshair z-20 transition-transform ${portClass} ${
+                                                                isPortActive
+                                                                    ? 'bg-amber-400 ring-4 ring-amber-400/40 scale-125'
+                                                                    : 'bg-sky-400 hover:scale-125 hover:ring-4 hover:ring-sky-400/40'
+                                                            }`}
+                                                        />
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+
+                                        {/* 5-SHELF ALMIRAH */}
+                                        {el.type === 'almirah' && (
+                                            <div
+                                                onClick={() => setActiveAlmirah(el)}
+                                                className="w-full h-full rounded-xl bg-slate-800 border-2 border-slate-600 shadow-xl flex flex-col justify-between p-2 relative text-slate-200 cursor-pointer hover:border-emerald-400 transition-colors group"
+                                            >
+                                                <div className="flex items-center justify-between">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <Box className="w-4 h-4 text-emerald-400" />
+                                                        <span className="text-2xs font-mono font-bold text-white">{el.label}</span>
+                                                    </div>
+                                                    <Lock className="w-3.5 h-3.5 text-amber-400" />
+                                                </div>
+                                                <div className="text-center text-3xs text-emerald-400 font-semibold uppercase">
                                                     5-Shelf Almirah
-                                                </span>
+                                                </div>
+                                                <div className="text-3xs text-slate-400 text-center font-mono">
+                                                    Double-click for shelves
+                                                </div>
                                             </div>
+                                        )}
 
-                                            <div className="flex items-center justify-between text-3xs text-slate-400 font-mono">
-                                                <span>Shelves: {el.shelves?.length || 5}</span>
-                                                <span className="text-emerald-300 group-hover:underline">Double-click</span>
+                                        {/* NETWORK SWITCH */}
+                                        {el.type === 'switch' && (
+                                            <div className="w-full h-full rounded-xl bg-blue-950 border-2 border-blue-500 shadow-lg flex items-center justify-between px-2.5 relative text-blue-300">
+                                                <div className="flex items-center gap-1.5">
+                                                    <HardDrive className="w-4 h-4 text-blue-400" />
+                                                    <span className="text-2xs font-mono font-bold text-white">{el.label}</span>
+                                                </div>
+                                                {['top', 'bottom', 'left', 'right'].map(port => {
+                                                    const portClass = {
+                                                        top: '-top-1.5 left-1/2 -translate-x-1/2',
+                                                        bottom: '-bottom-1.5 left-1/2 -translate-x-1/2',
+                                                        left: 'top-1/2 -left-1.5 -translate-y-1/2',
+                                                        right: 'top-1/2 -right-1.5 -translate-y-1/2'
+                                                    }[port];
+                                                    return (
+                                                        <div
+                                                            key={port}
+                                                            title={`Switch Port (${port})`}
+                                                            onPointerDown={(e) => handlePortPointerDown(e, el.id, port)}
+                                                            className={`absolute w-3 h-3 rounded-full cursor-crosshair z-20 bg-blue-400 hover:scale-125 ${portClass}`}
+                                                        />
+                                                    );
+                                                })}
                                             </div>
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })}
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
                     </div>
                 </div>
             </div>
 
-            {/* 4. FLOATING ELEMENT INSPECTOR & DIMENSIONS BAR (BOTTOM-CENTER) */}
+            {/* 4. FLOATING ELEMENT INSPECTOR (BOTTOM-CENTER) */}
             {selectedElement && (
                 <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-md border border-slate-700 shadow-2xl text-slate-200">
                     <div className="flex items-center gap-2 border-r border-slate-800 pr-3">
-                        <span className="text-xs font-bold text-white font-mono">
-                            {selectedElement.label || selectedElement.itemNumber}
-                        </span>
+                        <span className="text-xs font-bold text-white font-mono">{selectedElement.label}</span>
                         <span className="text-3xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase">
                             {selectedElement.type}
                         </span>
                     </div>
 
-                    {/* Width / Height dimensions */}
                     <div className="flex items-center gap-2 text-xs font-mono">
                         <span className="text-slate-400">W:</span>
                         <input
@@ -1138,7 +1453,7 @@ export default function LabDesignerCanvas({
                                 const val = parseInt(e.target.value, 10) || selectedElement.width;
                                 setElements(prev => prev.map(el => el.id === selectedElement.id ? { ...el, width: val } : el));
                             }}
-                            className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white text-center focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white text-center focus:outline-none"
                         />
                         <span className="text-slate-400">H:</span>
                         <input
@@ -1150,27 +1465,21 @@ export default function LabDesignerCanvas({
                                 const val = parseInt(e.target.value, 10) || selectedElement.height;
                                 setElements(prev => prev.map(el => el.id === selectedElement.id ? { ...el, height: val } : el));
                             }}
-                            className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white text-center focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                            className="w-16 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-white text-center focus:outline-none"
                         />
                     </div>
 
-                    {/* Rotation Handle */}
-                    <div className="flex items-center gap-1 border-l border-slate-800 pl-3">
+                    {selectedElement.type === 'chair' && (
                         <button
                             type="button"
-                            title="Rotate 45°"
-                            onClick={() => {
-                                setElements(prev => prev.map(el =>
-                                    el.id === selectedElement.id ? { ...el, rotation: ((el.rotation || 0) + 45) % 360 } : el
-                                ));
-                            }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                            onClick={() => setActiveChair(selectedElement)}
+                            className="px-2.5 py-1 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors flex items-center gap-1"
                         >
-                            <RotateCw className="w-3.5 h-3.5" />
+                            <Armchair className="w-3 h-3" />
+                            Map Student
                         </button>
-                    </div>
+                    )}
 
-                    {/* Quick Action Button for Almirah or Chair */}
                     {selectedElement.type === 'almirah' && (
                         <button
                             type="button"
@@ -1181,39 +1490,27 @@ export default function LabDesignerCanvas({
                             Open Shelves
                         </button>
                     )}
-                    {selectedElement.type === 'chair' && (
-                        <button
-                            type="button"
-                            onClick={() => setActiveChair(selectedElement)}
-                            className="px-2.5 py-1 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors flex items-center gap-1"
-                        >
-                            <Armchair className="w-3 h-3" />
-                            Assign Student
-                        </button>
-                    )}
 
-                    {/* Delete Element */}
                     <button
                         type="button"
-                        title="Remove from Canvas (Del)"
+                        title="Return to Inventory"
                         onClick={() => handleDeleteElement(selectedElement.id)}
-                        className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-950/60 transition-colors ml-2"
+                        className="p-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-950/60 transition-colors"
                     >
                         <Trash2 className="w-4 h-4" />
                     </button>
                 </div>
             )}
 
-            {/* 5. INVENTORY DRAWER (FLYOUT PANEL) */}
+            {/* 5. INVENTORY DRAWER TABLE (REAL EQUIPMENT POOL) */}
             {showInventoryDrawer && (
                 <div className="absolute top-16 right-4 bottom-6 w-96 z-40 bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-700/80 shadow-2xl flex flex-col overflow-hidden animate-slideLeft">
-                    {/* Drawer Header */}
                     <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900">
                         <div className="flex items-center gap-2">
                             <Layers className="w-5 h-5 text-indigo-400" />
                             <div>
-                                <h4 className="text-sm font-bold text-white">Lab Inventory Pool</h4>
-                                <p className="text-3xs text-slate-400">Strictly placed from lab's asset registry</p>
+                                <h4 className="text-sm font-bold text-white">Lab Inventory Table</h4>
+                                <p className="text-3xs text-slate-400">Genuine items strictly backed by lab_items</p>
                             </div>
                         </div>
                         <button
@@ -1225,7 +1522,7 @@ export default function LabDesignerCanvas({
                         </button>
                     </div>
 
-                    {/* Category Filter Pills */}
+                    {/* Filter Pills */}
                     <div className="flex gap-1.5 px-4 py-2 border-b border-slate-800 bg-slate-950/50 overflow-x-auto">
                         {['all', 'table', 'chair', 'pc', 'network', 'almirah'].map(cat => (
                             <button
@@ -1243,22 +1540,22 @@ export default function LabDesignerCanvas({
                         ))}
                     </div>
 
-                    {/* Inventory Item List */}
+                    {/* Inventory Table Items */}
                     <div className="p-4 overflow-y-auto flex-1 space-y-2">
                         {loadingInventory ? (
                             <div className="py-12 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
                                 <RefreshCw className="w-5 h-5 animate-spin text-indigo-400" />
-                                Loading lab inventory...
+                                Loading real lab inventory...
                             </div>
                         ) : inventory.length === 0 ? (
                             <div className="py-12 text-center text-xs text-slate-500">
-                                No inventory items found for this lab.
+                                No items found in this lab's inventory registry.
                             </div>
                         ) : (
                             inventory
                                 .filter(item => {
                                     if (activeInventoryTab === 'all') return true;
-                                    const cat = (item.category || '').toLowerCase();
+                                    const cat = (item.itemType || item.category || '').toLowerCase();
                                     const num = (item.itemNumber || '').toLowerCase();
                                     if (activeInventoryTab === 'table') return cat.includes('table') || num.includes('-tl-');
                                     if (activeInventoryTab === 'chair') return cat.includes('chair') || num.includes('-ch-');
@@ -1296,10 +1593,10 @@ export default function LabDesignerCanvas({
                                                 </div>
                                                 <div>
                                                     <div className="text-xs font-bold font-mono text-white">
-                                                        {item.itemNumber || item.name}
+                                                        {item.itemNumber}
                                                     </div>
                                                     <div className="text-3xs text-slate-400">
-                                                        {item.name} • {item.category || 'Equipment'}
+                                                        {item.itemType || 'Equipment'} {item.brand ? `• ${item.brand}` : ''}
                                                     </div>
                                                 </div>
                                             </div>
@@ -1325,7 +1622,7 @@ export default function LabDesignerCanvas({
                 </div>
             )}
 
-            {/* 6. ALMIRAH 5-SHELF + LOCKER MODAL */}
+            {/* 6. ALMIRAH 5-SHELF MODAL */}
             {activeAlmirah && (
                 <AlmirahShelfModal
                     isOpen={Boolean(activeAlmirah)}
@@ -1341,15 +1638,17 @@ export default function LabDesignerCanvas({
                 />
             )}
 
-            {/* 7. CHAIR STUDENT ASSIGNMENT MODAL */}
+            {/* 7. CHAIR & COMPUTER WORKSTATION STUDENT ASSIGNMENT MODAL */}
             {activeChair && (
                 <ChairStudentAssignmentModal
                     isOpen={Boolean(activeChair)}
                     onClose={() => setActiveChair(null)}
                     labId={labId}
                     chair={activeChair}
+                    sessionId={selectedSessionId}
+                    preSelectedClassId={selectedClassId}
                     onAllocationUpdated={() => {
-                        // Refresh allocations or stats
+                        if (selectedClassId) loadClassAllocations(selectedClassId);
                     }}
                 />
             )}

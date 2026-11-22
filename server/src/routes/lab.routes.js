@@ -2663,43 +2663,45 @@ router.get('/:id/inventory-pool', authenticate, asyncHandler(async (req, res) =>
             total: pool.length,
             placedCount: pool.filter(p => p.placed).length,
             availableCount: pool.filter(p => !p.placed).length,
-            items: pool
+            items: pool,
+            inventory: pool
         }
     });
 }));
 
 /**
  * @route   GET /api/labs/:id/chair-allocations
- * @desc    Get chair allocations for a specific class in this lab
+ * @desc    Get chair and computer allocations for a specific class & session in this lab
  * @access  Private
  */
 router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const { classId } = req.query;
+    const { classId, sessionId } = req.query;
 
     const where = { labId: id };
     if (classId) where.classId = classId;
+    if (sessionId) where.sessionId = sessionId;
 
     const allocations = await prisma.labChairAllocation.findMany({
         where,
         include: {
-            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } },
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true, rollNumber: true } },
             class: { select: { id: true, name: true, stream: true } }
         },
         orderBy: { chairIdentifier: 'asc' }
     });
 
-    res.json({ success: true, data: allocations });
+    res.json({ success: true, data: { allocations }, allocations });
 }));
 
 /**
  * @route   POST /api/labs/:id/chair-allocation
- * @desc    Assign a student to a chair in this lab (enforcing max 1 student of this class per chair)
+ * @desc    Assign a student to a chair & computer in this lab for a class session
  * @access  Private (Admin, Principal, Instructor)
  */
 router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal', 'instructor', 'lab_assistant'), asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const { classId, studentId, chairIdentifier, stationNumber, batch = 'ALL' } = req.body;
+    const { classId, studentId, chairIdentifier, computerIdentifier, sessionId, academicYearId, stationNumber, batch = 'ALL' } = req.body;
 
     if (!classId || !studentId || !chairIdentifier) {
         return res.status(400).json({ success: false, message: 'classId, studentId, and chairIdentifier are required' });
@@ -2722,7 +2724,7 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
         }
     }
 
-    // Upsert student chair allocation
+    // Upsert student chair & computer allocation
     const allocation = await prisma.labChairAllocation.upsert({
         where: {
             unique_chair_per_class: {
@@ -2733,6 +2735,9 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
         },
         update: {
             studentId,
+            computerIdentifier: computerIdentifier || null,
+            sessionId: sessionId || null,
+            academicYearId: academicYearId || null,
             stationNumber: stationNumber || null,
             batch
         },
@@ -2741,25 +2746,28 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
             classId,
             studentId,
             chairIdentifier,
+            computerIdentifier: computerIdentifier || null,
+            sessionId: sessionId || null,
+            academicYearId: academicYearId || null,
             stationNumber: stationNumber || null,
             batch
         },
         include: {
-            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } }
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true, rollNumber: true } }
         }
     });
 
-    res.json({ success: true, message: 'Chair mapped successfully', data: allocation });
+    res.json({ success: true, message: 'Chair & Computer mapped successfully', data: allocation });
 }));
 
 /**
  * @route   POST /api/labs/:id/auto-seat-allocation
- * @desc    Automatically allocate enrolled students of a class to lab chairs
+ * @desc    Automatically allocate enrolled students of a class to lab chairs & computers
  * @access  Private
  */
 router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'principal', 'instructor'), asyncHandler(async (req, res) => {
     const { id } = req.params;
-    const { classId, chairPrefix } = req.body;
+    const { classId, chairPrefix, sessionId } = req.body;
 
     if (!classId) {
         return res.status(400).json({ success: false, message: 'classId is required' });
@@ -2785,11 +2793,18 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
                           lab.roomNumber === 'ROOM-302' ? 'CHEM-CH' : 'BIO-CH';
     const prefix = chairPrefix || defaultPrefix;
 
+    const pcPrefix = lab.roomNumber === 'ROOM-101' ? 'CL1-PC' :
+                     lab.roomNumber === 'ROOM-102' ? 'CL2-PC' : 'PC';
+
     const allocations = [];
     await prisma.$transaction(async (tx) => {
-        // Clean existing class allocations in this lab
+        // Clean existing class allocations in this lab for this session (or all if not specified)
+        const deleteWhere = { labId: id, classId };
+        if (sessionId) {
+            deleteWhere.sessionId = sessionId;
+        }
         await tx.labChairAllocation.deleteMany({
-            where: { labId: id, classId }
+            where: deleteWhere
         });
 
         // Allocate up to lab capacity
@@ -2799,6 +2814,7 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
         for (let i = 0; i < studentsToAllocate.length; i++) {
             const num = String(i + 1).padStart(3, '0');
             const chairIdentifier = `${prefix}-${num}`;
+            const computerIdentifier = `${pcPrefix}-${num}`;
             const studentId = studentsToAllocate[i].studentId;
 
             const alloc = await tx.labChairAllocation.create({
@@ -2807,6 +2823,8 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
                     classId,
                     studentId,
                     chairIdentifier,
+                    computerIdentifier,
+                    sessionId: sessionId || null,
                     stationNumber: `PC-${num}`,
                     batch: 'ALL'
                 }
@@ -2817,7 +2835,7 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
 
     res.json({
         success: true,
-        message: `Successfully auto-allocated ${allocations.length} students to chairs in ${lab.name}`,
+        message: `Successfully auto-allocated ${allocations.length} students to chairs & computers in ${lab.name}`,
         data: { allocatedCount: allocations.length }
     });
 }));

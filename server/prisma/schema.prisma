@@ -1269,8 +1269,11 @@ model LabChairAllocation {
   labId           String    @map("lab_id") @db.Uuid
   classId         String    @map("class_id") @db.Uuid
   studentId       String    @map("student_id") @db.Uuid
-  chairIdentifier String    @map("chair_identifier") @db.VarChar(50)
-  stationNumber   String?   @map("station_number") @db.VarChar(50)
+  chairIdentifier    String    @map("chair_identifier") @db.VarChar(50)
+  computerIdentifier String?   @map("computer_identifier") @db.VarChar(50)
+  sessionId          String?   @map("session_id") @db.VarChar(50)
+  academicYearId     String?   @map("academic_year_id") @db.Uuid
+  stationNumber      String?   @map("station_number") @db.VarChar(50)
   batch           String?   @default("ALL") @db.VarChar(20)
   createdAt       DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt       DateTime? @default(now()) @updatedAt @map("updated_at") @db.Timestamp(6)
