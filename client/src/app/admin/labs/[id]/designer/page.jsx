@@ -123,9 +123,6 @@ export default function LabDesignerPage() {
                     labId={lab.id}
                     labName={lab.name}
                     initialLayout={lab.layoutConfig}
-                    onSaveSuccess={(newLayout) => {
-                        setLab(prev => ({ ...prev, layoutConfig: newLayout }));
-                    }}
                 />
             </main>
         </div>
