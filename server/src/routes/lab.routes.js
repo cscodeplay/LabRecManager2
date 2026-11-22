@@ -2415,28 +2415,84 @@ router.get('/inventory-devices', authenticate, asyncHandler(async (req, res) => 
  */
 router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => {
     const schoolId = req.user.schoolId;
+    const labWhere = { status: 'active' };
+    const classWhere = {};
+    if (schoolId) {
+        labWhere.schoolId = schoolId;
+        classWhere.schoolId = schoolId;
+    }
 
     // Fetch all active classes
     const classes = await prisma.class.findMany({
-        where: { schoolId },
+        where: classWhere,
         include: {
-            assignedComputerLab: { select: { id: true, name: true, roomNumber: true } },
+            assignedComputerLab: { select: { id: true, name: true, roomNumber: true, capacity: true } },
             classTeacher: { select: { id: true, firstName: true, lastName: true } },
             _count: { select: { enrollments: true } }
         },
         orderBy: [{ gradeLevel: 'asc' }, { name: 'asc' }]
     });
 
-    // Fetch all active labs
+    // Fetch all active labs with their assigned classes and chair allocations
     const labs = await prisma.lab.findMany({
-        where: { schoolId, status: 'active' },
-        select: { id: true, name: true, roomNumber: true, capacity: true, incharge: { select: { id: true, firstName: true, lastName: true } } },
+        where: labWhere,
+        include: {
+            assignedClasses: {
+                select: {
+                    id: true,
+                    name: true,
+                    gradeLevel: true,
+                    stream: true,
+                    _count: { select: { enrollments: true } }
+                }
+            },
+            incharge: { select: { id: true, firstName: true, lastName: true, email: true } },
+            _count: { select: { chairAllocations: true } }
+        },
         orderBy: { name: 'asc' }
     });
 
+    // Per-lab capacity analysis
+    const labAnalysis = labs.map(lab => {
+        const assignedClasses = (lab.assignedClasses || []).map(cls => ({
+            id: cls.id,
+            name: cls.name,
+            gradeLevel: cls.gradeLevel,
+            stream: cls.stream,
+            studentCount: cls._count?.enrollments || 40
+        }));
+
+        const maxClassStrength = assignedClasses.length > 0
+            ? Math.max(...assignedClasses.map(c => c.studentCount))
+            : 0;
+
+        const overcapacityAlert = maxClassStrength > (lab.capacity || 40);
+
+        // Recommended batch split
+        let recommendedBatches = null;
+        if (overcapacityAlert) {
+            const batchASize = Math.ceil(maxClassStrength / 2);
+            const batchBSize = maxClassStrength - batchASize;
+            recommendedBatches = { batchA: batchASize, batchB: batchBSize };
+        }
+
+        return {
+            id: lab.id,
+            name: lab.name || 'Laboratory',
+            roomNumber: lab.roomNumber || '',
+            capacity: lab.capacity || 40,
+            incharge: lab.incharge,
+            assignedClasses,
+            maxClassStrength,
+            overcapacityAlert,
+            recommendedBatches,
+            allocatedChairsCount: lab._count?.chairAllocations || 0
+        };
+    });
+
     // Analyze capacity variance per class
-    const analysis = classes.map(cls => {
-        const studentCount = cls._count.enrollments || 40;
+    const classAnalysis = classes.map(cls => {
+        const studentCount = cls._count?.enrollments || 40;
         const compLab = cls.assignedComputerLab || labs.find(l => l.roomNumber === 'ROOM-101');
         const scienceLabLimit = 35; // Physical limit for Physics, Chemistry, Biology labs
         const compLabLimit = compLab ? compLab.capacity : 40;
@@ -2474,7 +2530,9 @@ router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => 
         data: {
             classesCount: classes.length,
             labsCount: labs.length,
-            analysis
+            analysis: labAnalysis,
+            labs: labAnalysis,
+            classAnalysis
         }
     });
 }));
