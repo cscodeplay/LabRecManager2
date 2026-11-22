@@ -254,6 +254,7 @@ app.use('/api/quiz', quizRoutes);
 app.use('/api/browser', browserRoutes);
 app.use('/api/whiteboard/math-solver', mathSolverRoutes);
 app.use('/api/defaulter-escalation', defaulterEscalationRoutes);
+app.use('/api/attendance', require('./routes/attendance.routes'));
 
 // Initialize quiz & backup code tables
 initQuizTables().catch(err => console.warn('[App] Quiz tables init warning:', err.message));

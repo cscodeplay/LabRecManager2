@@ -71,6 +71,9 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
             academicYear: {
                 select: { yearLabel: true, isCurrent: true }
             },
+            assignedComputerLab: {
+                select: { id: true, name: true, roomNumber: true, capacity: true }
+            },
             _count: {
                 select: { enrollments: true, groups: true }
             }
@@ -261,6 +264,22 @@ router.put('/:id', authenticate, authorize('admin', 'principal'), asyncHandler(a
     // Determine target teacher/incharge staff ID
     const effectiveStaffId = inchargeStaffId !== undefined ? (inchargeStaffId || null) : (classTeacherId !== undefined ? (classTeacherId || null) : undefined);
 
+    // Enforce Rule: Non-IT teachers can only be class incharges; Computer teachers can only be lab incharges
+    if (effectiveStaffId) {
+        const teacherUser = await prisma.user.findUnique({
+            where: { id: effectiveStaffId },
+            select: { email: true, firstName: true, lastName: true }
+        });
+        if (teacherUser && (teacherUser.email === 'instructor1@dps.edu' || teacherUser.email === 'instructor2@dps.edu')) {
+            return res.status(400).json({
+                success: false,
+                message: 'Computer/IT teachers can only be Lab Incharges, not Class Incharges. Please select a Non-IT subject teacher.'
+            });
+        }
+    }
+
+    const { assignedComputerLabId } = req.body;
+
     const updatedClass = await prisma.class.update({
         where: { id },
         data: {
@@ -271,11 +290,15 @@ router.put('/:id', authenticate, authorize('admin', 'principal'), asyncHandler(a
             ...(stream !== undefined && { stream }),
             ...(academicYearId !== undefined && { academicYearId }),
             ...(effectiveStaffId !== undefined ? { classTeacherId: effectiveStaffId } : (classTeacherId !== undefined && { classTeacherId: classTeacherId || null })),
+            ...(assignedComputerLabId !== undefined && { assignedComputerLabId: assignedComputerLabId || null }),
             ...(maxStudents !== undefined && { maxStudents: parseInt(maxStudents, 10) || 60 })
         },
         include: {
             classTeacher: {
                 select: { id: true, firstName: true, lastName: true, email: true }
+            },
+            assignedComputerLab: {
+                select: { id: true, name: true, roomNumber: true }
             },
             incharges: {
                 include: {

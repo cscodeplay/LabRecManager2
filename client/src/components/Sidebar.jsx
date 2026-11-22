@@ -35,13 +35,15 @@ import {
     FluentPlansIcon,
     FluentSettingsIcon,
     FluentTeachingIcon,
-    FluentLecturePlansIcon
+    FluentLecturePlansIcon,
+    FluentExamHubIcon
 } from './FluentNavIcons';
 
 const navItems = {
     admin: [
         { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
         { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
         { href: '/users', labelKey: 'Users', icon: FluentManageUsersIcon },
         { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
         { href: '/admin/labs', labelKey: 'Labs & Hardware', icon: FluentLabSuiteIcon },
@@ -66,6 +68,7 @@ const navItems = {
     principal: [
         { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
         { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
         { href: '/users', labelKey: 'Users', icon: FluentManageUsersIcon },
         { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
         { href: '/admin/labs', labelKey: 'Labs & Hardware', icon: FluentLabSuiteIcon },
@@ -90,6 +93,7 @@ const navItems = {
     instructor: [
         { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
         { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
         { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
         { href: '/teaching', labelKey: 'Teaching', icon: FluentTeachingIcon },
         { href: '/teaching/plans', labelKey: 'Lecture Plans', icon: FluentLecturePlansIcon },

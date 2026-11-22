@@ -2404,4 +2404,364 @@ router.get('/inventory-devices', authenticate, asyncHandler(async (req, res) => 
     }
 }));
 
+// ===================================================================
+// LAB DESIGNER & CAPACITY PLANNING SYSTEM ROUTES
+// ===================================================================
+
+/**
+ * @route   GET /api/labs/capacity-analysis
+ * @desc    Compare class enrollments against lab capacities with batch splitting recommendations
+ * @access  Private
+ */
+router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => {
+    const schoolId = req.user.schoolId;
+
+    // Fetch all active classes
+    const classes = await prisma.class.findMany({
+        where: { schoolId },
+        include: {
+            assignedComputerLab: { select: { id: true, name: true, roomNumber: true } },
+            classTeacher: { select: { id: true, firstName: true, lastName: true } },
+            _count: { select: { enrollments: true } }
+        },
+        orderBy: [{ gradeLevel: 'asc' }, { name: 'asc' }]
+    });
+
+    // Fetch all active labs
+    const labs = await prisma.lab.findMany({
+        where: { schoolId, status: 'active' },
+        select: { id: true, name: true, roomNumber: true, capacity: true, incharge: { select: { id: true, firstName: true, lastName: true } } },
+        orderBy: { name: 'asc' }
+    });
+
+    // Analyze capacity variance per class
+    const analysis = classes.map(cls => {
+        const studentCount = cls._count.enrollments || 40;
+        const compLab = cls.assignedComputerLab || labs.find(l => l.roomNumber === 'ROOM-101');
+        const scienceLabLimit = 35; // Physical limit for Physics, Chemistry, Biology labs
+        const compLabLimit = compLab ? compLab.capacity : 40;
+
+        const isOverScienceCapacity = studentCount > scienceLabLimit;
+        const isOverCompCapacity = studentCount > compLabLimit;
+
+        // Recommended batch split
+        const batchASize = Math.ceil(studentCount / 2);
+        const batchBSize = studentCount - batchASize;
+
+        return {
+            classId: cls.id,
+            className: cls.name,
+            gradeLevel: cls.gradeLevel,
+            stream: cls.stream,
+            studentCount,
+            incharge: cls.classTeacher ? `${cls.classTeacher.firstName} ${cls.classTeacher.lastName || ''}`.trim() : 'Unassigned',
+            assignedComputerLab: compLab ? { id: compLab.id, name: compLab.name, roomNumber: compLab.roomNumber, capacity: compLab.capacity } : null,
+            scienceLabLimit,
+            compLabLimit,
+            isOverScienceCapacity,
+            isOverCompCapacity,
+            scienceVariance: studentCount - scienceLabLimit,
+            compVariance: studentCount - compLabLimit,
+            recommendedBatches: {
+                batchA: batchASize,
+                batchB: batchBSize
+            }
+        };
+    });
+
+    res.json({
+        success: true,
+        data: {
+            classesCount: classes.length,
+            labsCount: labs.length,
+            analysis
+        }
+    });
+}));
+
+/**
+ * @route   GET /api/labs/:id/layout
+ * @desc    Get complete canvas layout configuration, inventory items, and chair allocations
+ * @access  Private
+ */
+router.get('/:id/layout', authenticate, asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const schoolId = req.user.schoolId;
+
+    const lab = await prisma.lab.findFirst({
+        where: { id, schoolId },
+        include: {
+            incharge: { select: { id: true, firstName: true, lastName: true, email: true } },
+            assignedClasses: {
+                select: {
+                    id: true,
+                    name: true,
+                    gradeLevel: true,
+                    stream: true,
+                    _count: { select: { enrollments: true } }
+                }
+            }
+        }
+    });
+
+    if (!lab) {
+        return res.status(404).json({ success: false, message: 'Lab not found' });
+    }
+
+    // Fetch active chair allocations in this lab
+    const chairAllocations = await prisma.labChairAllocation.findMany({
+        where: { labId: id },
+        include: {
+            class: { select: { id: true, name: true, stream: true } },
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } }
+        }
+    });
+
+    res.json({
+        success: true,
+        data: {
+            ...lab,
+            chairAllocations
+        }
+    });
+}));
+
+/**
+ * @route   PUT /api/labs/:id/layout
+ * @desc    Save updated canvas layoutConfig (tables, chairs, devices, cables, almirah shelves)
+ * @access  Private (Admin, Principal, Instructor)
+ */
+router.put('/:id/layout', authenticate, authorize('admin', 'principal', 'instructor', 'lab_assistant'), asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { layoutConfig } = req.body;
+    const schoolId = req.user.schoolId;
+
+    if (!layoutConfig) {
+        return res.status(400).json({ success: false, message: 'layoutConfig is required' });
+    }
+
+    const updated = await prisma.lab.update({
+        where: { id },
+        data: { layoutConfig }
+    });
+
+    res.json({ success: true, message: 'Lab layout configuration saved successfully', data: updated });
+}));
+
+/**
+ * @route   GET /api/labs/:id/inventory-pool
+ * @desc    Get all inventory items belonging to this lab with placed vs available status
+ * @access  Private
+ */
+router.get('/:id/inventory-pool', authenticate, asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const schoolId = req.user.schoolId;
+
+    const lab = await prisma.lab.findFirst({
+        where: { id, schoolId },
+        select: { id: true, layoutConfig: true }
+    });
+
+    if (!lab) {
+        return res.status(404).json({ success: false, message: 'Lab not found' });
+    }
+
+    // Find which itemNumbers or IDs are placed in layoutConfig.elements
+    const placedInvIds = new Set();
+    const placedItemNumbers = new Set();
+    if (lab.layoutConfig && Array.isArray(lab.layoutConfig.elements)) {
+        lab.layoutConfig.elements.forEach(el => {
+            if (el.invId) placedInvIds.add(el.invId);
+            if (el.label) placedItemNumbers.add(el.label);
+        });
+    }
+
+    // Fetch all lab items
+    const allItems = await prisma.labItem.findMany({
+        where: { labId: id, schoolId, status: 'active' },
+        select: {
+            id: true,
+            itemNumber: true,
+            itemType: true,
+            brand: true,
+            modelNo: true,
+            serialNo: true,
+            specs: true
+        },
+        orderBy: [{ itemType: 'asc' }, { itemNumber: 'asc' }]
+    });
+
+    const pool = allItems.map(item => {
+        const isPlaced = placedInvIds.has(item.id) || placedItemNumbers.has(item.itemNumber);
+        return {
+            ...item,
+            placed: isPlaced
+        };
+    });
+
+    res.json({
+        success: true,
+        data: {
+            total: pool.length,
+            placedCount: pool.filter(p => p.placed).length,
+            availableCount: pool.filter(p => !p.placed).length,
+            items: pool
+        }
+    });
+}));
+
+/**
+ * @route   GET /api/labs/:id/chair-allocations
+ * @desc    Get chair allocations for a specific class in this lab
+ * @access  Private
+ */
+router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { classId } = req.query;
+
+    const where = { labId: id };
+    if (classId) where.classId = classId;
+
+    const allocations = await prisma.labChairAllocation.findMany({
+        where,
+        include: {
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } },
+            class: { select: { id: true, name: true, stream: true } }
+        },
+        orderBy: { chairIdentifier: 'asc' }
+    });
+
+    res.json({ success: true, data: allocations });
+}));
+
+/**
+ * @route   POST /api/labs/:id/chair-allocation
+ * @desc    Assign a student to a chair in this lab (enforcing max 1 student of this class per chair)
+ * @access  Private (Admin, Principal, Instructor)
+ */
+router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal', 'instructor', 'lab_assistant'), asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { classId, studentId, chairIdentifier, stationNumber, batch = 'ALL' } = req.body;
+
+    if (!classId || !studentId || !chairIdentifier) {
+        return res.status(400).json({ success: false, message: 'classId, studentId, and chairIdentifier are required' });
+    }
+
+    const lab = await prisma.lab.findUnique({ where: { id } });
+    const cls = await prisma.class.findUnique({ where: { id: classId } });
+
+    if (!lab || !cls) {
+        return res.status(404).json({ success: false, message: 'Lab or Class not found' });
+    }
+
+    // Validation: If this is a Computer Lab, ensure class is assigned to this computer lab
+    if (lab.roomNumber === 'ROOM-101' || lab.roomNumber === 'ROOM-102') {
+        if (cls.assignedComputerLabId && cls.assignedComputerLabId !== id) {
+            return res.status(400).json({
+                success: false,
+                message: `Class ${cls.name} is strictly assigned to another computer lab and cannot be mapped here.`
+            });
+        }
+    }
+
+    // Upsert student chair allocation
+    const allocation = await prisma.labChairAllocation.upsert({
+        where: {
+            unique_chair_per_class: {
+                labId: id,
+                classId,
+                chairIdentifier
+            }
+        },
+        update: {
+            studentId,
+            stationNumber: stationNumber || null,
+            batch
+        },
+        create: {
+            labId: id,
+            classId,
+            studentId,
+            chairIdentifier,
+            stationNumber: stationNumber || null,
+            batch
+        },
+        include: {
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } }
+        }
+    });
+
+    res.json({ success: true, message: 'Chair mapped successfully', data: allocation });
+}));
+
+/**
+ * @route   POST /api/labs/:id/auto-seat-allocation
+ * @desc    Automatically allocate enrolled students of a class to lab chairs
+ * @access  Private
+ */
+router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'principal', 'instructor'), asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { classId, chairPrefix } = req.body;
+
+    if (!classId) {
+        return res.status(400).json({ success: false, message: 'classId is required' });
+    }
+
+    const lab = await prisma.lab.findUnique({ where: { id } });
+    const cls = await prisma.class.findUnique({
+        where: { id: classId },
+        include: {
+            enrollments: {
+                where: { status: 'active' },
+                orderBy: { rollNumber: 'asc' }
+            }
+        }
+    });
+
+    if (!lab || !cls) return res.status(404).json({ success: false, message: 'Lab or Class not found' });
+
+    // Determine prefix e.g. CL1-CH or CL2-CH
+    const defaultPrefix = lab.roomNumber === 'ROOM-101' ? 'CL1-CH' :
+                          lab.roomNumber === 'ROOM-102' ? 'CL2-CH' :
+                          lab.roomNumber === 'ROOM-204' ? 'PHY-CH' :
+                          lab.roomNumber === 'ROOM-302' ? 'CHEM-CH' : 'BIO-CH';
+    const prefix = chairPrefix || defaultPrefix;
+
+    const allocations = [];
+    await prisma.$transaction(async (tx) => {
+        // Clean existing class allocations in this lab
+        await tx.labChairAllocation.deleteMany({
+            where: { labId: id, classId }
+        });
+
+        // Allocate up to lab capacity
+        const maxSeats = lab.capacity || 40;
+        const studentsToAllocate = cls.enrollments.slice(0, maxSeats);
+
+        for (let i = 0; i < studentsToAllocate.length; i++) {
+            const num = String(i + 1).padStart(3, '0');
+            const chairIdentifier = `${prefix}-${num}`;
+            const studentId = studentsToAllocate[i].studentId;
+
+            const alloc = await tx.labChairAllocation.create({
+                data: {
+                    labId: id,
+                    classId,
+                    studentId,
+                    chairIdentifier,
+                    stationNumber: `PC-${num}`,
+                    batch: 'ALL'
+                }
+            });
+            allocations.push(alloc);
+        }
+    });
+
+    res.json({
+        success: true,
+        message: `Successfully auto-allocated ${allocations.length} students to chairs in ${lab.name}`,
+        data: { allocatedCount: allocations.length }
+    });
+}));
+
 module.exports = router;

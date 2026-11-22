@@ -24,6 +24,21 @@ export default function LabInfrastructureTabs({ activeTab, className = '' }) {
             subLabel: 'Rooms & Station Mapping',
             icon: FluentLabsIcon
         }] : []),
+        ...(isStaff ? [{
+            id: 'capacity-planning',
+            href: '/admin/labs/capacity-planning',
+            label: 'Capacity Planning',
+            subLabel: 'Spatial Layouts & Matrix',
+            icon: Monitor,
+            badge: 'Interactive'
+        }] : []),
+        ...(isStaff ? [{
+            id: 'attendance',
+            href: '/attendance',
+            label: 'Attendance & Seating',
+            subLabel: 'Daily Workstation Matrix',
+            icon: ClipboardList
+        }] : []),
         {
             id: 'tickets',
             href: '/tickets',
@@ -68,6 +83,18 @@ export default function LabInfrastructureTabs({ activeTab, className = '' }) {
             dot: 'bg-emerald-500',
             hover: 'hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300',
             badge: 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
+        },
+        'capacity-planning': {
+            active: 'bg-purple-50 dark:bg-purple-950/70 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800 ring-1 ring-purple-500/20 shadow-xs',
+            dot: 'bg-purple-500',
+            hover: 'hover:bg-purple-50/60 dark:hover:bg-purple-950/40 hover:text-purple-700 dark:hover:text-purple-300',
+            badge: 'bg-purple-500/15 text-purple-600 border-purple-500/30'
+        },
+        'attendance': {
+            active: 'bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 border-teal-300 dark:border-teal-800 ring-1 ring-teal-500/20 shadow-xs',
+            dot: 'bg-teal-500',
+            hover: 'hover:bg-teal-50/60 dark:hover:bg-teal-950/40 hover:text-teal-700 dark:hover:text-teal-300',
+            badge: 'bg-teal-500/15 text-teal-600 border-teal-500/30'
         },
         'tickets': {
             active: 'bg-rose-50 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 ring-1 ring-rose-500/20 shadow-xs',

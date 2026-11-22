@@ -6,7 +6,8 @@ import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import {
     Users, GraduationCap, Search, Plus, Eye, UserPlus, Calendar, Lock,
-    ArrowLeft, Edit2, Trash2, X, Check, AlertCircle, Save, ChevronLeft, ChevronRight, RotateCcw
+    ArrowLeft, Edit2, Trash2, X, Check, AlertCircle, Save, ChevronLeft, ChevronRight, RotateCcw,
+    Monitor, Armchair
 } from 'lucide-react';
 import { FluentExamHubIcon } from '@/components/FluentAppIcons';
 import { useAuthStore } from '@/lib/store';
@@ -26,6 +27,7 @@ export default function ClassesPage() {
     const { user, isAuthenticated, _hasHydrated, selectedSessionId, selectedSession, isReadOnlyMode } = useAuthStore();
     const [classes, setClasses] = useState([]);
     const [instructors, setInstructors] = useState([]);
+    const [labs, setLabs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedStream, setSelectedStream] = useState('All');
@@ -42,6 +44,7 @@ export default function ClassesPage() {
         section: '',
         stream: 'General',
         classTeacherId: '',
+        assignedComputerLabId: '',
         designation: 'Class Incharge / PGT',
         roomNumber: '',
         maxStudents: 60
@@ -72,8 +75,12 @@ export default function ClassesPage() {
 
     const loadInstructors = async () => {
         try {
-            const res = await api.get('/users', { params: { role: 'staff', limit: 200 } });
-            setInstructors(res.data?.data?.users || []);
+            const [usersRes, labsRes] = await Promise.all([
+                api.get('/users', { params: { role: 'staff', limit: 200 } }),
+                api.get('/labs')
+            ]);
+            setInstructors(usersRes.data?.data?.users || []);
+            setLabs(labsRes.data?.data?.labs || labsRes.data?.data || []);
         } catch {
             // quiet
         }
@@ -90,6 +97,7 @@ export default function ClassesPage() {
             section: cls.section || '',
             stream: cls.stream || 'General',
             classTeacherId: cls.classTeacher?.id || primaryIncharge?.staffId || cls.classTeacherId || '',
+            assignedComputerLabId: cls.assignedComputerLabId || cls.assignedComputerLab?.id || '',
             designation: primaryIncharge?.designation || 'Class Incharge / PGT',
             roomNumber: primaryIncharge?.roomNumber || cls.classrooms?.[0]?.roomNumber || '',
             maxStudents: cls.maxStudents || 60
@@ -115,6 +123,7 @@ export default function ClassesPage() {
                 stream: editForm.stream || 'General',
                 classTeacherId: editForm.classTeacherId || null,
                 inchargeStaffId: editForm.classTeacherId || null,
+                assignedComputerLabId: editForm.assignedComputerLabId || null,
                 designation: editForm.designation?.trim() || 'Class Incharge / PGT',
                 roomNumber: editForm.roomNumber?.trim() || null,
                 maxStudents: parseInt(editForm.maxStudents, 10) || 60
@@ -342,9 +351,23 @@ export default function ClassesPage() {
                                                         {cls.academicYear.yearLabel}
                                                     </span>
                                                 )}
-                                                <span className="text-[11px] text-slate-700 dark:text-slate-300 font-bold px-2.5 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 font-mono uppercase tracking-wider">
-                                                    {cls.stream || t('classes.general')}
-                                                </span>
+                                                {cls.stream === 'Non-Medical' ? (
+                                                    <span className="text-[11px] text-blue-700 dark:text-blue-300 font-bold px-2.5 py-1 bg-blue-50 dark:bg-blue-950/60 rounded-lg border border-blue-200 dark:border-blue-800 font-mono uppercase tracking-wider">
+                                                        Non-Medical
+                                                    </span>
+                                                ) : cls.stream === 'Medical' ? (
+                                                    <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-bold px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 rounded-lg border border-emerald-200 dark:border-emerald-800 font-mono uppercase tracking-wider">
+                                                        Medical
+                                                    </span>
+                                                ) : cls.stream === 'Commerce' ? (
+                                                    <span className="text-[11px] text-amber-700 dark:text-amber-300 font-bold px-2.5 py-1 bg-amber-50 dark:bg-amber-950/60 rounded-lg border border-amber-200 dark:border-amber-800 font-mono uppercase tracking-wider">
+                                                        Commerce
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-[11px] text-slate-700 dark:text-slate-300 font-bold px-2.5 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 font-mono uppercase tracking-wider">
+                                                        {cls.stream || t('classes.general')}
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
 
@@ -398,10 +421,39 @@ export default function ClassesPage() {
                                                 <span>No Incharge assigned</span>
                                             </div>
                                         )}
+
+                                        {/* Assigned Computer Laboratory Pill */}
+                                        {cls.assignedComputerLab ? (
+                                            <div className="mt-2.5 p-2 bg-sky-50/70 dark:bg-sky-950/30 rounded-xl border border-sky-100 dark:border-sky-900/60 flex items-center justify-between text-xs">
+                                                <span className="font-semibold text-sky-800 dark:text-sky-300 flex items-center gap-1.5 text-[11px]">
+                                                    <Monitor className="w-3.5 h-3.5 text-sky-500" />
+                                                    <span>{cls.assignedComputerLab.name} ({cls.assignedComputerLab.roomNumber || 'Room'})</span>
+                                                </span>
+                                                <Link
+                                                    href={`/admin/labs/${cls.assignedComputerLab.id}/designer`}
+                                                    className="text-[10px] font-bold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-0.5"
+                                                    onClick={(e) => e.stopPropagation()}
+                                                >
+                                                    <span>Layout</span>
+                                                    <ChevronRight className="w-3 h-3" />
+                                                </Link>
+                                            </div>
+                                        ) : (
+                                            <div className="mt-2.5 p-2 bg-slate-50/50 dark:bg-slate-800/20 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-[10px] text-slate-400 flex items-center justify-between">
+                                                <span>No computer lab assigned</span>
+                                            </div>
+                                        )}
                                     </div>
 
                                     {/* Icon-Only Action Bar */}
                                     <div className="px-4 py-2 bg-slate-50/90 dark:bg-slate-900/60 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-end gap-1">
+                                        <Link
+                                            href={`/attendance?classId=${cls.id}`}
+                                            className="p-2 text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
+                                            title="Mark Attendance & Seating"
+                                        >
+                                            <Armchair className="w-4 h-4" />
+                                        </Link>
                                         <Link
                                             href={`/classes/${cls.id}`}
                                             className="p-2 text-slate-500 dark:text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-950/40 rounded-lg transition-colors"
@@ -572,18 +624,46 @@ export default function ClassesPage() {
                             </div>
 
                             <div>
-                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
-                                    Class Incharge / Teacher
-                                </label>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase">
+                                        Class Incharge / Teacher
+                                    </label>
+                                    <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                        Non-IT Subject Teachers Only
+                                    </span>
+                                </div>
                                 <select
                                     className="select text-sm w-full"
                                     value={editForm.classTeacherId}
                                     onChange={(e) => setEditForm({ ...editForm, classTeacherId: e.target.value })}
                                 >
                                     <option value="">No class incharge / teacher assigned</option>
-                                    {instructors.map(ins => (
-                                        <option key={ins.id} value={ins.id}>
-                                            {ins.firstName} {ins.lastName} ({ins.role?.replace('_', ' ').toUpperCase()} • {ins.email})
+                                    {instructors
+                                        .filter(ins => !['instructor1@dps.edu', 'instructor2@dps.edu'].includes(ins.email))
+                                        .map(ins => (
+                                            <option key={ins.id} value={ins.id}>
+                                                {ins.firstName} {ins.lastName} ({ins.teacherProfile?.department || 'Subject Teacher'} • {ins.email})
+                                            </option>
+                                        ))}
+                                </select>
+                                <p className="text-[10px] text-slate-400 mt-1">
+                                    Computer/IT teachers are strictly designated as Lab Incharges for Computer Lab 1 & 2.
+                                </p>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase mb-1">
+                                    Assigned Computer Laboratory
+                                </label>
+                                <select
+                                    className="select text-sm w-full"
+                                    value={editForm.assignedComputerLabId}
+                                    onChange={(e) => setEditForm({ ...editForm, assignedComputerLabId: e.target.value })}
+                                >
+                                    <option value="">No computer lab assigned</option>
+                                    {labs.filter(l => l.name.toLowerCase().includes('computer')).map(lab => (
+                                        <option key={lab.id} value={lab.id}>
+                                            {lab.name} ({lab.roomNumber || 'Room'}) — Capacity: {lab.capacity} Desks
                                         </option>
                                     ))}
                                 </select>
