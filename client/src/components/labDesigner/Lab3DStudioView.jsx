@@ -31,6 +31,12 @@ export default function Lab3DStudioView({
     const roomWidthPx = roomDimensions.lengthMeters * roomDimensions.scale;
     const roomHeightPx = roomDimensions.breadthMeters * roomDimensions.scale;
 
+    // Door Configuration from Room Blueprint
+    const door = roomDimensions.door || { wall: 'bottom', offset: 140, width: 90, swing: 'inside', label: 'MAIN DOOR' };
+    const doorWall = door.wall || 'bottom';
+    const doorOffset = Math.max(10, typeof door.offset === 'number' ? door.offset : 140);
+    const doorWidth = typeof door.width === 'number' ? door.width : 90;
+
     // Camera Presets
     const applyCameraPreset = (preset) => {
         setCameraPreset(preset);
@@ -253,40 +259,214 @@ export default function Lab3DStudioView({
                             </span>
                         </div>
 
-                        {/* Doorway Cutout */}
-                        <div
-                            className="absolute -bottom-4 left-16 w-24 h-4 bg-white z-20 flex items-center justify-center"
-                            style={{ transform: 'translateZ(1px)' }}
-                        >
-                            <span className="text-3xs font-mono font-bold text-emerald-700 uppercase tracking-widest">
-                                DOOR 🚪
-                            </span>
-                        </div>
+                        {/* Dynamic 3D Doorway Cutout & Threshold */}
+                        {(() => {
+                            let cutoutPos = {};
+                            if (doorWall === 'bottom') {
+                                cutoutPos = { bottom: '-16px', left: `${doorOffset}px`, width: `${doorWidth}px`, height: '24px' };
+                            } else if (doorWall === 'top') {
+                                cutoutPos = { top: '-16px', left: `${doorOffset}px`, width: `${doorWidth}px`, height: '24px' };
+                            } else if (doorWall === 'left') {
+                                cutoutPos = { left: '-16px', top: `${doorOffset}px`, width: '24px', height: `${doorWidth}px` };
+                            } else if (doorWall === 'right') {
+                                cutoutPos = { right: '-16px', top: `${doorOffset}px`, width: '24px', height: `${doorWidth}px` };
+                            }
+
+                            return (
+                                <div
+                                    className="absolute z-20 flex items-center justify-center border border-slate-300 dark:border-slate-700 shadow-xs"
+                                    style={{
+                                        ...cutoutPos,
+                                        backgroundColor: lightingMode === 'cinematic' ? '#0f172a' : '#ffffff',
+                                        transform: 'translateZ(1px)'
+                                    }}
+                                >
+                                    <span className={`text-3xs font-mono font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-widest whitespace-nowrap ${
+                                        doorWall === 'left' || doorWall === 'right' ? '-rotate-90' : ''
+                                    }`}>
+                                        DOOR 🚪
+                                    </span>
+                                </div>
+                            );
+                        })()}
                     </div>
 
                     {/* ======================================================== */}
-                    {/* B. 3D ARCHITECTURAL PERIMETER WALLS (Height: 60px)      */}
+                    {/* B. 3D ARCHITECTURAL PERIMETER WALLS & 3D DOOR LEAF      */}
                     {/* ======================================================== */}
                     {/* North Wall (Back) */}
-                    <div
-                        className="absolute top-0 inset-x-0 h-16 origin-top pointer-events-none"
-                        style={{
-                            backgroundColor: '#334155',
-                            borderBottom: '2px solid #475569',
-                            transform: 'rotateX(-90deg) translateZ(0px)',
-                            opacity: 0.85
-                        }}
-                    />
+                    {doorWall === 'top' ? (
+                        <>
+                            {/* Wall Section Left of Doorway */}
+                            <div
+                                className="absolute top-0 left-0 h-16 origin-top pointer-events-none"
+                                style={{
+                                    width: `${doorOffset}px`,
+                                    backgroundColor: '#334155',
+                                    borderBottom: '2px solid #475569',
+                                    transform: 'rotateX(-90deg) translateZ(0px)',
+                                    opacity: 0.85
+                                }}
+                            />
+                            {/* Wall Section Right of Doorway */}
+                            <div
+                                className="absolute top-0 right-0 h-16 origin-top pointer-events-none"
+                                style={{
+                                    left: `${doorOffset + doorWidth}px`,
+                                    backgroundColor: '#334155',
+                                    borderBottom: '2px solid #475569',
+                                    transform: 'rotateX(-90deg) translateZ(0px)',
+                                    opacity: 0.85
+                                }}
+                            />
+                            {/* Overhead Lintel Beam */}
+                            <div
+                                className="absolute top-0 h-3.5 origin-top pointer-events-none"
+                                style={{
+                                    left: `${doorOffset}px`,
+                                    width: `${doorWidth}px`,
+                                    backgroundColor: '#1e293b',
+                                    borderBottom: '2px solid #475569',
+                                    transform: 'rotateX(-90deg) translateZ(0px)',
+                                    opacity: 0.95
+                                }}
+                            />
+                            {/* 3D Door Leaf Swung Open into Lab */}
+                            <div
+                                className="absolute top-0 origin-top-left pointer-events-none shadow-xl flex items-center justify-end pr-2"
+                                style={{
+                                    left: `${doorOffset}px`,
+                                    width: `${doorWidth}px`,
+                                    height: '52px',
+                                    backgroundColor: '#78350f',
+                                    border: '1.5px solid #b45309',
+                                    borderRadius: '2px',
+                                    transform: 'rotateX(-90deg) rotateY(65deg)',
+                                    opacity: 0.95
+                                }}
+                            >
+                                <div className="w-1.5 h-3 bg-amber-200 rounded-full shadow-xs" />
+                            </div>
+                        </>
+                    ) : (
+                        <div
+                            className="absolute top-0 inset-x-0 h-16 origin-top pointer-events-none"
+                            style={{
+                                backgroundColor: '#334155',
+                                borderBottom: '2px solid #475569',
+                                transform: 'rotateX(-90deg) translateZ(0px)',
+                                opacity: 0.85
+                            }}
+                        />
+                    )}
+
                     {/* West Wall (Left) */}
-                    <div
-                        className="absolute inset-y-0 left-0 w-16 origin-left pointer-events-none"
-                        style={{
-                            backgroundColor: '#1e293b',
-                            borderRight: '2px solid #334155',
-                            transform: 'rotateY(90deg) translateZ(0px)',
-                            opacity: 0.85
-                        }}
-                    />
+                    {doorWall === 'left' ? (
+                        <>
+                            {/* Wall Section Top of Doorway */}
+                            <div
+                                className="absolute top-0 left-0 w-16 origin-left pointer-events-none"
+                                style={{
+                                    height: `${doorOffset}px`,
+                                    backgroundColor: '#1e293b',
+                                    borderRight: '2px solid #334155',
+                                    transform: 'rotateY(90deg) translateZ(0px)',
+                                    opacity: 0.85
+                                }}
+                            />
+                            {/* Wall Section Bottom of Doorway */}
+                            <div
+                                className="absolute bottom-0 left-0 w-16 origin-left pointer-events-none"
+                                style={{
+                                    top: `${doorOffset + doorWidth}px`,
+                                    backgroundColor: '#1e293b',
+                                    borderRight: '2px solid #334155',
+                                    transform: 'rotateY(90deg) translateZ(0px)',
+                                    opacity: 0.85
+                                }}
+                            />
+                            {/* Overhead Lintel Beam */}
+                            <div
+                                className="absolute left-0 w-3.5 origin-left pointer-events-none"
+                                style={{
+                                    top: `${doorOffset}px`,
+                                    height: `${doorWidth}px`,
+                                    backgroundColor: '#0f172a',
+                                    borderRight: '2px solid #334155',
+                                    transform: 'rotateY(90deg) translateZ(0px)',
+                                    opacity: 0.95
+                                }}
+                            />
+                            {/* 3D Door Leaf Swung Open into Lab */}
+                            <div
+                                className="absolute left-0 origin-top-left pointer-events-none shadow-xl flex items-center justify-end pr-2"
+                                style={{
+                                    top: `${doorOffset}px`,
+                                    width: '52px',
+                                    height: `${doorWidth}px`,
+                                    backgroundColor: '#78350f',
+                                    border: '1.5px solid #b45309',
+                                    borderRadius: '2px',
+                                    transform: 'rotateY(90deg) rotateX(65deg)',
+                                    opacity: 0.95
+                                }}
+                            >
+                                <div className="w-1.5 h-3 bg-amber-200 rounded-full shadow-xs" />
+                            </div>
+                        </>
+                    ) : (
+                        <div
+                            className="absolute inset-y-0 left-0 w-16 origin-left pointer-events-none"
+                            style={{
+                                backgroundColor: '#1e293b',
+                                borderRight: '2px solid #334155',
+                                transform: 'rotateY(90deg) translateZ(0px)',
+                                opacity: 0.85
+                            }}
+                        />
+                    )}
+
+                    {/* Bottom Wall 3D Doorway Leaf & Posts (When door is on Bottom Wall) */}
+                    {doorWall === 'bottom' && (
+                        <div
+                            className="absolute origin-bottom-left pointer-events-none shadow-2xl flex items-center justify-end pr-2"
+                            style={{
+                                bottom: '0px',
+                                left: `${doorOffset}px`,
+                                width: `${doorWidth}px`,
+                                height: '52px',
+                                backgroundColor: '#78350f',
+                                border: '1.5px solid #b45309',
+                                borderRadius: '2px',
+                                transform: 'rotateX(-90deg) rotateY(-65deg)',
+                                transformOrigin: 'bottom left',
+                                opacity: 0.95
+                            }}
+                        >
+                            <div className="w-1.5 h-3 bg-amber-200 rounded-full shadow-xs" />
+                        </div>
+                    )}
+
+                    {/* Right Wall 3D Doorway Leaf & Posts (When door is on Right Wall) */}
+                    {doorWall === 'right' && (
+                        <div
+                            className="absolute origin-top-right pointer-events-none shadow-2xl flex items-center justify-end pr-2"
+                            style={{
+                                right: '0px',
+                                top: `${doorOffset}px`,
+                                width: '52px',
+                                height: `${doorWidth}px`,
+                                backgroundColor: '#78350f',
+                                border: '1.5px solid #b45309',
+                                borderRadius: '2px',
+                                transform: 'rotateY(90deg) rotateX(-65deg)',
+                                transformOrigin: 'top right',
+                                opacity: 0.95
+                            }}
+                        >
+                            <div className="w-1.5 h-3 bg-amber-200 rounded-full shadow-xs" />
+                        </div>
+                    )}
 
                     {/* ======================================================== */}
                     {/* C. 3D PROJECTOR CEILING SUSPENSION & GLOWING LIGHT BEAM  */}

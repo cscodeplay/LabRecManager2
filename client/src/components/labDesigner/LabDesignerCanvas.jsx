@@ -40,6 +40,13 @@ export default function LabDesignerCanvas({
             lengthMeters: saved?.lengthMeters || 12.0,
             breadthMeters: saved?.breadthMeters || 8.0,
             rotation: saved?.rotation || 0,
+            door: saved?.door || {
+                wall: 'bottom', // 'bottom' | 'top' | 'left' | 'right'
+                offset: 140,    // distance in pixels along wall
+                width: 90,      // door opening width in pixels (0.9m)
+                swing: 'inside', // 'inside' | 'outside'
+                label: 'MAIN DOOR'
+            },
             scale: 100 // 1 meter = 100 pixels
         };
     });
@@ -78,8 +85,11 @@ export default function LabDesignerCanvas({
     // 8. Reliable Drag & Rotate Refs (Window-level listeners)
     const dragRef = useRef(null);
     const rotateRef = useRef(null);
+    const dragDoorRef = useRef(null);
     const [isDraggingState, setIsDraggingState] = useState(false);
     const [isRotatingState, setIsRotatingState] = useState(false);
+    const [isDraggingDoorState, setIsDraggingDoorState] = useState(false);
+    const [selectedDoor, setSelectedDoor] = useState(false);
 
     // 9. Stable Auto-Save State (ONLY on user changes)
     const [saveStatus, setSaveStatus] = useState('saved'); // 'saved' | 'saving' | 'unsaved' | 'error'
@@ -330,6 +340,51 @@ export default function LabDesignerCanvas({
                 setElements(prev => prev.map(el =>
                     el.id === elementId ? { ...el, rotation: angle } : el
                 ));
+                return;
+            }
+
+            // 3. Dragging Door along Room Boundary Walls
+            if (dragDoorRef.current?.isDragging && canvasRef.current) {
+                const rect = canvasRef.current.getBoundingClientRect();
+                const mouseCanvasX = (e.clientX - rect.left - pan.x) / zoom;
+                const mouseCanvasY = (e.clientY - rect.top - pan.y) / zoom;
+
+                const doorW = roomDimensions.door?.width || 90;
+                const distBottom = Math.abs(mouseCanvasY - roomHeightPx);
+                const distTop = Math.abs(mouseCanvasY - 0);
+                const distLeft = Math.abs(mouseCanvasX - 0);
+                const distRight = Math.abs(mouseCanvasX - roomWidthPx);
+
+                const minDist = Math.min(distBottom, distTop, distLeft, distRight);
+                let wall = 'bottom';
+                let offset = 0;
+
+                if (minDist === distBottom) {
+                    wall = 'bottom';
+                    offset = Math.max(10, Math.min(roomWidthPx - doorW - 10, mouseCanvasX - doorW / 2));
+                } else if (minDist === distTop) {
+                    wall = 'top';
+                    offset = Math.max(10, Math.min(roomWidthPx - doorW - 10, mouseCanvasX - doorW / 2));
+                } else if (minDist === distLeft) {
+                    wall = 'left';
+                    offset = Math.max(10, Math.min(roomHeightPx - doorW - 10, mouseCanvasY - doorW / 2));
+                } else {
+                    wall = 'right';
+                    offset = Math.max(10, Math.min(roomHeightPx - doorW - 10, mouseCanvasY - doorW / 2));
+                }
+
+                if (snapToGrid) {
+                    offset = Math.round(offset / 20) * 20;
+                }
+
+                setRoomDimensions(prev => ({
+                    ...prev,
+                    door: {
+                        ...(prev.door || { width: 90, swing: 'inside', label: 'MAIN DOOR' }),
+                        wall,
+                        offset: Math.round(offset)
+                    }
+                }));
             }
         };
 
@@ -351,6 +406,15 @@ export default function LabDesignerCanvas({
                 setIsRotatingState(false);
                 markDirtyAndSave();
                 recordHistory(latestStateRef.current.elements, cables);
+            }
+
+            // Door Drag Finished
+            if (dragDoorRef.current?.isDragging) {
+                dragDoorRef.current = null;
+                setIsDraggingDoorState(false);
+                markDirtyAndSave(elements, cables, latestStateRef.current.roomDimensions);
+                const currentDoor = latestStateRef.current.roomDimensions?.door;
+                toast.success(`Door placed on ${currentDoor?.wall?.toUpperCase()} wall at ${(currentDoor?.offset / 100).toFixed(1)}m`, { icon: '🚪' });
             }
         };
 
@@ -1018,6 +1082,41 @@ export default function LabDesignerCanvas({
                         >
                             <RotateCw className="w-3.5 h-3.5" />
                         </button>
+
+                        {/* Door Wall Selector & Quick Positioner */}
+                        <div className="flex items-center gap-1.5 ml-2 border-l border-slate-300 dark:border-slate-700 pl-2">
+                            <DoorOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            <span className="text-3xs uppercase font-bold text-slate-500">Door:</span>
+                            <select
+                                value={roomDimensions.door?.wall || 'bottom'}
+                                onChange={(e) => {
+                                    const nextWall = e.target.value;
+                                    const doorW = roomDimensions.door?.width || 90;
+                                    const maxOffset = (nextWall === 'bottom' || nextWall === 'top')
+                                        ? roomWidthPx - doorW - 20
+                                        : roomHeightPx - doorW - 20;
+                                    const curOffset = roomDimensions.door?.offset || 140;
+                                    const nextDims = {
+                                        ...roomDimensions,
+                                        door: {
+                                            ...(roomDimensions.door || { width: 90, swing: 'inside', label: 'MAIN DOOR' }),
+                                            wall: nextWall,
+                                            offset: Math.min(curOffset, maxOffset)
+                                        }
+                                    };
+                                    setRoomDimensions(nextDims);
+                                    markDirtyAndSave(elements, cables, nextDims);
+                                    toast.success(`Door placed on ${nextWall.toUpperCase()} wall`, { icon: '🚪' });
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-3xs font-semibold text-slate-800 dark:text-white capitalize focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
+                                title="Position door along boundary wall"
+                            >
+                                <option value="bottom">Bottom Wall</option>
+                                <option value="top">Top Wall</option>
+                                <option value="left">Left Wall</option>
+                                <option value="right">Right Wall</option>
+                            </select>
+                        </div>
                     </div>
 
                     {/* Inventory Drawer Toggle */}
@@ -1303,12 +1402,165 @@ export default function LabDesignerCanvas({
                                     </span>
                                 </div>
 
-                                {/* 4. MAIN ENTRANCE DOORWAY CUTOUT */}
-                                <div className="absolute -bottom-3.5 left-16 w-24 h-4 bg-white z-20 flex items-center justify-center pointer-events-none">
-                                    <span className="text-3xs font-mono font-bold text-emerald-700 uppercase tracking-widest">
-                                        MAIN DOOR 🚪
-                                    </span>
-                                </div>
+                                {/* 4. DYNAMIC ARCHITECTURAL DOOR & SWING ARC (Draggable along perimeter) */}
+                                {(() => {
+                                    const door = roomDimensions.door || { wall: 'bottom', offset: 140, width: 90, swing: 'inside', label: 'MAIN DOOR' };
+                                    const wall = door.wall || 'bottom';
+                                    const width = typeof door.width === 'number' ? door.width : 90;
+                                    const offset = Math.max(10, typeof door.offset === 'number' ? door.offset : 140);
+                                    const isDragging = isDraggingDoorState;
+
+                                    // SVG coordinates for leaf & clearance swing arc inside the room
+                                    let svgPath = '';
+                                    let leafLine = { x1: 0, y1: 0, x2: 0, y2: 0 };
+                                    let handlePos = { cx: 0, cy: 0 };
+
+                                    if (wall === 'bottom') {
+                                        // Pivot at (offset, roomHeightPx). Leaf reaches up into room (offset, roomHeightPx - width)
+                                        svgPath = `M ${offset} ${roomHeightPx} L ${offset + width} ${roomHeightPx} A ${width} ${width} 0 0 0 ${offset} ${roomHeightPx - width} Z`;
+                                        leafLine = { x1: offset, y1: roomHeightPx, x2: offset, y2: roomHeightPx - width };
+                                        handlePos = { cx: offset + 6, cy: roomHeightPx - width + 14 };
+                                    } else if (wall === 'top') {
+                                        // Pivot at (offset, 0). Leaf reaches down into room (offset, width)
+                                        svgPath = `M ${offset} 0 L ${offset + width} 0 A ${width} ${width} 0 0 1 ${offset} ${width} Z`;
+                                        leafLine = { x1: offset, y1: 0, x2: offset, y2: width };
+                                        handlePos = { cx: offset + 6, cy: width - 14 };
+                                    } else if (wall === 'left') {
+                                        // Pivot at (0, offset). Leaf reaches right into room (width, offset)
+                                        svgPath = `M 0 ${offset} L 0 ${offset + width} A ${width} ${width} 0 0 0 ${width} ${offset} Z`;
+                                        leafLine = { x1: 0, y1: offset, x2: width, y2: offset };
+                                        handlePos = { cx: width - 14, cy: offset + 6 };
+                                    } else if (wall === 'right') {
+                                        // Pivot at (roomWidthPx, offset). Leaf reaches left into room (roomWidthPx - width, offset)
+                                        svgPath = `M ${roomWidthPx} ${offset} L ${roomWidthPx} ${offset + width} A ${width} ${width} 0 0 1 ${roomWidthPx - width} ${offset} Z`;
+                                        leafLine = { x1: roomWidthPx, y1: offset, x2: roomWidthPx - width, y2: offset };
+                                        handlePos = { cx: roomWidthPx - width + 14, cy: offset + 6 };
+                                    }
+
+                                    // Cutout CSS positioning along the 14px exterior wall border
+                                    let cutoutStyle = {};
+                                    if (wall === 'bottom') {
+                                        cutoutStyle = { bottom: '-14px', left: `${offset}px`, width: `${width}px`, height: '24px' };
+                                    } else if (wall === 'top') {
+                                        cutoutStyle = { top: '-14px', left: `${offset}px`, width: `${width}px`, height: '24px' };
+                                    } else if (wall === 'left') {
+                                        cutoutStyle = { left: '-14px', top: `${offset}px`, width: '24px', height: `${width}px` };
+                                    } else if (wall === 'right') {
+                                        cutoutStyle = { right: '-14px', top: `${offset}px`, width: '24px', height: `${width}px` };
+                                    }
+
+                                    return (
+                                        <React.Fragment key="lab-perimeter-door">
+                                            {/* Architectural Swing Arc & Leaf (SVG Blueprint layer) */}
+                                            <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible" style={{ zIndex: 12 }}>
+                                                {/* Translucent Clearance Area */}
+                                                <path
+                                                    d={svgPath}
+                                                    fill={isDragging ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.08)'}
+                                                    stroke="#10b981"
+                                                    strokeWidth="1.5"
+                                                    strokeDasharray="4 3"
+                                                />
+                                                {/* Solid Architectural Door Leaf */}
+                                                <line
+                                                    x1={leafLine.x1}
+                                                    y1={leafLine.y1}
+                                                    x2={leafLine.x2}
+                                                    y2={leafLine.y2}
+                                                    stroke="#059669"
+                                                    strokeWidth="3.5"
+                                                    strokeLinecap="round"
+                                                />
+                                                {/* Brass Door Knob Indicator */}
+                                                <circle
+                                                    cx={handlePos.cx}
+                                                    cy={handlePos.cy}
+                                                    r="3.5"
+                                                    fill="#f59e0b"
+                                                    stroke="#b45309"
+                                                    strokeWidth="1"
+                                                />
+                                            </svg>
+
+                                            {/* Draggable Cutout & Threshold Component */}
+                                            <div
+                                                style={{
+                                                    ...cutoutStyle,
+                                                    zIndex: 25,
+                                                    backgroundColor: '#ffffff'
+                                                }}
+                                                onMouseDown={(e) => {
+                                                    e.stopPropagation();
+                                                    dragDoorRef.current = { isDragging: true, startX: e.clientX, startY: e.clientY };
+                                                    setIsDraggingDoorState(true);
+                                                }}
+                                                title="Drag door anywhere along any room wall"
+                                                className={`group absolute select-none flex items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
+                                                    isDragging
+                                                        ? 'ring-4 ring-emerald-500 shadow-2xl scale-105'
+                                                        : 'hover:ring-2 hover:ring-emerald-400 hover:shadow-md'
+                                                } ${wall === 'bottom' || wall === 'top' ? 'border-x-2 border-slate-700' : 'border-y-2 border-slate-700'}`}
+                                            >
+                                                {/* Threshold Label */}
+                                                <div className={`w-full h-full flex items-center justify-center p-0.5 ${
+                                                    wall === 'left' || wall === 'right' ? '-rotate-90' : ''
+                                                }`}>
+                                                    <span className="text-3xs font-mono font-extrabold text-emerald-800 tracking-wider flex items-center gap-1 whitespace-nowrap">
+                                                        <span className="text-xs">🚪</span>
+                                                        <span className="hidden sm:inline">DOOR</span>
+                                                        <span className="text-slate-500 font-normal">({(offset / 100).toFixed(1)}m)</span>
+                                                    </span>
+                                                </div>
+
+                                                {/* Hover Popover with Quick Controls */}
+                                                <div className="absolute opacity-0 group-hover:opacity-100 transition-opacity pointer-events-auto bg-slate-900/95 text-white backdrop-blur-md px-2.5 py-1 rounded-xl shadow-2xl flex items-center gap-2 text-3xs font-sans whitespace-nowrap border border-slate-700 z-50 bottom-full mb-2 left-1/2 -translate-x-1/2">
+                                                    <span className="text-emerald-400 font-bold flex items-center gap-1">
+                                                        <DoorOpen className="w-3.5 h-3.5" /> {wall.toUpperCase()} WALL
+                                                    </span>
+                                                    <div className="w-px h-3.5 bg-slate-700 mx-0.5" />
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            const nextWall = wall === 'bottom' ? 'left' : wall === 'left' ? 'top' : wall === 'top' ? 'right' : 'bottom';
+                                                            const maxO = (nextWall === 'bottom' || nextWall === 'top') ? roomWidthPx - width - 20 : roomHeightPx - width - 20;
+                                                            const nextDims = {
+                                                                ...roomDimensions,
+                                                                door: { ...door, wall: nextWall, offset: Math.min(offset, maxO) }
+                                                            };
+                                                            setRoomDimensions(nextDims);
+                                                            markDirtyAndSave(elements, cables, nextDims);
+                                                            toast.success(`Door moved to ${nextWall.toUpperCase()} wall`, { icon: '🚪' });
+                                                        }}
+                                                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
+                                                        title="Rotate door to next wall"
+                                                    >
+                                                        ↻ Next Wall
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            const nextW = width === 90 ? 150 : 90;
+                                                            const maxO = (wall === 'bottom' || wall === 'top') ? roomWidthPx - nextW - 20 : roomHeightPx - nextW - 20;
+                                                            const nextDims = {
+                                                                ...roomDimensions,
+                                                                door: { ...door, width: nextW, offset: Math.min(offset, maxO) }
+                                                            };
+                                                            setRoomDimensions(nextDims);
+                                                            markDirtyAndSave(elements, cables, nextDims);
+                                                            toast.success(`Door width set to ${(nextW / 100).toFixed(1)}m (${nextW === 90 ? 'Single' : 'Double'})`, { icon: '🚪' });
+                                                        }}
+                                                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
+                                                        title="Toggle single / double door width"
+                                                    >
+                                                        {width === 90 ? '0.9m Single' : '1.5m Double'}
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </React.Fragment>
+                                    );
+                                })()}
 
                                 {/* Empty Floor Helper */}
                                 {elements.length === 0 && (
