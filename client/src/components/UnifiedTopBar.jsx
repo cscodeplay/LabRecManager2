@@ -16,8 +16,10 @@ import {
     FluentTerminalIcon,
     FluentLabSuiteIcon
 } from '@/components/FluentAppIcons';
+import { useTranslation } from 'react-i18next';
 import api from '@/lib/api';
 import SessionSelector from './SessionSelector';
+import LanguageSelector from './LanguageSelector';
 import { useAuthStore, useThemeStore } from '@/lib/store';
 import { useEdgeHoverReveal } from '@/hooks/useEdgeHoverReveal';
 
@@ -89,6 +91,7 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
 
     const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
     const sessionMenuOpenRef = useRef(false);
+    const { t } = useTranslation('common');
 
     // Global Theme Store
     const { theme, setTheme, initializeTheme } = useThemeStore();
@@ -148,6 +151,11 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
     useEffect(() => {
         const handleKeyDown = (e) => {
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+                // Inside LabSheets, Cmd/Ctrl+K is owned by LabIntel AI Formula Bar;
+                // Cmd/Ctrl+Shift+K still triggers Global Search.
+                if (pathname?.startsWith('/documents/excel-editor') && !e.shiftKey) {
+                    return;
+                }
                 e.preventDefault();
                 topBarReveal.openNow();
                 setIsFocused(true);
@@ -182,7 +190,7 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
             window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('open-global-search', handleCustomOpen);
         };
-    }, [topBarReveal, query, sessionMenuOpen]);
+    }, [topBarReveal, query, sessionMenuOpen, pathname]);
 
     // Click outside search results flyout to unfocus
     useEffect(() => {
@@ -538,7 +546,7 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
                                     saveRecentSearch(query.trim());
                                 }
                             }}
-                            placeholder="Search labs, docs, assignments, users..."
+                            placeholder={t('chrome.searchPlaceholder', { defaultValue: 'Search labs, docs, assignments, users...' })}
                             aria-label="Global search with category filters"
                             className="w-full bg-transparent border-0 outline-none text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 placeholder:text-slate-400 min-w-0"
                         />
@@ -591,6 +599,11 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
                     >
                         {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />}
                     </button>
+
+                    {/* Language & Region Switcher */}
+                    <div className="shrink-0" onPointerDown={(e) => e.stopPropagation()}>
+                        <LanguageSelector compact dropDirection="down" />
+                    </div>
                 </header>
 
                 {/* Attached Categories & Search Results Panel (Directly underneath the minimal search bar) */}

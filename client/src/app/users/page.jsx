@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { Users, Search, Plus, Book, BarChart3, Mail, KeyRound, ToggleLeft, ToggleRight, Trash2, Copy, X, ChevronLeft, ChevronRight, CheckSquare, Printer, Scissors, Ticket, CheckCircle2, Clock, Eye, ShieldCheck, HelpCircle, AlertTriangle } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import { useConfirm } from '@/components/ConfirmDialog';
+import { useTranslation } from 'react-i18next';
+import { formatDate } from '@/lib/dateUtils';
 import api, { adminAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import BackupCodesPrintModal from '@/components/BackupCodesPrintModal';
@@ -41,6 +43,7 @@ export default function UsersPage() {
     });
 
     // Bulk selection state
+    const { t } = useTranslation(['admin', 'common']);
     const [selectedUserIds, setSelectedUserIds] = useState(new Set());
     const [bulkLoading, setBulkLoading] = useState(false);
 
@@ -413,7 +416,7 @@ export default function UsersPage() {
                         <Link href="/dashboard" className="text-slate-500 hover:text-slate-700">
                             ← Back
                         </Link>
-                        <h1 className="text-xl font-semibold text-slate-900">Users</h1>
+                        <h1 className="text-xl font-semibold text-slate-900">{t('users.title', { defaultValue: 'Users' })}</h1>
                     </div>
                     <Link href="/users/create" className="btn btn-primary">
                         <Plus className="w-4 h-4" />
@@ -682,7 +685,7 @@ export default function UsersPage() {
                                                             </span>
                                                             {u.lastLogin ? (
                                                                 <span className="text-[10px] text-slate-400 font-mono">
-                                                                    Active {new Date(u.lastLogin).toLocaleDateString()}
+                                                                    Active {formatDate(u.lastLogin)}
                                                                 </span>
                                                             ) : (
                                                                 <span className="text-[10px] text-emerald-600 font-medium">

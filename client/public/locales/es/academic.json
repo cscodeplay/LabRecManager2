@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "Asistencia",
+    "present": "Presente",
+    "absent": "Ausente",
+    "late": "Tarde"
+  },
+  "timetable": {
+    "title": "Horario"
+  },
+  "quiz": {
+    "title": "Cuestionarios y evaluaciones"
+  },
+  "practice": {
+    "title": "IDE de práctica de código",
+    "runCode": "Ejecutar código"
+  },
+  "notifications": {
+    "title": "Notificaciones",
+    "markAllRead": "Marcar todo como leído"
+  }
+}

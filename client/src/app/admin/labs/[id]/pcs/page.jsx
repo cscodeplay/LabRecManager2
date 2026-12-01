@@ -4,11 +4,12 @@ import { useEffect, useState, useMemo, useRef } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Monitor, Plus, Edit2, Trash2, X, ArrowLeft, Printer, Wifi, Speaker, Armchair, Table, Projector, Package, PlusCircle, Eye, Download, Upload, FileSpreadsheet, Calendar, Shield, Image, Search, QrCode, CheckSquare, Square, Wrench, AlertTriangle, RefreshCw, History, ArrowRightLeft, Camera, Network, Volume2, Laptop, Tablet, Zap, Server, Tv, Headphones, ScanLine, Cable, Tag, Check, Clock, CheckCircle, XCircle, Barcode, Copy } from 'lucide-react';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useLanguageStore } from '@/lib/store';
 import { labsAPI, filesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import { formatDate } from '@/lib/dateUtils';
+import { formatCurrencyLocale, getCurrencySymbol } from '@/lib/localeUtils';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 
 const ITEM_TYPES = {
@@ -59,6 +60,9 @@ export default function LabInventoryPage() {
     const router = useRouter();
     const params = useParams();
     const { user, isAuthenticated, _hasHydrated } = useAuthStore();
+    const { currency, locale, numberSystem } = useLanguageStore();
+    const currencySymbol = getCurrencySymbol(currency, locale);
+    const formatMoney = (val) => formatCurrencyLocale(val, { currency, locale }, { numberSystem });
     const [lab, setLab] = useState(null);
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -271,7 +275,7 @@ export default function LabInventoryPage() {
                     <div class="no-print">
                         <div>
                             <h2 style="font-size:16px; font-weight:bold;">Asset Barcode Labels (${selectedList.length} items)</h2>
-                            <p style="font-size:12px; color:#64748b;">${lab?.name || 'Lab Equipment'} • ${new Date().toLocaleDateString()}</p>
+                            <p style="font-size:12px; color:#64748b;">${lab?.name || 'Lab Equipment'} • ${formatDate(new Date())}</p>
                         </div>
                         <button onclick="window.print()" style="background:#4f46e5; color:white; border:none; padding:8px 16px; border-radius:8px; font-weight:600; cursor:pointer;">Print Barcodes</button>
                     </div>
@@ -1580,7 +1584,7 @@ export default function LabInventoryPage() {
                                             </select>
                                             <textarea value={maintenanceForm.description} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, description: e.target.value })} className="input text-sm" rows={2} placeholder="Description..." />
                                             <div className="grid grid-cols-3 gap-2">
-                                                <input type="number" value={maintenanceForm.cost} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, cost: e.target.value })} className="input text-sm" placeholder="Cost (₹)" />
+                                                <input type="number" value={maintenanceForm.cost} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, cost: e.target.value })} className="input text-sm" placeholder={`Cost (${currencySymbol})`} />
                                                 <input type="text" value={maintenanceForm.vendor} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, vendor: e.target.value })} className="input text-sm" placeholder="Vendor" />
                                                 <input type="text" value={maintenanceForm.partName} onChange={(e) => setMaintenanceForm({ ...maintenanceForm, partName: e.target.value })} className="input text-sm" placeholder="Part name" />
                                             </div>
@@ -1626,7 +1630,7 @@ export default function LabInventoryPage() {
                                                     <p className="text-slate-700">{record.description}</p>
                                                     {(record.cost || record.vendor || record.partName) && (
                                                         <div className="flex gap-3 mt-1 text-xs text-slate-500">
-                                                            {record.cost && <span>₹{record.cost}</span>}
+                                                            {record.cost && <span>{formatMoney(record.cost)}</span>}
                                                             {record.vendor && <span>{record.vendor}</span>}
                                                             {record.partName && <span>{record.partName}</span>}
                                                         </div>

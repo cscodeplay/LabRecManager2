@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "Présence",
+    "present": "Présent",
+    "absent": "Absent",
+    "late": "En retard"
+  },
+  "timetable": {
+    "title": "Emploi du temps"
+  },
+  "quiz": {
+    "title": "Quiz & Évaluations"
+  },
+  "practice": {
+    "title": "IDE d’entraînement au code",
+    "runCode": "Exécuter"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "markAllRead": "Tout marquer comme lu"
+  }
+}

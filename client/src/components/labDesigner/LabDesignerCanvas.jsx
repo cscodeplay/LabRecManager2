@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '@/lib/api';
+import { useAuthStore } from '@/lib/store';
 import AlmirahShelfModal from './AlmirahShelfModal';
 import ChairStudentAssignmentModal from './ChairStudentAssignmentModal';
 import HardwareAssetRenderer from './HardwareAssets';
@@ -23,6 +24,211 @@ const CABLE_COLORS = {
     power: { stroke: '#10b981', label: 'Power 220V', bg: 'bg-emerald-500' }
 };
 
+const COMPUTER_LAB_DEFAULTS = {
+    lengthMeters: 7.79,
+    breadthMeters: 5.67,
+    heightMeters: 3.25,
+    scale: 100, // 1 m = 100 px (1 px = 1 cm)
+    tableLengthPx: 119,
+    tableWidthPx: 60,
+    tableHeightMeters: 0.73,
+    door: {
+        wall: 'bottom',
+        offset: 328,
+        width: 124,
+        heightMeters: 2.04,
+        isDouble: true,
+        swing: 'inside',
+        label: 'MAIN DOUBLE DOOR'
+    }
+};
+
+function isComputerLabName(name) {
+    return String(name || '').toLowerCase().includes('computer');
+}
+
+function formatFeetInches(meters) {
+    const totalInches = Math.round(Number(meters || 0) * 39.3700787);
+    const feet = Math.floor(totalInches / 12);
+    const inches = totalInches % 12;
+    return `${feet}′ ${inches}″`;
+}
+
+function getDefaultRoomDimensions(labName, saved) {
+    const isComp = isComputerLabName(labName);
+    const defaultDoor = isComp
+        ? { ...COMPUTER_LAB_DEFAULTS.door }
+        : {
+              wall: 'bottom',
+              offset: 140,
+              width: 90,
+              heightMeters: 2.04,
+              isDouble: false,
+              swing: 'inside',
+              label: 'MAIN DOOR'
+          };
+    const savedDoor = saved?.door || {};
+    const doorWidth = typeof savedDoor.width === 'number' ? savedDoor.width : defaultDoor.width;
+    return {
+        lengthMeters: Number(saved?.lengthMeters || (isComp ? COMPUTER_LAB_DEFAULTS.lengthMeters : 12.0)),
+        breadthMeters: Number(saved?.breadthMeters || (isComp ? COMPUTER_LAB_DEFAULTS.breadthMeters : 8.0)),
+        heightMeters: Number(saved?.heightMeters || COMPUTER_LAB_DEFAULTS.heightMeters),
+        rotation: saved?.rotation || 0,
+        scale: saved?.scale || 100,
+        door: {
+            ...defaultDoor,
+            ...savedDoor,
+            width: doorWidth,
+            heightMeters: Number(savedDoor.heightMeters || defaultDoor.heightMeters),
+            isDouble: typeof savedDoor.isDouble === 'boolean' ? savedDoor.isDouble : doorWidth >= 110
+        }
+    };
+}
+
+function normalizeLayoutElement(el) {
+    if (!el || typeof el !== 'object') return el;
+    const type = String(el.type || '').toLowerCase();
+    const isTable = type === 'table' || type === 'desk';
+    const fallbackHeight = isTable
+        ? COMPUTER_LAB_DEFAULTS.tableWidthPx
+        : type === 'chair'
+        ? 45
+        : type === 'pc' || type === 'computer'
+        ? 44
+        : 50;
+    const resolvedHeight = Number(el.height ?? el.depth ?? fallbackHeight);
+    return {
+        ...el,
+        width: Number(el.width ?? (isTable ? COMPUTER_LAB_DEFAULTS.tableLengthPx : 60)),
+        height: resolvedHeight,
+        ...(isTable ? { heightMeters: Number(el.heightMeters || COMPUTER_LAB_DEFAULTS.tableHeightMeters) } : {})
+    };
+}
+
+function buildDoor2DSvg(wall, offset, width, swing, isDouble, roomWidthPx, roomHeightPx) {
+    const r = isDouble ? width / 2 : width;
+    const mid = offset + r;
+    const end = offset + width;
+    const sign = swing === 'inside' ? 1 : -1;
+
+    if (!isDouble) {
+        if (wall === 'bottom') {
+            const y = roomHeightPx;
+            const ty = y - sign * r;
+            const sweep = swing === 'inside' ? 0 : 1;
+            return {
+                paths: [`M ${offset} ${y} L ${offset + r} ${y} A ${r} ${r} 0 0 ${sweep} ${offset} ${ty} Z`],
+                leaves: [{ x1: offset, y1: y, x2: offset, y2: ty }],
+                handles: [{ cx: offset + 6, cy: ty + sign * 14 }]
+            };
+        }
+        if (wall === 'top') {
+            const ty = sign * r;
+            const sweep = swing === 'inside' ? 1 : 0;
+            return {
+                paths: [`M ${offset} 0 L ${offset + r} 0 A ${r} ${r} 0 0 ${sweep} ${offset} ${ty} Z`],
+                leaves: [{ x1: offset, y1: 0, x2: offset, y2: ty }],
+                handles: [{ cx: offset + 6, cy: ty - sign * 14 }]
+            };
+        }
+        if (wall === 'left') {
+            const tx = sign * r;
+            const sweep = swing === 'inside' ? 0 : 1;
+            return {
+                paths: [`M 0 ${offset} L 0 ${offset + r} A ${r} ${r} 0 0 ${sweep} ${tx} ${offset} Z`],
+                leaves: [{ x1: 0, y1: offset, x2: tx, y2: offset }],
+                handles: [{ cx: tx - sign * 14, cy: offset + 6 }]
+            };
+        }
+        const x = roomWidthPx;
+        const tx = x - sign * r;
+        const sweep = swing === 'inside' ? 1 : 0;
+        return {
+            paths: [`M ${x} ${offset} L ${x} ${offset + r} A ${r} ${r} 0 0 ${sweep} ${tx} ${offset} Z`],
+            leaves: [{ x1: x, y1: offset, x2: tx, y2: offset }],
+            handles: [{ cx: tx + sign * 14, cy: offset + 6 }]
+        };
+    }
+
+    // Twin-leaf architectural double door (half-width leaves meeting at center)
+    if (wall === 'bottom') {
+        const y = roomHeightPx;
+        const ty = y - sign * r;
+        const sweepA = swing === 'inside' ? 0 : 1;
+        const sweepB = swing === 'inside' ? 1 : 0;
+        return {
+            paths: [
+                `M ${offset} ${y} L ${mid} ${y} A ${r} ${r} 0 0 ${sweepA} ${offset} ${ty} Z`,
+                `M ${end} ${y} L ${mid} ${y} A ${r} ${r} 0 0 ${sweepB} ${end} ${ty} Z`
+            ],
+            leaves: [
+                { x1: offset, y1: y, x2: offset, y2: ty },
+                { x1: end, y1: y, x2: end, y2: ty }
+            ],
+            handles: [
+                { cx: offset + 5, cy: ty + sign * 12 },
+                { cx: end - 5, cy: ty + sign * 12 }
+            ]
+        };
+    }
+    if (wall === 'top') {
+        const ty = sign * r;
+        const sweepA = swing === 'inside' ? 1 : 0;
+        const sweepB = swing === 'inside' ? 0 : 1;
+        return {
+            paths: [
+                `M ${offset} 0 L ${mid} 0 A ${r} ${r} 0 0 ${sweepA} ${offset} ${ty} Z`,
+                `M ${end} 0 L ${mid} 0 A ${r} ${r} 0 0 ${sweepB} ${end} ${ty} Z`
+            ],
+            leaves: [
+                { x1: offset, y1: 0, x2: offset, y2: ty },
+                { x1: end, y1: 0, x2: end, y2: ty }
+            ],
+            handles: [
+                { cx: offset + 5, cy: ty - sign * 12 },
+                { cx: end - 5, cy: ty - sign * 12 }
+            ]
+        };
+    }
+    if (wall === 'left') {
+        const tx = sign * r;
+        const sweepA = swing === 'inside' ? 0 : 1;
+        const sweepB = swing === 'inside' ? 1 : 0;
+        return {
+            paths: [
+                `M 0 ${offset} L 0 ${mid} A ${r} ${r} 0 0 ${sweepA} ${tx} ${offset} Z`,
+                `M 0 ${end} L 0 ${mid} A ${r} ${r} 0 0 ${sweepB} ${tx} ${end} Z`
+            ],
+            leaves: [
+                { x1: 0, y1: offset, x2: tx, y2: offset },
+                { x1: 0, y1: end, x2: tx, y2: end }
+            ],
+            handles: [
+                { cx: tx - sign * 12, cy: offset + 5 },
+                { cx: tx - sign * 12, cy: end - 5 }
+            ]
+        };
+    }
+    const x = roomWidthPx;
+    const tx = x - sign * r;
+    const sweepA = swing === 'inside' ? 1 : 0;
+    const sweepB = swing === 'inside' ? 0 : 1;
+    return {
+        paths: [
+            `M ${x} ${offset} L ${x} ${mid} A ${r} ${r} 0 0 ${sweepA} ${tx} ${offset} Z`,
+            `M ${x} ${end} L ${x} ${mid} A ${r} ${r} 0 0 ${sweepB} ${tx} ${end} Z`
+        ],
+        leaves: [
+            { x1: x, y1: offset, x2: tx, y2: offset },
+            { x1: x, y1: end, x2: tx, y2: end }
+        ],
+        handles: [
+            { cx: tx + sign * 12, cy: offset + 5 },
+            { cx: tx + sign * 12, cy: end - 5 }
+        ]
+    };
+}
+
 export default function LabDesignerCanvas({
     labId,
     labName = 'Computer Lab',
@@ -30,26 +236,16 @@ export default function LabDesignerCanvas({
     assignedClasses = [],
     selectedClassId: externalClassId = ''
 }) {
+    const { selectedSession } = useAuthStore();
+    const activeSessionLabel = selectedSession?.yearLabel || '2026-2027';
+
     // 1. View Mode (2D Blueprint vs 3D Interactive Studio)
     const [viewMode, setViewMode] = useState('2d'); // '2d' | '3d'
 
-    // 2. Room Physical Boundaries State (Default: 12m length × 8m breadth)
-    const [roomDimensions, setRoomDimensions] = useState(() => {
-        const saved = initialLayout?.roomDimensions;
-        return {
-            lengthMeters: saved?.lengthMeters || 12.0,
-            breadthMeters: saved?.breadthMeters || 8.0,
-            rotation: saved?.rotation || 0,
-            door: saved?.door || {
-                wall: 'bottom', // 'bottom' | 'top' | 'left' | 'right'
-                offset: 140,    // distance in pixels along wall
-                width: 90,      // door opening width in pixels (0.9m)
-                swing: 'inside', // 'inside' | 'outside'
-                label: 'MAIN DOOR'
-            },
-            scale: 100 // 1 meter = 100 pixels
-        };
-    });
+    // 2. Room Physical Boundaries State (Default Computer Lab: 7.79m × 5.67m × 3.25m, 1.24m × 2.04m double door)
+    const [roomDimensions, setRoomDimensions] = useState(() =>
+        getDefaultRoomDimensions(labName, initialLayout?.roomDimensions)
+    );
 
     // 3. Global Class Selection State
     const [classes, setClasses] = useState(assignedClasses || []);
@@ -64,6 +260,7 @@ export default function LabDesignerCanvas({
     const [showGrid, setShowGrid] = useState(true);
     const [isPanning, setIsPanning] = useState(false);
     const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+    const spacePressedRef = useRef(false);
 
     // 5. Inventory & Placement State
     const [inventory, setInventory] = useState([]);
@@ -76,6 +273,8 @@ export default function LabDesignerCanvas({
     const [cables, setCables] = useState([]);
     const [history, setHistory] = useState([]);
     const [historyIndex, setHistoryIndex] = useState(-1);
+    const historyRef = useRef([]);
+    const historyIndexRef = useRef(-1);
 
     // 7. Multi-Selection & Marquee State
     const [selectedIds, setSelectedIds] = useState(new Set());
@@ -89,7 +288,6 @@ export default function LabDesignerCanvas({
     const [isDraggingState, setIsDraggingState] = useState(false);
     const [isRotatingState, setIsRotatingState] = useState(false);
     const [isDraggingDoorState, setIsDraggingDoorState] = useState(false);
-    const [selectedDoor, setSelectedDoor] = useState(false);
 
     // 9. Stable Auto-Save State (ONLY on user changes)
     const [saveStatus, setSaveStatus] = useState('saved'); // 'saved' | 'saving' | 'unsaved' | 'error'
@@ -100,6 +298,15 @@ export default function LabDesignerCanvas({
     useEffect(() => {
         latestStateRef.current = { elements, cables, roomDimensions };
     }, [elements, cables, roomDimensions]);
+
+    // Clear any pending debounce timer on unmount
+    useEffect(() => {
+        return () => {
+            if (autoSaveTimerRef.current) {
+                clearTimeout(autoSaveTimerRef.current);
+            }
+        };
+    }, []);
 
     // 10. Cable Connection State
     const [connectingPort, setConnectingPort] = useState(null);
@@ -112,16 +319,116 @@ export default function LabDesignerCanvas({
     const [autoSeating, setAutoSeating] = useState(false);
 
     const canvasRef = useRef(null);
+    const ROOM_BORDER_PX = 14;
+
+    // Convert viewport client coordinates into interior room coordinates (accounting for pan, zoom, and 14px wall border)
+    const clientToRoomCoords = useCallback((clientX, clientY) => {
+        if (!canvasRef.current) return { x: 0, y: 0 };
+        const rect = canvasRef.current.getBoundingClientRect();
+        return {
+            x: (clientX - rect.left - pan.x) / zoom - ROOM_BORDER_PX,
+            y: (clientY - rect.top - pan.y) / zoom - ROOM_BORDER_PX
+        };
+    }, [pan.x, pan.y, zoom]);
 
     // Calculate room dimensions in pixels
     const roomWidthPx = roomDimensions.lengthMeters * roomDimensions.scale;
     const roomHeightPx = roomDimensions.breadthMeters * roomDimensions.scale;
 
+    // Record History for Undo/Redo using refs to prevent stale window listener snapshots
+    const recordHistory = useCallback((newElements, newCables) => {
+        const base = historyRef.current.slice(0, historyIndexRef.current + 1);
+        base.push({
+            elements: JSON.parse(JSON.stringify(newElements)),
+            cables: JSON.parse(JSON.stringify(newCables))
+        });
+        if (base.length > 30) base.shift();
+        historyRef.current = base;
+        historyIndexRef.current = base.length - 1;
+        setHistory(base);
+        setHistoryIndex(base.length - 1);
+    }, []);
+
+    const loadLayoutAndInventory = useCallback(async () => {
+        if (!labId) return;
+        setLoadingInventory(true);
+        try {
+            const [layoutRes, invRes, classesRes] = await Promise.all([
+                api.get(`/labs/${labId}/layout`),
+                api.get(`/labs/${labId}/inventory-pool`),
+                api.get('/classes')
+            ]);
+
+            const loadedLabName = layoutRes.data?.data?.name || labName;
+            const layoutData = layoutRes.data?.data?.layoutConfig || initialLayout;
+            let loadedElements = [];
+            let loadedCables = [];
+            if (layoutData?.roomDimensions) {
+                setRoomDimensions(getDefaultRoomDimensions(loadedLabName, layoutData.roomDimensions));
+            } else {
+                setRoomDimensions(getDefaultRoomDimensions(loadedLabName, null));
+            }
+            if (layoutData) {
+                if (Array.isArray(layoutData.elements)) {
+                    loadedElements = layoutData.elements.map(normalizeLayoutElement);
+                    setElements(loadedElements);
+                }
+                if (Array.isArray(layoutData.cables)) {
+                    loadedCables = layoutData.cables.map((c, idx) => ({
+                        ...c,
+                        id: c.id || `cable-${c.fromId || c.from}-${c.toId || c.to}-${idx}`,
+                        fromId: c.fromId || c.from,
+                        toId: c.toId || c.to
+                    }));
+                    setCables(loadedCables);
+                }
+            }
+            const seedSnap = [{
+                elements: JSON.parse(JSON.stringify(loadedElements)),
+                cables: JSON.parse(JSON.stringify(loadedCables))
+            }];
+            historyRef.current = seedSnap;
+            historyIndexRef.current = 0;
+            setHistory(seedSnap);
+            setHistoryIndex(0);
+
+            const rawInventory = invRes.data?.data?.items || invRes.data?.data?.inventory || invRes.data?.items || [];
+            setInventory(rawInventory);
+
+            const allClasses = classesRes.data?.data?.classes || classesRes.data?.classes || [];
+            const labClasses = allClasses.filter(c => !c.assignedComputerLabId || c.assignedComputerLabId === labId);
+            setClasses(labClasses);
+
+            if (labClasses.length > 0) {
+                setSelectedClassId(prev => prev || labClasses[0].id);
+            }
+        } catch (error) {
+            console.error('Failed to load lab data:', error);
+            toast.error('Failed to load lab inventory');
+        } finally {
+            setLoadingInventory(false);
+        }
+    }, [labId, labName, initialLayout]);
+
+    const loadClassAllocations = useCallback(async (classId) => {
+        if (!labId || !classId) return;
+        try {
+            const res = await api.get(`/labs/${labId}/chair-allocations`, {
+                params: { classId }
+            });
+            const allocs = res.data?.data?.allocations || res.data?.allocations || [];
+            setChairAllocations(allocs);
+        } catch (error) {
+            console.error('Failed to load chair allocations for class:', error);
+            toast.error('Failed to load chair allocations');
+        }
+    }, [labId]);
+
     // Load Initial Layout & Real Inventory
     useEffect(() => {
         if (!labId) return;
         loadLayoutAndInventory();
-    }, [labId]);
+    }, [labId, loadLayoutAndInventory]);
 
     // Sync external selected class
     useEffect(() => {
@@ -134,60 +441,7 @@ export default function LabDesignerCanvas({
     useEffect(() => {
         if (!selectedClassId || !labId) return;
         loadClassAllocations(selectedClassId);
-    }, [selectedClassId, labId]);
-
-    const loadLayoutAndInventory = async () => {
-        setLoadingInventory(true);
-        try {
-            const [layoutRes, invRes, classesRes] = await Promise.all([
-                api.get(`/labs/${labId}/layout`),
-                api.get(`/labs/${labId}/inventory-pool`),
-                api.get('/classes')
-            ]);
-
-            const layoutData = layoutRes.data?.data?.layoutConfig || initialLayout;
-            if (layoutData) {
-                if (layoutData.roomDimensions) {
-                    setRoomDimensions(prev => ({ ...prev, ...layoutData.roomDimensions }));
-                }
-                if (Array.isArray(layoutData.elements)) {
-                    setElements(layoutData.elements);
-                }
-                if (Array.isArray(layoutData.cables)) {
-                    setCables(layoutData.cables);
-                }
-            }
-
-            const rawInventory = invRes.data?.data?.items || invRes.data?.data?.inventory || invRes.data?.items || [];
-            setInventory(rawInventory);
-
-            const allClasses = classesRes.data?.data?.classes || classesRes.data?.classes || [];
-            const labClasses = allClasses.filter(c => !c.assignedComputerLabId || c.assignedComputerLabId === labId);
-            setClasses(labClasses);
-
-            if (labClasses.length > 0 && !selectedClassId) {
-                setSelectedClassId(labClasses[0].id);
-            }
-        } catch (error) {
-            console.error('Failed to load lab data:', error);
-            toast.error('Failed to load lab inventory');
-        } finally {
-            setLoadingInventory(false);
-        }
-    };
-
-    const loadClassAllocations = async (classId) => {
-        if (!labId || !classId) return;
-        try {
-            const res = await api.get(`/labs/${labId}/chair-allocations`, {
-                params: { classId }
-            });
-            const allocs = res.data?.data?.allocations || res.data?.allocations || [];
-            setChairAllocations(allocs);
-        } catch (error) {
-            console.error('Failed to load chair allocations for class:', error);
-        }
-    };
+    }, [selectedClassId, labId, loadClassAllocations]);
 
     // ========================================================
     // DISCRETE AUTO-SAVE (CALLED ONLY ON REAL USER ACTIONS)
@@ -223,7 +477,7 @@ export default function LabDesignerCanvas({
         return classes.find(c => c.id === selectedClassId) || null;
     }, [classes, selectedClassId]);
 
-    // Placed item inventory IDs
+    // Placed item lookup sets + count of available (unplaced) inventory items
     const placedInvIds = useMemo(() => {
         const ids = new Set();
         elements.forEach(el => {
@@ -233,17 +487,22 @@ export default function LabDesignerCanvas({
         return ids;
     }, [elements]);
 
-    // Live Lab Occupancy Stats
+    const availableInventoryCount = useMemo(() => {
+        return inventory.filter(item =>
+            !placedInvIds.has(item.id) && !(item.itemNumber && placedInvIds.has(item.itemNumber))
+        ).length;
+    }, [inventory, placedInvIds]);
+
+    // Live Lab Occupancy Stats (real counts, never masking 0 as 40)
     const placedStats = useMemo(() => {
         const chairsCount = elements.filter(el => el.type === 'chair').length;
         const tablesCount = elements.filter(el => el.type === 'table').length;
         const pcsCount = elements.filter(el => el.type === 'pc' || el.type === 'laptop').length;
         const allocatedCount = chairAllocations.length;
-        const enrolledCount = activeClass?._count?.enrollments || activeClass?.students?.length || 40;
-        const capacity = chairsCount > 0 ? chairsCount : 40;
-        const occupancyRate = capacity > 0 ? Math.round((allocatedCount / capacity) * 100) : 0;
-        const isOvercapacity = enrolledCount > capacity;
-        const vacantCount = Math.max(0, capacity - allocatedCount);
+        const enrolledCount = activeClass?._count?.enrollments ?? activeClass?.students?.length ?? 0;
+        const occupancyRate = chairsCount > 0 ? Math.round((allocatedCount / chairsCount) * 100) : 0;
+        const isOvercapacity = chairsCount > 0 && enrolledCount > chairsCount;
+        const vacantCount = Math.max(0, chairsCount - allocatedCount);
 
         return {
             chairsCount,
@@ -257,44 +516,57 @@ export default function LabDesignerCanvas({
         };
     }, [elements, chairAllocations, activeClass]);
 
-    // Record History for Undo/Redo
-    const recordHistory = (newElements, newCables) => {
-        const nextHistory = history.slice(0, historyIndex + 1);
-        nextHistory.push({
-            elements: JSON.parse(JSON.stringify(newElements)),
-            cables: JSON.parse(JSON.stringify(newCables))
-        });
-        if (nextHistory.length > 30) nextHistory.shift();
-        setHistory(nextHistory);
-        setHistoryIndex(nextHistory.length - 1);
-    };
-
-    const handleUndo = () => {
-        if (historyIndex > 0) {
-            const prevState = history[historyIndex - 1];
+    const handleUndo = useCallback(() => {
+        if (historyIndexRef.current > 0) {
+            const nextIdx = historyIndexRef.current - 1;
+            const prevState = historyRef.current[nextIdx];
+            historyIndexRef.current = nextIdx;
+            setHistoryIndex(nextIdx);
             setElements(prevState.elements);
             setCables(prevState.cables);
-            setHistoryIndex(historyIndex - 1);
+            setSelectedIds(new Set());
+            setSelectedCableId(null);
             markDirtyAndSave(prevState.elements, prevState.cables);
         }
-    };
+    }, [markDirtyAndSave]);
 
-    const handleRedo = () => {
-        if (historyIndex < history.length - 1) {
-            const nextState = history[historyIndex + 1];
+    const handleRedo = useCallback(() => {
+        if (historyIndexRef.current < historyRef.current.length - 1) {
+            const nextIdx = historyIndexRef.current + 1;
+            const nextState = historyRef.current[nextIdx];
+            historyIndexRef.current = nextIdx;
+            setHistoryIndex(nextIdx);
             setElements(nextState.elements);
             setCables(nextState.cables);
-            setHistoryIndex(historyIndex + 1);
+            setSelectedIds(new Set());
+            setSelectedCableId(null);
             markDirtyAndSave(nextState.elements, nextState.cables);
         }
-    };
+    }, [markDirtyAndSave]);
+
+    // Delete single or selected elements (safe with latestStateRef)
+    const handleDeleteSelected = useCallback(() => {
+        const current = latestStateRef.current;
+        if (selectedIds.size === 0) return;
+        const toDelete = new Set(selectedIds);
+
+        const newElements = current.elements.filter(el => !toDelete.has(el.id));
+        const newCables = current.cables.filter(c => !toDelete.has(c.fromId) && !toDelete.has(c.toId));
+
+        setElements(newElements);
+        setCables(newCables);
+        setSelectedIds(new Set());
+        recordHistory(newElements, newCables);
+        markDirtyAndSave(newElements, newCables);
+        toast.success(`Removed ${toDelete.size} item(s) to inventory`, { icon: '📦' });
+    }, [selectedIds, recordHistory, markDirtyAndSave]);
 
     // ========================================================
-    // GLOBAL WINDOW LISTENERS FOR DRAGGING & ROTATING
+    // GLOBAL WINDOW LISTENERS FOR DRAGGING, ROTATING & DOOR
     // ========================================================
     useEffect(() => {
         const handleWindowMouseMove = (e) => {
-            // 1. Dragging Element(s)
+            // 1. Dragging Element(s) independently
             if (dragRef.current?.isDragging) {
                 const { startMouseX, startMouseY, items } = dragRef.current;
                 const dx = (e.clientX - startMouseX) / zoom;
@@ -324,11 +596,9 @@ export default function LabDesignerCanvas({
                 return;
             }
 
-            // 2. Rotating Element
+            // 2. Rotating Element relative to room interior center
             if (rotateRef.current?.isRotating && canvasRef.current) {
-                const rect = canvasRef.current.getBoundingClientRect();
-                const mouseCanvasX = (e.clientX - rect.left - pan.x) / zoom;
-                const mouseCanvasY = (e.clientY - rect.top - pan.y) / zoom;
+                const { x: mouseCanvasX, y: mouseCanvasY } = clientToRoomCoords(e.clientX, e.clientY);
                 const { centerX, centerY, elementId } = rotateRef.current;
 
                 let angle = Math.round(Math.atan2(mouseCanvasY - centerY, mouseCanvasX - centerX) * (180 / Math.PI) + 90);
@@ -345,11 +615,11 @@ export default function LabDesignerCanvas({
 
             // 3. Dragging Door along Room Boundary Walls
             if (dragDoorRef.current?.isDragging && canvasRef.current) {
-                const rect = canvasRef.current.getBoundingClientRect();
-                const mouseCanvasX = (e.clientX - rect.left - pan.x) / zoom;
-                const mouseCanvasY = (e.clientY - rect.top - pan.y) / zoom;
+                const { x: mouseCanvasX, y: mouseCanvasY } = clientToRoomCoords(e.clientX, e.clientY);
 
-                const doorW = roomDimensions.door?.width || 90;
+                // Read latest door width so toggling Single <-> Double never uses stale closure width
+                const fallbackDoorW = isComputerLabName(labName) ? 124 : 90;
+                const doorW = latestStateRef.current.roomDimensions?.door?.width || fallbackDoorW;
                 const distBottom = Math.abs(mouseCanvasY - roomHeightPx);
                 const distTop = Math.abs(mouseCanvasY - 0);
                 const distLeft = Math.abs(mouseCanvasX - 0);
@@ -357,32 +627,34 @@ export default function LabDesignerCanvas({
 
                 const minDist = Math.min(distBottom, distTop, distLeft, distRight);
                 let wall = 'bottom';
-                let offset = 0;
+                let rawOffset = 0;
 
                 if (minDist === distBottom) {
                     wall = 'bottom';
-                    offset = Math.max(10, Math.min(roomWidthPx - doorW - 10, mouseCanvasX - doorW / 2));
+                    rawOffset = mouseCanvasX - doorW / 2;
                 } else if (minDist === distTop) {
                     wall = 'top';
-                    offset = Math.max(10, Math.min(roomWidthPx - doorW - 10, mouseCanvasX - doorW / 2));
+                    rawOffset = mouseCanvasX - doorW / 2;
                 } else if (minDist === distLeft) {
                     wall = 'left';
-                    offset = Math.max(10, Math.min(roomHeightPx - doorW - 10, mouseCanvasY - doorW / 2));
+                    rawOffset = mouseCanvasY - doorW / 2;
                 } else {
                     wall = 'right';
-                    offset = Math.max(10, Math.min(roomHeightPx - doorW - 10, mouseCanvasY - doorW / 2));
+                    rawOffset = mouseCanvasY - doorW / 2;
                 }
 
-                if (snapToGrid) {
-                    offset = Math.round(offset / 20) * 20;
-                }
+                // Grid snap BEFORE final corner-safe clamping so offset never snaps below 10 or overflows corner
+                const snapped = snapToGrid ? Math.round(rawOffset / 20) * 20 : Math.round(rawOffset);
+                const wallLength = (wall === 'bottom' || wall === 'top') ? roomWidthPx : roomHeightPx;
+                const maxOffset = Math.max(10, wallLength - doorW - 10);
+                const safeOffset = Math.max(10, Math.min(maxOffset, snapped));
 
                 setRoomDimensions(prev => ({
                     ...prev,
                     door: {
-                        ...(prev.door || { width: 90, swing: 'inside', label: 'MAIN DOOR' }),
+                        ...(prev.door || COMPUTER_LAB_DEFAULTS.door),
                         wall,
-                        offset: Math.round(offset)
+                        offset: safeOffset
                     }
                 }));
             }
@@ -395,8 +667,9 @@ export default function LabDesignerCanvas({
                 dragRef.current = null;
                 setIsDraggingState(false);
                 if (hasMoved) {
-                    markDirtyAndSave();
-                    recordHistory(latestStateRef.current.elements, cables);
+                    const current = latestStateRef.current;
+                    markDirtyAndSave(current.elements, current.cables, current.roomDimensions);
+                    recordHistory(current.elements, current.cables);
                 }
             }
 
@@ -404,18 +677,24 @@ export default function LabDesignerCanvas({
             if (rotateRef.current?.isRotating) {
                 rotateRef.current = null;
                 setIsRotatingState(false);
-                markDirtyAndSave();
-                recordHistory(latestStateRef.current.elements, cables);
+                const current = latestStateRef.current;
+                markDirtyAndSave(current.elements, current.cables, current.roomDimensions);
+                recordHistory(current.elements, current.cables);
             }
 
-            // Door Drag Finished
+            // Door Drag Finished (always save latestStateRef so recently placed items are preserved)
             if (dragDoorRef.current?.isDragging) {
                 dragDoorRef.current = null;
                 setIsDraggingDoorState(false);
-                markDirtyAndSave(elements, cables, latestStateRef.current.roomDimensions);
-                const currentDoor = latestStateRef.current.roomDimensions?.door;
-                toast.success(`Door placed on ${currentDoor?.wall?.toUpperCase()} wall at ${(currentDoor?.offset / 100).toFixed(1)}m`, { icon: '🚪' });
+                const current = latestStateRef.current;
+                markDirtyAndSave(current.elements, current.cables, current.roomDimensions);
+                const currentDoor = current.roomDimensions?.door;
+                toast.success(`Door placed on ${currentDoor?.wall?.toUpperCase()} wall at ${((currentDoor?.offset || 0) / 100).toFixed(1)}m`, { icon: '🚪' });
             }
+
+            // Clear viewport pan / marquee even if mouse was released outside canvas bounds
+            setIsPanning(false);
+            setSelectionBox(null);
         };
 
         window.addEventListener('mousemove', handleWindowMouseMove);
@@ -425,11 +704,11 @@ export default function LabDesignerCanvas({
             window.removeEventListener('mousemove', handleWindowMouseMove);
             window.removeEventListener('mouseup', handleWindowMouseUp);
         };
-    }, [zoom, snapToGrid, roomWidthPx, roomHeightPx, cables, markDirtyAndSave, pan.x, pan.y]);
+    }, [zoom, snapToGrid, roomWidthPx, roomHeightPx, labName, clientToRoomCoords, markDirtyAndSave, recordHistory]);
 
     // Element MouseDown (Independent or Multi-Select Drag)
     const handleElementMouseDown = (e, el) => {
-        if (activeTool === 'pan' || activeTool === 'cable') return;
+        if (activeTool === 'pan' || activeTool === 'cable' || spacePressedRef.current) return;
         e.stopPropagation();
 
         let activeSelection = selectedIds;
@@ -444,6 +723,7 @@ export default function LabDesignerCanvas({
             activeSelection = new Set([el.id]);
             setSelectedIds(activeSelection);
         }
+        setSelectedCableId(null);
 
         // Setup Drag Snapshot
         setIsDraggingState(true);
@@ -471,66 +751,72 @@ export default function LabDesignerCanvas({
         };
     };
 
-    // Rotate selected elements by delta
+    // Rotate selected elements by delta (side-effects kept strictly outside setState updater)
     const rotateElementBy = (elementId, delta) => {
-        setElements(prev => {
-            const updated = prev.map(el => {
-                if (el.id === elementId || selectedIds.has(el.id)) {
-                    return { ...el, rotation: (((el.rotation || 0) + delta) % 360 + 360) % 360 };
-                }
-                return el;
-            });
-            markDirtyAndSave(updated);
-            recordHistory(updated, cables);
-            return updated;
+        const current = latestStateRef.current;
+        const updated = current.elements.map(el => {
+            if (el.id === elementId || selectedIds.has(el.id)) {
+                return { ...el, rotation: (((el.rotation || 0) + delta) % 360 + 360) % 360 };
+            }
+            return el;
         });
+        setElements(updated);
+        recordHistory(updated, current.cables);
+        markDirtyAndSave(updated, current.cables);
     };
 
     // Set exact angle
     const setElementExactAngle = (elementId, angle) => {
-        setElements(prev => {
-            const updated = prev.map(el => {
-                if (el.id === elementId) {
-                    return { ...el, rotation: angle };
-                }
-                return el;
-            });
-            markDirtyAndSave(updated);
-            recordHistory(updated, cables);
-            return updated;
-        });
+        const current = latestStateRef.current;
+        const updated = current.elements.map(el =>
+            el.id === elementId ? { ...el, rotation: angle } : el
+        );
+        setElements(updated);
+        recordHistory(updated, current.cables);
+        markDirtyAndSave(updated, current.cables);
     };
 
-    // Delete single or selected elements
-    const handleDeleteSelected = () => {
-        if (selectedIds.size === 0) return;
-        const toDelete = new Set(selectedIds);
-
-        const newElements = elements.filter(el => !toDelete.has(el.id));
-        const newCables = cables.filter(c => !toDelete.has(c.fromId) && !toDelete.has(c.toId));
-
-        setElements(newElements);
-        setCables(newCables);
-        setSelectedIds(new Set());
-        recordHistory(newElements, newCables);
-        markDirtyAndSave(newElements, newCables);
-        toast.success(`Removed ${toDelete.size} item(s) to inventory`, { icon: '📦' });
-    };
-
-    // Keyboard Shortcuts (Delete, Arrow Keys, Ctrl+A)
+    // Keyboard Shortcuts (Delete, Arrow Keys, Ctrl+A, Ctrl+Z/Y, Space Pan, Escape)
     useEffect(() => {
         const handleKeyDown = (e) => {
             if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
             if (activeChair || activeAlmirah || showInventoryDrawer) return;
 
-            // 1. Select All (Ctrl+A or Cmd+A)
+            if (e.code === 'Space') {
+                e.preventDefault();
+                spacePressedRef.current = true;
+                return;
+            }
+
+            if (e.key === 'Escape') {
+                setSelectedIds(new Set());
+                setSelectedCableId(null);
+                setConnectingPort(null);
+                setConnectingMousePos(null);
+                return;
+            }
+
+            // Select All (Ctrl+A or Cmd+A)
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
                 setSelectedIds(new Set(elements.map(el => el.id)));
                 return;
             }
 
-            // 2. Delete / Backspace
+            // Undo / Redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+                e.preventDefault();
+                if (e.shiftKey) handleRedo();
+                else handleUndo();
+                return;
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+                e.preventDefault();
+                handleRedo();
+                return;
+            }
+
+            // Delete / Backspace
             if (e.key === 'Delete' || e.key === 'Backspace') {
                 if (selectedIds.size > 0) {
                     e.preventDefault();
@@ -542,12 +828,13 @@ export default function LabDesignerCanvas({
                     const newCables = cables.filter(c => c.id !== selectedCableId);
                     setCables(newCables);
                     setSelectedCableId(null);
+                    recordHistory(elements, newCables);
                     markDirtyAndSave(elements, newCables);
                     return;
                 }
             }
 
-            // 3. Arrow Keys: Nudge selected items
+            // Arrow Keys: Nudge selected items
             if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
                 if (selectedIds.size === 0) return;
                 e.preventDefault();
@@ -556,56 +843,120 @@ export default function LabDesignerCanvas({
                 const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
                 const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
 
-                setElements(prev => {
-                    const updated = prev.map(el => {
-                        if (selectedIds.has(el.id)) {
-                            const newX = Math.max(0, Math.min(roomWidthPx - el.width, el.x + dx));
-                            const newY = Math.max(0, Math.min(roomHeightPx - el.height, el.y + dy));
-                            return { ...el, x: newX, y: newY };
-                        }
-                        return el;
-                    });
-                    markDirtyAndSave(updated);
-                    return updated;
+                const updated = elements.map(el => {
+                    if (selectedIds.has(el.id)) {
+                        const newX = Math.max(0, Math.min(roomWidthPx - el.width, el.x + dx));
+                        const newY = Math.max(0, Math.min(roomHeightPx - el.height, el.y + dy));
+                        return { ...el, x: newX, y: newY };
+                    }
+                    return el;
                 });
+                setElements(updated);
+                markDirtyAndSave(updated, cables);
+            }
+        };
+
+        const handleKeyUp = (e) => {
+            if (e.code === 'Space') {
+                spacePressedRef.current = false;
             }
         };
 
         window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [elements, selectedIds, selectedCableId, activeChair, activeAlmirah, showInventoryDrawer, snapToGrid, roomWidthPx, roomHeightPx, cables, markDirtyAndSave]);
+        window.addEventListener('keyup', handleKeyUp);
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('keyup', handleKeyUp);
+        };
+    }, [elements, selectedIds, selectedCableId, activeChair, activeAlmirah, showInventoryDrawer, snapToGrid, roomWidthPx, roomHeightPx, cables, markDirtyAndSave, recordHistory, handleDeleteSelected, handleUndo, handleRedo]);
 
-    // Rotate Room Orientation (0° -> 90° -> 180° -> 270°)
+    // Rotate Room Orientation 90° clockwise (rotates room dimensions, items, and perimeter door consistently)
     const handleRotateRoom = () => {
-        setRoomDimensions(prev => {
-            const nextRot = ((prev.rotation || 0) + 90) % 360;
-            const nextDims = {
-                ...prev,
-                rotation: nextRot,
-                lengthMeters: prev.breadthMeters,
-                breadthMeters: prev.lengthMeters
+        const current = latestStateRef.current;
+        const prevDims = current.roomDimensions;
+        const oldW = prevDims.lengthMeters * prevDims.scale;
+        const oldH = prevDims.breadthMeters * prevDims.scale;
+        const newW = oldH;
+        const newH = oldW;
+        const nextRot = ((prevDims.rotation || 0) + 90) % 360;
+
+        // Rotate door wall and offset using (x, y) -> (oldH - y, x)
+        const oldDoor = prevDims.door || { wall: 'bottom', offset: 140, width: 90, swing: 'inside', label: 'MAIN DOOR' };
+        const doorW = oldDoor.width || 90;
+        const oldWall = oldDoor.wall || 'bottom';
+        let nextWall = 'bottom';
+        let nextOffset = oldDoor.offset || 140;
+
+        if (oldWall === 'bottom') {
+            nextWall = 'left';
+            nextOffset = oldDoor.offset || 140;
+        } else if (oldWall === 'left') {
+            nextWall = 'top';
+            nextOffset = oldH - (oldDoor.offset || 140) - doorW;
+        } else if (oldWall === 'top') {
+            nextWall = 'right';
+            nextOffset = oldDoor.offset || 140;
+        } else {
+            nextWall = 'bottom';
+            nextOffset = oldH - (oldDoor.offset || 140) - doorW;
+        }
+        const maxDoorOffset = Math.max(10, ((nextWall === 'bottom' || nextWall === 'top') ? newW : newH) - doorW - 10);
+        const safeDoorOffset = Math.max(10, Math.min(maxDoorOffset, Math.round(nextOffset)));
+
+        // Rotate all elements 90° clockwise around room origin and keep them within new room boundaries
+        const rotatedElements = current.elements.map(el => {
+            const cx = el.x + el.width / 2;
+            const cy = el.y + el.height / 2;
+            const newCx = oldH - cy;
+            const newCy = cx;
+            const nx = Math.max(0, Math.min(newW - el.width, Math.round(newCx - el.width / 2)));
+            const ny = Math.max(0, Math.min(newH - el.height, Math.round(newCy - el.height / 2)));
+            return {
+                ...el,
+                x: nx,
+                y: ny,
+                rotation: ((el.rotation || 0) + 90) % 360
             };
-            markDirtyAndSave(elements, cables, nextDims);
-            toast.success(`Room rotated to ${nextRot}°`, { icon: '🔄' });
-            return nextDims;
         });
+
+        const nextDims = {
+            ...prevDims,
+            rotation: nextRot,
+            lengthMeters: prevDims.breadthMeters,
+            breadthMeters: prevDims.lengthMeters,
+            door: {
+                ...oldDoor,
+                wall: nextWall,
+                offset: safeDoorOffset
+            }
+        };
+
+        setRoomDimensions(nextDims);
+        setElements(rotatedElements);
+        recordHistory(rotatedElements, current.cables);
+        markDirtyAndSave(rotatedElements, current.cables, nextDims);
+        toast.success(`Room rotated to ${nextRot}°`, { icon: '🔄' });
     };
 
     // Canvas Background Mouse Events (Pan / Marquee Box Selection)
     const handleCanvasMouseDown = (e) => {
-        if (activeTool === 'pan' || e.button === 1 || e.spaceKey) {
+        if (activeTool === 'pan' || e.button === 1 || spacePressedRef.current) {
             setIsPanning(true);
             setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
             return;
         }
 
-        if (e.target.closest('.canvas-element') || e.target.closest('.cable-badge') || e.target.closest('.port-anchor')) {
+        if (e.target.closest('.canvas-element') || e.target.closest('.cable-badge') || e.target.closest('.port-anchor') || e.target.closest('.canvas-door')) {
             return;
         }
 
-        const rect = canvasRef.current.getBoundingClientRect();
-        const canvasX = (e.clientX - rect.left - pan.x) / zoom;
-        const canvasY = (e.clientY - rect.top - pan.y) / zoom;
+        const { x: canvasX, y: canvasY } = clientToRoomCoords(e.clientX, e.clientY);
+
+        // Cancel in-progress cable connect if user clicks blank canvas
+        if (connectingPort) {
+            setConnectingPort(null);
+            setConnectingMousePos(null);
+        }
 
         // Clear selection unless Shift/Ctrl pressed
         if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -631,9 +982,7 @@ export default function LabDesignerCanvas({
             return;
         }
 
-        const rect = canvasRef.current.getBoundingClientRect();
-        const currentCanvasX = (e.clientX - rect.left - pan.x) / zoom;
-        const currentCanvasY = (e.clientY - rect.top - pan.y) / zoom;
+        const { x: currentCanvasX, y: currentCanvasY } = clientToRoomCoords(e.clientX, e.clientY);
 
         // Cable rubberband wire
         if (connectingPort) {
@@ -642,11 +991,11 @@ export default function LabDesignerCanvas({
 
         // Marquee selection box
         if (selectionBox) {
-            setSelectionBox(prev => ({
+            setSelectionBox(prev => prev ? ({
                 ...prev,
                 currentX: currentCanvasX,
                 currentY: currentCanvasY
-            }));
+            }) : null);
 
             const minX = Math.min(selectionBox.startX, currentCanvasX);
             const maxX = Math.max(selectionBox.startX, currentCanvasX);
@@ -671,8 +1020,12 @@ export default function LabDesignerCanvas({
     const handleCanvasMouseUp = () => {
         setIsPanning(false);
         setSelectionBox(null);
-        setConnectingPort(null);
-        setConnectingMousePos(null);
+    };
+
+    // Mouse Wheel Zoom in 2D Viewport
+    const handleCanvasWheel = (e) => {
+        const delta = e.deltaY < 0 ? 0.08 : -0.08;
+        setZoom(z => Math.max(0.4, Math.min(2.5, Math.round((z + delta) * 100) / 100)));
     };
 
     // Zoom Handlers
@@ -702,7 +1055,7 @@ export default function LabDesignerCanvas({
         try {
             const res = await api.post(`/labs/${labId}/auto-seat-allocation`, {
                 classId: selectedClassId,
-                sessionId: '2026-2027'
+                sessionId: activeSessionLabel
             });
 
             toast.success(res.data?.message || 'Students automatically assigned to chairs & computers!', { icon: '✨' });
@@ -717,7 +1070,7 @@ export default function LabDesignerCanvas({
 
     // Place an Item from Inventory Pool onto the Canvas
     const handlePlaceItem = (item) => {
-        if (placedInvIds.has(item.itemNumber || item.id)) {
+        if (placedInvIds.has(item.id) || (item.itemNumber && placedInvIds.has(item.itemNumber))) {
             toast.error('This item is already placed on the floor');
             return;
         }
@@ -725,15 +1078,23 @@ export default function LabDesignerCanvas({
         const type = (item.itemType || '').toLowerCase();
         let width = 60;
         let height = 50;
+        let heightMeters;
 
-        if (type === 'table') { width = 120; height = 60; }
-        else if (type === 'chair') { width = 45; height = 45; }
-        else if (type === 'pc') { width = 50; height = 45; }
-        else if (type === 'laptop') { width = 45; height = 40; }
-        else if (type === 'switch' || type === 'router') { width = 110; height = 35; }
-        else if (type === 'projector') { width = 55; height = 50; }
-        else if (type === 'interactive_panel') { width = 110; height = 45; }
-        else if (type === 'furniture' || type === 'almirah') { width = 70; height = 90; }
+        if (type === 'table' || type === 'desk') {
+            width = COMPUTER_LAB_DEFAULTS.tableLengthPx; // 1.19 m
+            height = COMPUTER_LAB_DEFAULTS.tableWidthPx; // 0.60 m
+            heightMeters = COMPUTER_LAB_DEFAULTS.tableHeightMeters; // 0.73 m
+        }
+        else if (type === 'chair') { width = 42; height = 42; }
+        else if (type === 'pc' || type === 'computer') { width = 48; height = 40; }
+        else if (type === 'laptop') { width = 46; height = 38; }
+        else if (type === 'tablet') { width = 36; height = 46; }
+        else if (type === 'switch' || type === 'router') { width = 100; height = 34; }
+        else if (type === 'printer' || type === 'lab_equipment') { width = 56; height = 48; }
+        else if (type === 'speaker') { width = 40; height = 46; }
+        else if (type === 'projector') { width = 55; height = 48; }
+        else if (type === 'interactive_panel' || type === 'panel') { width = 140; height = 46; }
+        else if (type === 'furniture' || type === 'almirah') { width = 70; height = 50; }
 
         // Place near center with slight random offset
         const posX = Math.round((roomWidthPx / 2 - width / 2 + (Math.random() * 80 - 40)) / 20) * 20;
@@ -747,10 +1108,11 @@ export default function LabDesignerCanvas({
             modelNo: item.modelNo,
             brand: item.brand,
             label: item.itemNumber || item.modelNo || type.toUpperCase(),
-            x: Math.max(20, Math.min(roomWidthPx - width - 20, posX)),
-            y: Math.max(20, Math.min(roomHeightPx - height - 20, posY)),
+            x: Math.max(10, Math.min(roomWidthPx - width - 10, posX)),
+            y: Math.max(10, Math.min(roomHeightPx - height - 10, posY)),
             width,
             height,
+            ...(heightMeters ? { heightMeters } : {}),
             rotation: 0,
             imageUrl: item.imageUrl || null
         };
@@ -759,11 +1121,11 @@ export default function LabDesignerCanvas({
         setElements(updated);
         setSelectedIds(new Set([newElement.id]));
         recordHistory(updated, cables);
-        markDirtyAndSave(updated);
+        markDirtyAndSave(updated, cables);
         toast.success(`Placed ${newElement.label} on floorplan`, { icon: '📐' });
     };
 
-    // Standard 40-Seat Template with Independent Items
+    // Architectural Layout Template using exact 1.19m x 0.60m x 0.73m tables inside active room bounds
     const handleApplyStandardTemplate = () => {
         const standardElements = [];
         const tablePool = inventory.filter(i => (i.itemType || '').toLowerCase() === 'table');
@@ -775,69 +1137,97 @@ export default function LabDesignerCanvas({
         const projectorPool = inventory.filter(i => (i.itemType || '').toLowerCase() === 'projector');
         const panelPool = inventory.filter(i => (i.itemType || '').toLowerCase() === 'interactive_panel');
 
-        const rows = 4;
-        const cols = 5;
-        let seatIndex = 0;
+        const firstNamedItem = inventory.find(i => i.itemNumber && i.itemNumber.includes('-'));
+        const labPrefix = firstNamedItem
+            ? firstNamedItem.itemNumber.split('-')[0]
+            : (labName.includes('2') ? 'CL2' : 'CL1');
 
-        for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-                const tableItem = tablePool[seatIndex] || { itemNumber: `CL1-TL-${String(seatIndex + 1).padStart(3, '0')}`, itemType: 'table' };
-                const chairItem = chairPool[seatIndex] || { itemNumber: `CL1-CH-${String(seatIndex + 1).padStart(3, '0')}`, itemType: 'chair' };
-                const pcItem = pcPool[seatIndex] || { itemNumber: `CL1-PC-${String(seatIndex + 1).padStart(3, '0')}`, itemType: 'pc' };
+        const tableW = COMPUTER_LAB_DEFAULTS.tableLengthPx; // 119 px (1.19 m)
+        const tableH = COMPUTER_LAB_DEFAULTS.tableWidthPx;  // 60 px (0.60 m)
+        const pcW = 48;
+        const pcH = 38;
+        const chairSize = 40;
 
-                const deskX = 140 + c * 180;
-                const deskY = 140 + r * 140;
+        // Fit maximum non-overlapping architectural workstations inside the room
+        const cols = Math.max(1, Math.min(8, Math.floor((roomWidthPx - 36) / (tableW + 12))));
+        const topStart = 66;
+        const bottomReserve = 64; // clears 62cm twin double-door inward swing
+        const rowStep = Math.max(tableH + chairSize + 4, Math.floor((roomHeightPx - topStart - bottomReserve) / Math.max(1, Math.floor((roomHeightPx - topStart - bottomReserve) / 106))));
+        const maxRows = Math.max(1, Math.floor((roomHeightPx - topStart - bottomReserve) / 106));
+        const maxPhysicalSeats = cols * maxRows;
+        const requestedSeats = Math.max(tablePool.length, chairPool.length, pcPool.length) || 20;
+        const targetSeats = Math.min(40, maxPhysicalSeats, requestedSeats);
 
-                // Independent Table
-                standardElements.push({
-                    id: `tbl_${seatIndex + 1}`,
-                    invId: tableItem.id,
-                    itemNumber: tableItem.itemNumber,
-                    type: 'table',
-                    label: tableItem.itemNumber,
-                    x: deskX,
-                    y: deskY,
-                    width: 130,
-                    height: 65,
-                    rotation: 0
-                });
-
-                // Independent PC atop table
-                standardElements.push({
-                    id: `pc_${seatIndex + 1}`,
-                    invId: pcItem.id,
-                    itemNumber: pcItem.itemNumber,
-                    type: 'pc',
-                    label: pcItem.itemNumber,
-                    x: deskX + 38,
-                    y: deskY + 6,
-                    width: 52,
-                    height: 44,
-                    rotation: 0,
-                    imageUrl: pcItem.imageUrl || '/lab-assets/models/hp-prodesk-400.png'
-                });
-
-                // Independent Chair
-                standardElements.push({
-                    id: `ch_${seatIndex + 1}`,
-                    invId: chairItem.id,
-                    itemNumber: chairItem.itemNumber,
-                    chairIdentifier: chairItem.itemNumber,
-                    computerIdentifier: pcItem.itemNumber,
-                    type: 'chair',
-                    label: chairItem.itemNumber,
-                    x: deskX + 42,
-                    y: deskY + 75,
-                    width: 44,
-                    height: 44,
-                    rotation: 0
-                });
-
-                seatIndex++;
-            }
+        // Compute clean column X positions (including center corridor for 5-column 7.79m computer lab)
+        let colXs = [];
+        if (cols === 5 && roomWidthPx >= 750 && roomWidthPx <= 820) {
+            colXs = [24, 154, 344, 476, 608]; // 71px center aisle between col 1 & 2, 52px right wall bay
+        } else {
+            const totalGap = Math.max(0, roomWidthPx - 48 - cols * tableW);
+            const gap = cols > 1 ? Math.floor(totalGap / (cols - 1)) : 0;
+            colXs = Array.from({ length: cols }, (_, c) => 24 + c * (tableW + gap));
         }
 
-        // Place Almirahs along back wall
+        for (let seatIndex = 0; seatIndex < targetSeats; seatIndex++) {
+            const r = Math.floor(seatIndex / cols);
+            const c = seatIndex % cols;
+            const num = String(seatIndex + 1).padStart(3, '0');
+
+            const tableItem = tablePool[seatIndex] || { itemNumber: `${labPrefix}-TL-${num}`, itemType: 'table' };
+            const chairItem = chairPool[seatIndex] || { itemNumber: `${labPrefix}-CH-${num}`, itemType: 'chair' };
+            const pcItem = pcPool[seatIndex] || { itemNumber: `${labPrefix}-PC-${num}`, itemType: 'pc' };
+
+            const deskX = Math.max(12, Math.min(roomWidthPx - tableW - 12, colXs[c] ?? 24));
+            const deskY = Math.max(topStart, Math.min(roomHeightPx - tableH - chairSize - 12, topStart + r * Math.min(112, rowStep)));
+
+            standardElements.push({
+                id: `tbl_${seatIndex + 1}`,
+                invId: tableItem.id,
+                itemNumber: tableItem.itemNumber,
+                type: 'table',
+                label: tableItem.itemNumber,
+                x: deskX,
+                y: deskY,
+                width: tableW,
+                height: tableH,
+                heightMeters: COMPUTER_LAB_DEFAULTS.tableHeightMeters,
+                rotation: 0
+            });
+
+            standardElements.push({
+                id: `pc_${seatIndex + 1}`,
+                invId: pcItem.id,
+                itemNumber: pcItem.itemNumber,
+                type: 'pc',
+                label: pcItem.itemNumber,
+                modelNo: pcItem.modelNo,
+                brand: pcItem.brand,
+                x: Math.round(deskX + (tableW - pcW) / 2),
+                y: deskY + 8,
+                width: pcW,
+                height: pcH,
+                parentId: `tbl_${seatIndex + 1}`,
+                rotation: 0,
+                imageUrl: pcItem.imageUrl || '/lab-assets/models/hp-prodesk-400.png'
+            });
+
+            standardElements.push({
+                id: `ch_${seatIndex + 1}`,
+                invId: chairItem.id,
+                itemNumber: chairItem.itemNumber,
+                chairIdentifier: chairItem.itemNumber,
+                computerIdentifier: pcItem.itemNumber,
+                type: 'chair',
+                label: chairItem.itemNumber,
+                x: Math.round(deskX + (tableW - chairSize) / 2),
+                y: deskY + tableH + 4,
+                width: chairSize,
+                height: chairSize,
+                rotation: 0
+            });
+        }
+
+        // Almirahs along front-left corner bay
         almirahPool.slice(0, 2).forEach((alm, idx) => {
             standardElements.push({
                 id: `alm_${idx + 1}`,
@@ -845,15 +1235,15 @@ export default function LabDesignerCanvas({
                 itemNumber: alm.itemNumber,
                 type: 'almirah',
                 label: alm.itemNumber,
-                x: 80 + idx * 950,
-                y: 660,
-                width: 70,
-                height: 90,
+                x: idx === 0 ? 18 : 98,
+                y: 12,
+                width: 72,
+                height: 44,
                 rotation: 0
             });
         });
 
-        // Place Switches & Router on networking rack
+        // Switch & Router along front-right networking bay
         if (switchPool[0]) {
             standardElements.push({
                 id: 'sw_1',
@@ -861,12 +1251,14 @@ export default function LabDesignerCanvas({
                 itemNumber: switchPool[0].itemNumber,
                 type: 'switch',
                 label: switchPool[0].itemNumber,
-                x: 40,
-                y: 200,
+                modelNo: switchPool[0].modelNo,
+                brand: switchPool[0].brand,
+                x: Math.max(460, roomWidthPx - 250),
+                y: 14,
                 width: 100,
-                height: 35,
-                rotation: 90,
-                imageUrl: '/lab-assets/models/cisco-catalyst-2960.png'
+                height: 32,
+                rotation: 0,
+                imageUrl: switchPool[0].imageUrl || '/lab-assets/models/cisco-catalyst-2960.png'
             });
         }
         if (routerPool[0]) {
@@ -876,16 +1268,17 @@ export default function LabDesignerCanvas({
                 itemNumber: routerPool[0].itemNumber,
                 type: 'router',
                 label: routerPool[0].itemNumber,
-                x: 40,
-                y: 340,
+                modelNo: routerPool[0].modelNo,
+                brand: routerPool[0].brand,
+                x: Math.max(570, roomWidthPx - 135),
+                y: 14,
                 width: 100,
-                height: 35,
-                rotation: 90,
-                imageUrl: '/lab-assets/models/mikrotik-ccr2004.png'
+                height: 32,
+                rotation: 0,
+                imageUrl: routerPool[0].imageUrl || '/lab-assets/models/mikrotik-ccr2004.png'
             });
         }
 
-        // Place Projector & Smart Interactive Panel (Freely movable)
         if (projectorPool[0]) {
             standardElements.push({
                 id: 'pr_1',
@@ -893,12 +1286,14 @@ export default function LabDesignerCanvas({
                 itemNumber: projectorPool[0].itemNumber,
                 type: 'projector',
                 label: projectorPool[0].itemNumber,
-                x: 560,
-                y: 80,
+                modelNo: projectorPool[0].modelNo,
+                brand: projectorPool[0].brand,
+                x: Math.round(roomWidthPx / 2 - 28),
+                y: 230,
                 width: 55,
-                height: 50,
+                height: 48,
                 rotation: 0,
-                imageUrl: '/lab-assets/models/epson-eb-e01.png'
+                imageUrl: projectorPool[0].imageUrl || '/lab-assets/models/epson-eb-e01.png'
             });
         }
         if (panelPool[0]) {
@@ -908,19 +1303,27 @@ export default function LabDesignerCanvas({
                 itemNumber: panelPool[0].itemNumber,
                 type: 'interactive_panel',
                 label: panelPool[0].itemNumber,
-                x: 520,
-                y: 15,
+                modelNo: panelPool[0].modelNo,
+                brand: panelPool[0].brand,
+                x: Math.round(roomWidthPx / 2 - 70),
+                y: 10,
                 width: 140,
-                height: 48,
+                height: 44,
                 rotation: 0,
-                imageUrl: '/lab-assets/models/maxhub-v6-75.png'
+                imageUrl: panelPool[0].imageUrl || '/lab-assets/models/maxhub-v6-75.png'
             });
         }
 
         setElements(standardElements);
+        setCables([]);
+        setSelectedIds(new Set());
+        setSelectedCableId(null);
         recordHistory(standardElements, []);
         markDirtyAndSave(standardElements, []);
-        toast.success('Applied standard 40-seat institutional layout with AV equipment!', { icon: '✨' });
+        toast.success(
+            `Applied ${targetSeats}-station layout (tables: 1.19×0.60×0.73m inside ${roomDimensions.lengthMeters}×${roomDimensions.breadthMeters}×${roomDimensions.heightMeters || 3.25}m room)`,
+            { icon: '✨' }
+        );
     };
 
     // Find allocated student for a chair in active class
@@ -1009,7 +1412,7 @@ export default function LabDesignerCanvas({
                     }`}>
                         <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                         <span>
-                            Occupancy: <strong>{placedStats.allocatedCount}</strong> / {placedStats.chairsCount || 40} ({placedStats.occupancyRate}%)
+                            Occupancy: <strong>{placedStats.allocatedCount}</strong> / {placedStats.chairsCount} ({placedStats.occupancyRate}%)
                         </span>
                     </div>
                 </div>
@@ -1038,38 +1441,78 @@ export default function LabDesignerCanvas({
                     </div>
 
                     {/* Room Dimension Controls */}
-                    <div className="flex items-center gap-1.5 text-xs font-mono bg-slate-100 dark:bg-slate-800/80 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-1 text-xs font-mono bg-slate-100 dark:bg-slate-800/80 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
                         <span className="text-3xs uppercase font-bold text-slate-500">Room:</span>
                         <input
                             type="number"
-                            min="6"
-                            max="30"
-                            step="0.5"
+                            min="4"
+                            max="40"
+                            step="0.01"
                             value={roomDimensions.lengthMeters}
                             onChange={(e) => {
-                                const val = parseFloat(e.target.value) || 12;
-                                const next = { ...roomDimensions, lengthMeters: val };
+                                const parsed = parseFloat(e.target.value);
+                                if (Number.isNaN(parsed)) return;
+                                const val = Math.max(4, Math.min(40, parsed));
+                                const nextW = val * roomDimensions.scale;
+                                const curDoor = roomDimensions.door || COMPUTER_LAB_DEFAULTS.door;
+                                const nextMaxOffset = (curDoor.wall === 'bottom' || curDoor.wall === 'top')
+                                    ? Math.max(10, nextW - (curDoor.width || 124) - 10)
+                                    : Math.max(10, roomHeightPx - (curDoor.width || 124) - 10);
+                                const next = {
+                                    ...roomDimensions,
+                                    lengthMeters: val,
+                                    door: { ...curDoor, offset: Math.max(10, Math.min(curDoor.offset, nextMaxOffset)) }
+                                };
                                 setRoomDimensions(next);
                                 markDirtyAndSave(elements, cables, next);
                             }}
-                            className="w-11 px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                            title="Room Length (meters)"
+                            className="w-13 px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                            title={`Length: ${Math.round(roomDimensions.lengthMeters * 100)} cm (${formatFeetInches(roomDimensions.lengthMeters)})`}
                         />
                         <span className="text-slate-400">×</span>
                         <input
                             type="number"
                             min="4"
-                            max="20"
-                            step="0.5"
+                            max="30"
+                            step="0.01"
                             value={roomDimensions.breadthMeters}
                             onChange={(e) => {
-                                const val = parseFloat(e.target.value) || 8;
-                                const next = { ...roomDimensions, breadthMeters: val };
+                                const parsed = parseFloat(e.target.value);
+                                if (Number.isNaN(parsed)) return;
+                                const val = Math.max(4, Math.min(30, parsed));
+                                const nextH = val * roomDimensions.scale;
+                                const curDoor = roomDimensions.door || COMPUTER_LAB_DEFAULTS.door;
+                                const nextMaxOffset = (curDoor.wall === 'left' || curDoor.wall === 'right')
+                                    ? Math.max(10, nextH - (curDoor.width || 124) - 10)
+                                    : Math.max(10, roomWidthPx - (curDoor.width || 124) - 10);
+                                const next = {
+                                    ...roomDimensions,
+                                    breadthMeters: val,
+                                    door: { ...curDoor, offset: Math.max(10, Math.min(curDoor.offset, nextMaxOffset)) }
+                                };
                                 setRoomDimensions(next);
                                 markDirtyAndSave(elements, cables, next);
                             }}
-                            className="w-11 px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                            title="Room Breadth (meters)"
+                            className="w-13 px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                            title={`Width: ${Math.round(roomDimensions.breadthMeters * 100)} cm (${formatFeetInches(roomDimensions.breadthMeters)})`}
+                        />
+                        <span className="text-slate-400">×</span>
+                        <input
+                            type="number"
+                            min="2.4"
+                            max="8"
+                            step="0.01"
+                            value={roomDimensions.heightMeters ?? 3.25}
+                            onChange={(e) => {
+                                const parsed = parseFloat(e.target.value);
+                                if (Number.isNaN(parsed)) return;
+                                const val = Math.max(2.4, Math.min(8, parsed));
+                                const next = { ...roomDimensions, heightMeters: val };
+                                setRoomDimensions(next);
+                                markDirtyAndSave(elements, cables, next);
+                            }}
+                            className="w-12 px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-center font-bold text-slate-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                            title={`Ceiling Height: ${Math.round((roomDimensions.heightMeters ?? 3.25) * 100)} cm (${formatFeetInches(roomDimensions.heightMeters ?? 3.25)})`}
                         />
                         <span className="text-slate-400">m</span>
 
@@ -1078,30 +1521,28 @@ export default function LabDesignerCanvas({
                             type="button"
                             onClick={handleRotateRoom}
                             title="Rotate Room Orientation (90°)"
-                            className="p-1 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors ml-1"
+                            className="p-1 rounded-md text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors ml-0.5"
                         >
                             <RotateCw className="w-3.5 h-3.5" />
                         </button>
 
                         {/* Door Wall Selector & Quick Positioner */}
-                        <div className="flex items-center gap-1.5 ml-2 border-l border-slate-300 dark:border-slate-700 pl-2">
+                        <div className="flex items-center gap-1 ml-1 border-l border-slate-300 dark:border-slate-700 pl-1.5">
                             <DoorOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <span className="text-3xs uppercase font-bold text-slate-500">Door:</span>
                             <select
                                 value={roomDimensions.door?.wall || 'bottom'}
                                 onChange={(e) => {
                                     const nextWall = e.target.value;
-                                    const doorW = roomDimensions.door?.width || 90;
-                                    const maxOffset = (nextWall === 'bottom' || nextWall === 'top')
-                                        ? roomWidthPx - doorW - 20
-                                        : roomHeightPx - doorW - 20;
+                                    const doorW = roomDimensions.door?.width || 124;
+                                    const wallLen = (nextWall === 'bottom' || nextWall === 'top') ? roomWidthPx : roomHeightPx;
+                                    const maxOffset = Math.max(10, wallLen - doorW - 10);
                                     const curOffset = roomDimensions.door?.offset || 140;
                                     const nextDims = {
                                         ...roomDimensions,
                                         door: {
-                                            ...(roomDimensions.door || { width: 90, swing: 'inside', label: 'MAIN DOOR' }),
+                                            ...(roomDimensions.door || COMPUTER_LAB_DEFAULTS.door),
                                             wall: nextWall,
-                                            offset: Math.min(curOffset, maxOffset)
+                                            offset: Math.max(10, Math.min(curOffset, maxOffset))
                                         }
                                     };
                                     setRoomDimensions(nextDims);
@@ -1130,7 +1571,7 @@ export default function LabDesignerCanvas({
                         }`}
                     >
                         <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                        <span>Inventory Pool ({inventory.length - placedInvIds.size})</span>
+                        <span>Inventory Pool ({availableInventoryCount})</span>
                     </button>
 
                     {/* Quick Info (i) Icon Popover */}
@@ -1252,14 +1693,24 @@ export default function LabDesignerCanvas({
                             <Grid className="w-4 h-4" />
                         </button>
 
-                        {/* Multi-Select Delete */}
-                        {selectedIds.size > 0 && (
+                        {/* Multi-Select / Cable Delete */}
+                        {(selectedIds.size > 0 || selectedCableId) && (
                             <>
                                 <div className="w-px h-5 bg-slate-200 dark:bg-slate-800 my-auto mx-0.5" />
                                 <button
                                     type="button"
-                                    title="Delete Selected Items (Delete key)"
-                                    onClick={handleDeleteSelected}
+                                    title="Delete Selected (Delete key)"
+                                    onClick={() => {
+                                        if (selectedIds.size > 0) {
+                                            handleDeleteSelected();
+                                        } else if (selectedCableId) {
+                                            const newCables = cables.filter(c => c.id !== selectedCableId);
+                                            setCables(newCables);
+                                            setSelectedCableId(null);
+                                            recordHistory(elements, newCables);
+                                            markDirtyAndSave(elements, newCables);
+                                        }
+                                    }}
                                     className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-all"
                                 >
                                     <Trash2 className="w-4 h-4" />
@@ -1346,6 +1797,7 @@ export default function LabDesignerCanvas({
                         onMouseDown={handleCanvasMouseDown}
                         onMouseMove={handleCanvasMouseMove}
                         onMouseUp={handleCanvasMouseUp}
+                        onWheel={handleCanvasWheel}
                     >
                         {/* Transform Layer for Pan & Zoom */}
                         <div
@@ -1374,7 +1826,7 @@ export default function LabDesignerCanvas({
                                     <span>◄</span>
                                     <div className="flex-1 border-b border-dashed border-slate-400 mx-2" />
                                     <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white shadow-xs">
-                                        {roomDimensions.lengthMeters.toFixed(2)} m (Length)
+                                        {roomDimensions.lengthMeters.toFixed(2)} m ({Math.round(roomDimensions.lengthMeters * 100)} cm • {formatFeetInches(roomDimensions.lengthMeters)})
                                     </span>
                                     <div className="flex-1 border-b border-dashed border-slate-400 mx-2" />
                                     <span>►</span>
@@ -1382,16 +1834,21 @@ export default function LabDesignerCanvas({
 
                                 {/* 2. LEFT WALL DIMENSION RULER */}
                                 <div
-                                    className="absolute -left-12 inset-y-0 flex flex-col items-center justify-between text-2xs font-mono font-bold text-slate-500 select-none py-2 pointer-events-none"
-                                    style={{ width: '40px' }}
+                                    className="absolute -left-14 inset-y-0 flex flex-col items-center justify-between text-2xs font-mono font-bold text-slate-500 select-none py-2 pointer-events-none"
+                                    style={{ width: '48px' }}
                                 >
                                     <span>▲</span>
                                     <div className="flex-1 border-l border-dashed border-slate-400 my-2" />
                                     <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white -rotate-90 whitespace-nowrap shadow-xs">
-                                        {roomDimensions.breadthMeters.toFixed(2)} m
+                                        {roomDimensions.breadthMeters.toFixed(2)} m ({Math.round(roomDimensions.breadthMeters * 100)} cm • {formatFeetInches(roomDimensions.breadthMeters)})
                                     </span>
                                     <div className="flex-1 border-l border-dashed border-slate-400 my-2" />
                                     <span>▼</span>
+                                </div>
+
+                                {/* 2B. ROOM VOLUME / TABLE SPEC BADGE */}
+                                <div className="absolute bottom-2 right-2 z-20 px-2 py-1 rounded-lg bg-slate-900/80 text-white text-3xs font-mono pointer-events-none select-none shadow-xs">
+                                    Ceiling: {(roomDimensions.heightMeters ?? 3.25).toFixed(2)}m ({formatFeetInches(roomDimensions.heightMeters ?? 3.25)}) • Table: 1.19×0.60×0.73m
                                 </div>
 
                                 {/* 3. FRONT TEACHING ZONE & WHITEBOARD */}
@@ -1402,40 +1859,20 @@ export default function LabDesignerCanvas({
                                     </span>
                                 </div>
 
-                                {/* 4. DYNAMIC ARCHITECTURAL DOOR & SWING ARC (Draggable along perimeter) */}
+                                {/* 4. DYNAMIC ARCHITECTURAL DOUBLE / SINGLE DOOR & SWING ARC (Draggable along perimeter) */}
                                 {(() => {
-                                    const door = roomDimensions.door || { wall: 'bottom', offset: 140, width: 90, swing: 'inside', label: 'MAIN DOOR' };
+                                    const door = roomDimensions.door || COMPUTER_LAB_DEFAULTS.door;
                                     const wall = door.wall || 'bottom';
-                                    const width = typeof door.width === 'number' ? door.width : 90;
-                                    const offset = Math.max(10, typeof door.offset === 'number' ? door.offset : 140);
+                                    const width = typeof door.width === 'number' ? door.width : 124;
+                                    const doorHeightMeters = Number(door.heightMeters || 2.04);
+                                    const isDouble = Boolean(door.isDouble ?? width >= 110);
+                                    const swing = door.swing === 'outside' ? 'outside' : 'inside';
+                                    const wallLen = (wall === 'bottom' || wall === 'top') ? roomWidthPx : roomHeightPx;
+                                    const maxWallOffset = Math.max(10, wallLen - width - 10);
+                                    const offset = Math.max(10, Math.min(maxWallOffset, typeof door.offset === 'number' ? door.offset : 140));
                                     const isDragging = isDraggingDoorState;
 
-                                    // SVG coordinates for leaf & clearance swing arc inside the room
-                                    let svgPath = '';
-                                    let leafLine = { x1: 0, y1: 0, x2: 0, y2: 0 };
-                                    let handlePos = { cx: 0, cy: 0 };
-
-                                    if (wall === 'bottom') {
-                                        // Pivot at (offset, roomHeightPx). Leaf reaches up into room (offset, roomHeightPx - width)
-                                        svgPath = `M ${offset} ${roomHeightPx} L ${offset + width} ${roomHeightPx} A ${width} ${width} 0 0 0 ${offset} ${roomHeightPx - width} Z`;
-                                        leafLine = { x1: offset, y1: roomHeightPx, x2: offset, y2: roomHeightPx - width };
-                                        handlePos = { cx: offset + 6, cy: roomHeightPx - width + 14 };
-                                    } else if (wall === 'top') {
-                                        // Pivot at (offset, 0). Leaf reaches down into room (offset, width)
-                                        svgPath = `M ${offset} 0 L ${offset + width} 0 A ${width} ${width} 0 0 1 ${offset} ${width} Z`;
-                                        leafLine = { x1: offset, y1: 0, x2: offset, y2: width };
-                                        handlePos = { cx: offset + 6, cy: width - 14 };
-                                    } else if (wall === 'left') {
-                                        // Pivot at (0, offset). Leaf reaches right into room (width, offset)
-                                        svgPath = `M 0 ${offset} L 0 ${offset + width} A ${width} ${width} 0 0 0 ${width} ${offset} Z`;
-                                        leafLine = { x1: 0, y1: offset, x2: width, y2: offset };
-                                        handlePos = { cx: width - 14, cy: offset + 6 };
-                                    } else if (wall === 'right') {
-                                        // Pivot at (roomWidthPx, offset). Leaf reaches left into room (roomWidthPx - width, offset)
-                                        svgPath = `M ${roomWidthPx} ${offset} L ${roomWidthPx} ${offset + width} A ${width} ${width} 0 0 1 ${roomWidthPx - width} ${offset} Z`;
-                                        leafLine = { x1: roomWidthPx, y1: offset, x2: roomWidthPx - width, y2: offset };
-                                        handlePos = { cx: roomWidthPx - width + 14, cy: offset + 6 };
-                                    }
+                                    const doorSvg = buildDoor2DSvg(wall, offset, width, swing, isDouble, roomWidthPx, roomHeightPx);
 
                                     // Cutout CSS positioning along the 14px exterior wall border
                                     let cutoutStyle = {};
@@ -1451,35 +1888,41 @@ export default function LabDesignerCanvas({
 
                                     return (
                                         <React.Fragment key="lab-perimeter-door">
-                                            {/* Architectural Swing Arc & Leaf (SVG Blueprint layer) */}
+                                            {/* Architectural Swing Arc(s) & Leaf/Leaves (SVG Blueprint layer) */}
                                             <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible" style={{ zIndex: 12 }}>
-                                                {/* Translucent Clearance Area */}
-                                                <path
-                                                    d={svgPath}
-                                                    fill={isDragging ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.08)'}
-                                                    stroke="#10b981"
-                                                    strokeWidth="1.5"
-                                                    strokeDasharray="4 3"
-                                                />
-                                                {/* Solid Architectural Door Leaf */}
-                                                <line
-                                                    x1={leafLine.x1}
-                                                    y1={leafLine.y1}
-                                                    x2={leafLine.x2}
-                                                    y2={leafLine.y2}
-                                                    stroke="#059669"
-                                                    strokeWidth="3.5"
-                                                    strokeLinecap="round"
-                                                />
-                                                {/* Brass Door Knob Indicator */}
-                                                <circle
-                                                    cx={handlePos.cx}
-                                                    cy={handlePos.cy}
-                                                    r="3.5"
-                                                    fill="#f59e0b"
-                                                    stroke="#b45309"
-                                                    strokeWidth="1"
-                                                />
+                                                {doorSvg.paths.map((d, idx) => (
+                                                    <path
+                                                        key={`arc-${idx}`}
+                                                        d={d}
+                                                        fill={isDragging ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.08)'}
+                                                        stroke="#10b981"
+                                                        strokeWidth="1.5"
+                                                        strokeDasharray="4 3"
+                                                    />
+                                                ))}
+                                                {doorSvg.leaves.map((leaf, idx) => (
+                                                    <line
+                                                        key={`leaf-${idx}`}
+                                                        x1={leaf.x1}
+                                                        y1={leaf.y1}
+                                                        x2={leaf.x2}
+                                                        y2={leaf.y2}
+                                                        stroke="#059669"
+                                                        strokeWidth="3.5"
+                                                        strokeLinecap="round"
+                                                    />
+                                                ))}
+                                                {doorSvg.handles.map((h, idx) => (
+                                                    <circle
+                                                        key={`handle-${idx}`}
+                                                        cx={h.cx}
+                                                        cy={h.cy}
+                                                        r="3.2"
+                                                        fill="#f59e0b"
+                                                        stroke="#b45309"
+                                                        strokeWidth="1"
+                                                    />
+                                                ))}
                                             </svg>
 
                                             {/* Draggable Cutout & Threshold Component */}
@@ -1494,8 +1937,8 @@ export default function LabDesignerCanvas({
                                                     dragDoorRef.current = { isDragging: true, startX: e.clientX, startY: e.clientY };
                                                     setIsDraggingDoorState(true);
                                                 }}
-                                                title="Drag door anywhere along any room wall"
-                                                className={`group absolute select-none flex items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
+                                                title={`Drag ${isDouble ? 'Double' : 'Single'} Door (${(width / 100).toFixed(2)}m × ${doorHeightMeters.toFixed(2)}m) along any room wall`}
+                                                className={`canvas-door group absolute select-none flex items-center justify-center cursor-grab active:cursor-grabbing transition-shadow ${
                                                     isDragging
                                                         ? 'ring-4 ring-emerald-500 shadow-2xl scale-105'
                                                         : 'hover:ring-2 hover:ring-emerald-400 hover:shadow-md'
@@ -1505,57 +1948,90 @@ export default function LabDesignerCanvas({
                                                 <div className={`w-full h-full flex items-center justify-center p-0.5 ${
                                                     wall === 'left' || wall === 'right' ? '-rotate-90' : ''
                                                 }`}>
-                                                    <span className="text-3xs font-mono font-extrabold text-emerald-800 tracking-wider flex items-center gap-1 whitespace-nowrap">
+                                                    <span className="text-3xs font-mono font-extrabold text-emerald-800 tracking-tight flex items-center gap-1 whitespace-nowrap">
                                                         <span className="text-xs">🚪</span>
-                                                        <span className="hidden sm:inline">DOOR</span>
-                                                        <span className="text-slate-500 font-normal">({(offset / 100).toFixed(1)}m)</span>
+                                                        <span>{isDouble ? 'DBL DOOR' : 'DOOR'}</span>
+                                                        <span className="text-slate-500 font-normal">
+                                                            {(width / 100).toFixed(2)}×{doorHeightMeters.toFixed(2)}m
+                                                        </span>
                                                     </span>
                                                 </div>
 
-                                                {/* Hover Popover with Quick Controls */}
-                                                <div className="absolute opacity-0 group-hover:opacity-100 transition-opacity pointer-events-auto bg-slate-900/95 text-white backdrop-blur-md px-2.5 py-1 rounded-xl shadow-2xl flex items-center gap-2 text-3xs font-sans whitespace-nowrap border border-slate-700 z-50 bottom-full mb-2 left-1/2 -translate-x-1/2">
-                                                    <span className="text-emerald-400 font-bold flex items-center gap-1">
-                                                        <DoorOpen className="w-3.5 h-3.5" /> {wall.toUpperCase()} WALL
-                                                    </span>
-                                                    <div className="w-px h-3.5 bg-slate-700 mx-0.5" />
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            const nextWall = wall === 'bottom' ? 'left' : wall === 'left' ? 'top' : wall === 'top' ? 'right' : 'bottom';
-                                                            const maxO = (nextWall === 'bottom' || nextWall === 'top') ? roomWidthPx - width - 20 : roomHeightPx - width - 20;
-                                                            const nextDims = {
-                                                                ...roomDimensions,
-                                                                door: { ...door, wall: nextWall, offset: Math.min(offset, maxO) }
-                                                            };
-                                                            setRoomDimensions(nextDims);
-                                                            markDirtyAndSave(elements, cables, nextDims);
-                                                            toast.success(`Door moved to ${nextWall.toUpperCase()} wall`, { icon: '🚪' });
-                                                        }}
-                                                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-                                                        title="Rotate door to next wall"
-                                                    >
-                                                        ↻ Next Wall
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            const nextW = width === 90 ? 150 : 90;
-                                                            const maxO = (wall === 'bottom' || wall === 'top') ? roomWidthPx - nextW - 20 : roomHeightPx - nextW - 20;
-                                                            const nextDims = {
-                                                                ...roomDimensions,
-                                                                door: { ...door, width: nextW, offset: Math.min(offset, maxO) }
-                                                            };
-                                                            setRoomDimensions(nextDims);
-                                                            markDirtyAndSave(elements, cables, nextDims);
-                                                            toast.success(`Door width set to ${(nextW / 100).toFixed(1)}m (${nextW === 90 ? 'Single' : 'Double'})`, { icon: '🚪' });
-                                                        }}
-                                                        className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-                                                        title="Toggle single / double door width"
-                                                    >
-                                                        {width === 90 ? '0.9m Single' : '1.5m Double'}
-                                                    </button>
+                                                {/* Hover Popover with Seamless Hover Bridge (pb-2 removes hover gap) */}
+                                                <div className="hidden group-hover:flex flex-col items-center pointer-events-auto absolute bottom-full pb-2 left-1/2 -translate-x-1/2 z-50">
+                                                    <div className="bg-slate-900/95 text-white backdrop-blur-md px-2.5 py-1 rounded-xl shadow-2xl flex items-center gap-2 text-3xs font-sans whitespace-nowrap border border-slate-700">
+                                                        <span className="text-emerald-400 font-bold flex items-center gap-1">
+                                                            <DoorOpen className="w-3.5 h-3.5" /> {wall.toUpperCase()} ({(offset / 100).toFixed(2)}m)
+                                                        </span>
+                                                        <div className="w-px h-3.5 bg-slate-700 mx-0.5" />
+                                                        <button
+                                                            type="button"
+                                                            onMouseDown={(e) => e.stopPropagation()}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                const nextWall = wall === 'bottom' ? 'left' : wall === 'left' ? 'top' : wall === 'top' ? 'right' : 'bottom';
+                                                                const maxO = Math.max(10, ((nextWall === 'bottom' || nextWall === 'top') ? roomWidthPx : roomHeightPx) - width - 10);
+                                                                const nextDims = {
+                                                                    ...roomDimensions,
+                                                                    door: { ...door, wall: nextWall, offset: Math.max(10, Math.min(offset, maxO)) }
+                                                                };
+                                                                setRoomDimensions(nextDims);
+                                                                markDirtyAndSave(elements, cables, nextDims);
+                                                                toast.success(`Door moved to ${nextWall.toUpperCase()} wall`, { icon: '🚪' });
+                                                            }}
+                                                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
+                                                            title="Rotate door to next wall"
+                                                        >
+                                                            ↻ Next Wall
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onMouseDown={(e) => e.stopPropagation()}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                const nextIsDouble = !isDouble;
+                                                                const nextW = nextIsDouble ? 124 : 90;
+                                                                const maxO = Math.max(10, wallLen - nextW - 10);
+                                                                const nextDims = {
+                                                                    ...roomDimensions,
+                                                                    door: {
+                                                                        ...door,
+                                                                        width: nextW,
+                                                                        heightMeters: 2.04,
+                                                                        isDouble: nextIsDouble,
+                                                                        label: nextIsDouble ? 'MAIN DOUBLE DOOR' : 'MAIN DOOR',
+                                                                        offset: Math.max(10, Math.min(offset, maxO))
+                                                                    }
+                                                                };
+                                                                setRoomDimensions(nextDims);
+                                                                markDirtyAndSave(elements, cables, nextDims);
+                                                                toast.success(`Door set to ${(nextW / 100).toFixed(2)}m × 2.04m (${nextIsDouble ? 'Double' : 'Single'})`, { icon: '🚪' });
+                                                            }}
+                                                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
+                                                            title="Toggle double (1.24m) / single (0.90m) door"
+                                                        >
+                                                            {isDouble ? '1.24m Double' : '0.90m Single'}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onMouseDown={(e) => e.stopPropagation()}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                const nextSwing = swing === 'inside' ? 'outside' : 'inside';
+                                                                const nextDims = {
+                                                                    ...roomDimensions,
+                                                                    door: { ...door, swing: nextSwing }
+                                                                };
+                                                                setRoomDimensions(nextDims);
+                                                                markDirtyAndSave(elements, cables, nextDims);
+                                                                toast.success(`Door swings ${nextSwing.toUpperCase()}`, { icon: '🚪' });
+                                                            }}
+                                                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
+                                                            title="Toggle door swing direction"
+                                                        >
+                                                            {swing === 'inside' ? '⤵ Inside' : '⤴ Outside'}
+                                                        </button>
+                                                    </div>
                                                 </div>
                                             </div>
                                         </React.Fragment>
@@ -1579,9 +2055,11 @@ export default function LabDesignerCanvas({
 
                                 {/* SVG CABLING LAYER */}
                                 <svg className="absolute inset-0 w-full h-full overflow-visible pointer-events-auto" style={{ zIndex: 10 }}>
-                                    {cables.map(cable => {
-                                        const fromEl = elements.find(el => el.id === cable.fromId);
-                                        const toEl = elements.find(el => el.id === cable.toId);
+                                    {cables.map((cable, idx) => {
+                                        const fromId = cable.fromId || cable.from;
+                                        const toId = cable.toId || cable.to;
+                                        const fromEl = elements.find(el => el.id === fromId);
+                                        const toEl = elements.find(el => el.id === toId);
                                         if (!fromEl || !toEl) return null;
 
                                         const x1 = fromEl.x + fromEl.width / 2;
@@ -1591,16 +2069,31 @@ export default function LabDesignerCanvas({
                                         const midX = (x1 + x2) / 2;
                                         const midY = (y1 + y2) / 2;
                                         const pathD = `M ${x1} ${y1} Q ${midX} ${midY - 20} ${x2} ${y2}`;
-                                        const color = CABLE_COLORS[cable.type || 'cat6'] || CABLE_COLORS.cat6;
-                                        const isSelected = selectedCableId === cable.id;
+                                        const cableKey = String(cable.type || 'cat6').toLowerCase().includes('fiber')
+                                            ? 'fiber'
+                                            : String(cable.type || 'cat6').toLowerCase().includes('power')
+                                            ? 'power'
+                                            : 'cat6';
+                                        const color = CABLE_COLORS[cableKey] || CABLE_COLORS.cat6;
+                                        const cableId = cable.id || `cable-${fromId}-${toId}-${idx}`;
+                                        const isSelected = selectedCableId === cableId;
 
                                         return (
-                                            <g key={cable.id} className="cursor-pointer">
+                                            <g
+                                                key={cableId}
+                                                className="cursor-pointer"
+                                                onMouseDown={(e) => e.stopPropagation()}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setSelectedCableId(cableId);
+                                                    setSelectedIds(new Set());
+                                                }}
+                                            >
                                                 <path
                                                     d={pathD}
                                                     stroke="transparent"
                                                     strokeWidth="16"
-                                                    onClick={() => setSelectedCableId(cable.id)}
+                                                    fill="none"
                                                 />
                                                 <path
                                                     d={pathD}
@@ -1612,7 +2105,6 @@ export default function LabDesignerCanvas({
                                                 />
                                                 <foreignObject x={midX - 35} y={midY - 25} width="70" height="24">
                                                     <div
-                                                        onClick={() => setSelectedCableId(cable.id)}
                                                         className={`cable-badge px-1.5 py-0.5 rounded text-3xs font-mono font-bold text-center cursor-pointer transition-all ${
                                                             isSelected
                                                                 ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-500 scale-105'
@@ -1643,32 +2135,44 @@ export default function LabDesignerCanvas({
 
                                 {/* ======================================================== */}
                                 {/* FURNITURE & EQUIPMENT ELEMENTS ON FLOOR                 */}
+                                {/* pointer-events-none on container lets clicks reach cables */}
                                 {/* ======================================================== */}
-                                <div className="absolute inset-0 pointer-events-auto" style={{ zIndex: 15 }}>
+                                <div className="absolute inset-0 pointer-events-none" style={{ zIndex: 15 }}>
                                     {elements.map(el => {
                                         const isSelected = selectedIds.has(el.id);
                                         const allocated = el.type === 'chair' ? getAllocatedStudent(el.chairIdentifier || el.itemNumber) : null;
+                                        const elType = (el.type || '').toLowerCase();
+                                        // Deterministic depth order: tables under PCs/devices even when placed after PCs
+                                        const baseLayerZ =
+                                            elType === 'table' || elType === 'desk' ? 10 :
+                                            elType === 'chair' ? 14 :
+                                            elType === 'almirah' || elType === 'furniture' ? 16 :
+                                            elType === 'projector' ? 30 :
+                                            elType === 'interactive_panel' || elType === 'panel' ? 26 : 22;
+                                        const elementZIndex = baseLayerZ + (isSelected ? 40 : 0);
 
                                         return (
                                             <div
                                                 key={el.id}
-                                                className={`canvas-element absolute transition-shadow ${
-                                                    isSelected ? 'ring-2 ring-indigo-500 ring-offset-2 shadow-xl z-20' : 'hover:ring-1 hover:ring-slate-400 shadow-sm'
+                                                className={`canvas-element pointer-events-auto absolute transition-shadow ${
+                                                    isSelected ? 'ring-2 ring-indigo-500 ring-offset-2 shadow-xl' : 'hover:ring-1 hover:ring-slate-400 shadow-sm'
                                                 }`}
                                                 style={{
                                                     left: `${el.x}px`,
                                                     top: `${el.y}px`,
                                                     width: `${el.width}px`,
                                                     height: `${el.height}px`,
+                                                    zIndex: elementZIndex,
                                                     transform: `rotate(${el.rotation || 0}deg)`,
                                                     transformOrigin: 'center center',
                                                     cursor: isDraggingState ? 'grabbing' : 'grab'
                                                 }}
+                                                title={`${el.label || el.itemNumber || elType}${el.modelNo ? ` • ${el.modelNo}` : ''}`}
                                                 onMouseDown={(e) => handleElementMouseDown(e, el)}
                                                 onDoubleClick={() => {
-                                                    if (el.type === 'almirah' || el.type === 'furniture') {
+                                                    if (elType === 'almirah' || elType === 'furniture') {
                                                         setActiveAlmirah(el);
-                                                    } else if (el.type === 'chair') {
+                                                    } else if (elType === 'chair') {
                                                         setActiveChair(el);
                                                     }
                                                 }}
@@ -1688,17 +2192,35 @@ export default function LabDesignerCanvas({
                                                 )}
 
                                                 {/* REALISTIC HARDWARE / FURNITURE VISUALIZATION */}
-                                                <div className="w-full h-full relative flex items-center justify-center overflow-hidden rounded-md bg-white/40">
-                                                    <HardwareAssetRenderer item={el} className="w-full h-full" />
+                                                <div className={`w-full h-full relative flex items-center justify-center rounded-md ${
+                                                    elType === 'table' || elType === 'desk' ? '' : 'bg-white/60'
+                                                }`}>
+                                                    <div className="w-full h-full overflow-hidden rounded-md flex items-center justify-center">
+                                                        <HardwareAssetRenderer item={el} blendMode="light" className="w-full h-full" />
+                                                    </div>
 
-                                                    {/* Chair Allocated Student Tag Overlay */}
-                                                    {el.type === 'chair' && (
+                                                    {/* Asset Identifier Pill for Non-Chair Elements */}
+                                                    {elType !== 'chair' && (el.itemNumber || el.label) && (
                                                         <div
+                                                            className={`absolute px-1 py-0.5 rounded text-3xs font-mono font-bold tracking-tight pointer-events-none truncate max-w-full shadow-xs border ${
+                                                                elType === 'table' || elType === 'desk'
+                                                                    ? 'left-1 bottom-0.5 bg-slate-800/80 text-white border-slate-700'
+                                                                    : '-bottom-3.5 left-1/2 -translate-x-1/2 bg-white/95 text-slate-700 border-slate-300'
+                                                            }`}
+                                                        >
+                                                            {el.itemNumber || el.label}
+                                                        </div>
+                                                    )}
+
+                                                    {/* Chair Allocated Student Tag Overlay (unclipped outside asset box) */}
+                                                    {elType === 'chair' && (
+                                                        <div
+                                                            onMouseDown={(e) => e.stopPropagation()}
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
                                                                 setActiveChair(el);
                                                             }}
-                                                            className={`absolute inset-x-1 -bottom-4 px-1 py-0.5 rounded text-3xs font-bold text-center truncate cursor-pointer transition-all border ${
+                                                            className={`absolute inset-x-0 -bottom-4 px-1 py-0.5 rounded text-3xs font-bold text-center truncate cursor-pointer transition-all border z-20 ${
                                                                 allocated
                                                                     ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
                                                                     : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
@@ -1715,12 +2237,26 @@ export default function LabDesignerCanvas({
                                                     {/* Network RJ45 Connection Anchor Port */}
                                                     {(el.type === 'pc' || el.type === 'laptop' || el.type === 'switch' || el.type === 'router') && (
                                                         <div
-                                                            className="port-anchor absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-blue-500 hover:bg-blue-400 border border-white cursor-crosshair z-20 flex items-center justify-center shadow-xs"
-                                                            title="Network RJ45 Port (Click to connect cable)"
+                                                            className={`port-anchor absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full border border-white cursor-crosshair z-30 flex items-center justify-center shadow-xs transition-transform ${
+                                                                connectingPort?.id === el.id
+                                                                    ? 'bg-amber-400 scale-125 ring-2 ring-amber-300'
+                                                                    : 'bg-blue-500 hover:bg-blue-400 hover:scale-110'
+                                                            }`}
+                                                            title="Network RJ45 Port (Click source then destination to connect cable)"
+                                                            onMouseDown={(e) => e.stopPropagation()}
+                                                            onMouseUp={(e) => e.stopPropagation()}
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
+                                                                const rad = ((el.rotation || 0) * Math.PI) / 180;
+                                                                const cx = el.x + el.width / 2;
+                                                                const cy = el.y + el.height / 2;
+                                                                const dx = el.width / 2;
+                                                                const dy = -el.height / 2;
+                                                                const portX = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+                                                                const portY = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+
                                                                 if (!connectingPort) {
-                                                                    setConnectingPort({ id: el.id, x: el.x + el.width, y: el.y });
+                                                                    setConnectingPort({ id: el.id, x: portX, y: portY });
                                                                 } else if (connectingPort.id !== el.id) {
                                                                     const newCable = {
                                                                         id: `c_${Date.now()}`,
@@ -1734,7 +2270,11 @@ export default function LabDesignerCanvas({
                                                                     recordHistory(elements, nextCables);
                                                                     markDirtyAndSave(elements, nextCables);
                                                                     setConnectingPort(null);
+                                                                    setConnectingMousePos(null);
                                                                     toast.success('Connected Cat6 network cable', { icon: '🔗' });
+                                                                } else {
+                                                                    setConnectingPort(null);
+                                                                    setConnectingMousePos(null);
                                                                 }
                                                             }}
                                                         >
@@ -1747,13 +2287,15 @@ export default function LabDesignerCanvas({
                                     })}
                                 </div>
 
-                                {/* FLOATING QUICK ACTIONS BAR (Directly above single selected element) */}
+                                {/* FLOATING QUICK ACTIONS BAR (Clamped vertically so top-wall items don't clip) */}
                                 {singleSelectedElement && (
                                     <div
                                         className="absolute z-30 flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 text-3xs font-semibold backdrop-blur-md animate-in fade-in"
                                         style={{
                                             left: `${singleSelectedElement.x + singleSelectedElement.width / 2}px`,
-                                            top: `${singleSelectedElement.y - 44}px`,
+                                            top: `${singleSelectedElement.y < 52
+                                                ? singleSelectedElement.y + singleSelectedElement.height + 10
+                                                : singleSelectedElement.y - 44}px`,
                                             transform: 'translateX(-50%)'
                                         }}
                                         onMouseDown={(e) => e.stopPropagation()}
@@ -1836,7 +2378,7 @@ export default function LabDesignerCanvas({
                         <div className="flex items-center gap-2">
                             <Layers className="w-4 h-4 text-indigo-500" />
                             <h3 className="font-bold text-xs text-slate-800 dark:text-white">
-                                Lab Inventory Pool ({inventory.length - placedInvIds.size} Available)
+                                Lab Inventory Pool ({availableInventoryCount} Available)
                             </h3>
                         </div>
                         <button
@@ -1881,13 +2423,14 @@ export default function LabDesignerCanvas({
                                 .filter(item => {
                                     if (activeInventoryTab === 'all') return true;
                                     const t = (item.itemType || '').toLowerCase();
+                                    if (activeInventoryTab === 'pc') return t === 'pc' || t === 'laptop' || t === 'tablet' || t === 'computer';
                                     if (activeInventoryTab === 'network') return t === 'switch' || t === 'router';
-                                    if (activeInventoryTab === 'av') return t === 'projector' || t === 'interactive_panel';
+                                    if (activeInventoryTab === 'av') return t === 'projector' || t === 'interactive_panel' || t === 'panel' || t === 'speaker';
                                     if (activeInventoryTab === 'almirah') return t === 'furniture' || t === 'almirah';
                                     return t === activeInventoryTab;
                                 })
                                 .map(item => {
-                                    const isPlaced = placedInvIds.has(item.itemNumber || item.id);
+                                    const isPlaced = placedInvIds.has(item.id) || (item.itemNumber && placedInvIds.has(item.itemNumber));
                                     return (
                                         <div
                                             key={item.id}
@@ -1942,7 +2485,7 @@ export default function LabDesignerCanvas({
                     classId={selectedClassId}
                     className={activeClass?.name || 'Selected Class'}
                     chair={activeChair}
-                    sessionId="2026-2027"
+                    sessionId={activeSessionLabel}
                     onAllocationUpdated={() => {
                         if (selectedClassId) loadClassAllocations(selectedClassId);
                     }}
@@ -1955,14 +2498,13 @@ export default function LabDesignerCanvas({
                     onClose={() => setActiveAlmirah(null)}
                     almirah={activeAlmirah}
                     onSave={(updatedAlmirah) => {
-                        setElements(prev => {
-                            const updated = prev.map(el =>
-                                el.id === updatedAlmirah.id ? { ...el, ...updatedAlmirah } : el
-                            );
-                            recordHistory(updated, cables);
-                            markDirtyAndSave(updated);
-                            return updated;
-                        });
+                        const current = latestStateRef.current;
+                        const updated = current.elements.map(el =>
+                            el.id === updatedAlmirah.id ? { ...el, ...updatedAlmirah } : el
+                        );
+                        setElements(updated);
+                        recordHistory(updated, current.cables);
+                        markDirtyAndSave(updated, current.cables);
                         setActiveAlmirah(null);
                     }}
                 />

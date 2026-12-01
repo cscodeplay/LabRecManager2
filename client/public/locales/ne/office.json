@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "अफिस र मिडिया सुइट",
+    "docsTitle": "ल्याबडक्स वर्ड",
+    "sheetsTitle": "ल्याबसिट्स एक्सेल",
+    "slidesTitle": "ल्याबस्लाइड्स",
+    "pdfTitle": "PDF स्टुडियो",
+    "converterTitle": "युनिभर्सल कन्भर्टर"
+  },
+  "menu": {
+    "file": "फाइल",
+    "edit": "सम्पादन",
+    "view": "दृश्य",
+    "insert": "थप्नुहोस्",
+    "format": "ढाँचा",
+    "formulas": "सूत्रहरू",
+    "review": "समीक्षा",
+    "tools": "उपकरणहरू"
+  },
+  "actions": {
+    "newDoc": "नयाँ कागजात",
+    "save": "सुरक्षित गर्नुहोस्",
+    "saving": "सुरक्षित हुँदै...",
+    "savedCloud": "क्लाउडमा सुरक्षित गरियो",
+    "printPreview": "प्रिन्ट पूर्वावलोकन",
+    "headerFooter": "हेडर र फुटर",
+    "export": "निर्यात",
+    "share": "साझा",
+    "untitledDocument": "शीर्षकविहीन कागजात",
+    "untitledWorkbook": "शीर्षकविहीन कार्यपुस्तिका",
+    "untitledPresentation": "शीर्षकविहीन प्रस्तुतीकरण"
+  },
+  "language": {
+    "docLanguage": "कागजातको भाषा",
+    "writingDirection": "लेखन दिशा",
+    "ltr": "बायाँबाट दायाँ (LTR)",
+    "rtl": "दायाँबाट बायाँ (RTL)"
+  },
+  "sheets": {
+    "ready": "तयार",
+    "addSheet": "सिट थप्नुहोस्"
+  },
+  "docs": {
+    "wordCount": "{{count}} शब्द"
+  },
+  "slides": {
+    "newSlide": "नयाँ स्लाइड",
+    "startSlideshow": "स्लाइडशो सुरु गर्नुहोस्"
+  }
+}

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { teachingAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatTime } from '@/lib/dateUtils';
 
 const ACTIVITY_TYPES = [
     { id: 'lecture', label: 'Regular Lecture', icon: BookOpen, color: 'bg-blue-50 text-blue-700 border-blue-200' },
@@ -173,7 +174,7 @@ export default function PeriodWorkLogModal({
 
     const handleToggleTask = (taskId) => {
         const now = new Date();
-        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+        const timeStr = formatTime(now);
         setTasks(prev => prev.map(t => {
             if (t.id === taskId) {
                 const nextCompleted = !t.completed;

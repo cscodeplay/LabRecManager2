@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { LogOut, GraduationCap, Menu, X, Pin, PinOff } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import { useConfirm } from '@/components/ConfirmDialog';
+import LanguageSelector from '@/components/LanguageSelector';
 import { useEdgeHoverReveal, useLowMemoryDevice } from '@/hooks/useEdgeHoverReveal';
 import {
     FluentDashboardIcon,
@@ -41,99 +42,99 @@ import {
 
 const navItems = {
     admin: [
-        { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
-        { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
-        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
-        { href: '/users', labelKey: 'Users', icon: FluentManageUsersIcon },
-        { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
-        { href: '/admin/labs', labelKey: 'Labs & Hardware', icon: FluentLabSuiteIcon },
-        { href: '/assignments', labelKey: 'Assignments', icon: FluentAssignmentsIcon },
-        { href: '/training', labelKey: 'Training', icon: FluentTrainingIcon },
-        { href: '/documents', labelKey: 'Office Suite', icon: FluentDocumentsIcon },
-        { href: '/grades', labelKey: 'Grades', icon: FluentGradesIcon },
-        { href: '/meetings', labelKey: 'Meetings & Collab', icon: FluentLiveCollabIcon },
-        { href: '/quiz', labelKey: 'Quizzes', icon: FluentQuizIcon },
-        { href: '/reports/progress', labelKey: 'Student Progress', icon: FluentStudentProgressIcon },
-        { href: '/admin/audit-logs', labelKey: 'Operations & Audit', icon: FluentInstituteOpsIcon },
-        { href: '/admin/timetable', labelKey: 'Timetable', icon: FluentTimetableIcon },
-        { href: '/admin/calendar', labelKey: 'Calendar', icon: FluentCalendarIcon },
-        { href: '/reports', labelKey: 'Reports', icon: FluentReportsIcon },
-        { href: '/admin/notes', labelKey: 'Notes', icon: FluentNotesIcon },
-        { href: '/admin/roles-permissions', labelKey: 'Roles & Access', icon: FluentRolesIcon },
-        { href: '/admin/implementation-plans', labelKey: 'Plans', icon: FluentPlansIcon },
-        { href: '/admin/school-profile', labelKey: 'School Profile', icon: FluentBuildingIcon },
-        { href: '/admin/storage', labelKey: 'Storage', icon: FluentStorageIcon },
-        { href: '/settings', labelKey: 'Settings', icon: FluentSettingsIcon },
+        { href: '/dashboard', labelKey: 'nav.dashboard', icon: FluentDashboardIcon },
+        { href: '/classes', labelKey: 'nav.classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'nav.attendance', icon: FluentExamHubIcon },
+        { href: '/users', labelKey: 'nav.users', icon: FluentManageUsersIcon },
+        { href: '/practice-ide', labelKey: 'nav.practiceIde', icon: FluentCodePracticeIcon },
+        { href: '/admin/labs', labelKey: 'nav.labs', icon: FluentLabSuiteIcon },
+        { href: '/assignments', labelKey: 'nav.assignments', icon: FluentAssignmentsIcon },
+        { href: '/training', labelKey: 'nav.training', icon: FluentTrainingIcon },
+        { href: '/documents', labelKey: 'nav.documents', icon: FluentDocumentsIcon },
+        { href: '/grades', labelKey: 'nav.grades', icon: FluentGradesIcon },
+        { href: '/meetings', labelKey: 'nav.meetings', icon: FluentLiveCollabIcon },
+        { href: '/quiz', labelKey: 'nav.quizzes', icon: FluentQuizIcon },
+        { href: '/reports/progress', labelKey: 'nav.studentProgress', icon: FluentStudentProgressIcon },
+        { href: '/admin/audit-logs', labelKey: 'nav.operationsAudit', icon: FluentInstituteOpsIcon },
+        { href: '/admin/timetable', labelKey: 'nav.timetable', icon: FluentTimetableIcon },
+        { href: '/admin/calendar', labelKey: 'nav.calendar', icon: FluentCalendarIcon },
+        { href: '/reports', labelKey: 'nav.reports', icon: FluentReportsIcon },
+        { href: '/admin/notes', labelKey: 'nav.notes', icon: FluentNotesIcon },
+        { href: '/admin/roles-permissions', labelKey: 'nav.rolesAccess', icon: FluentRolesIcon },
+        { href: '/admin/implementation-plans', labelKey: 'nav.plans', icon: FluentPlansIcon },
+        { href: '/admin/school-profile', labelKey: 'nav.schoolProfile', icon: FluentBuildingIcon },
+        { href: '/admin/storage', labelKey: 'nav.storage', icon: FluentStorageIcon },
+        { href: '/settings', labelKey: 'nav.settings', icon: FluentSettingsIcon },
     ],
     principal: [
-        { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
-        { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
-        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
-        { href: '/users', labelKey: 'Users', icon: FluentManageUsersIcon },
-        { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
-        { href: '/admin/labs', labelKey: 'Labs & Hardware', icon: FluentLabSuiteIcon },
-        { href: '/assignments', labelKey: 'Assignments', icon: FluentAssignmentsIcon },
-        { href: '/training', labelKey: 'Training', icon: FluentTrainingIcon },
-        { href: '/documents', labelKey: 'Office Suite', icon: FluentDocumentsIcon },
-        { href: '/grades', labelKey: 'Grades', icon: FluentGradesIcon },
-        { href: '/meetings', labelKey: 'Meetings & Collab', icon: FluentLiveCollabIcon },
-        { href: '/quiz', labelKey: 'Quizzes', icon: FluentQuizIcon },
-        { href: '/reports/progress', labelKey: 'Student Progress', icon: FluentStudentProgressIcon },
-        { href: '/admin/audit-logs', labelKey: 'Operations & Audit', icon: FluentInstituteOpsIcon },
-        { href: '/admin/timetable', labelKey: 'Timetable', icon: FluentTimetableIcon },
-        { href: '/admin/calendar', labelKey: 'Calendar', icon: FluentCalendarIcon },
-        { href: '/reports', labelKey: 'Reports', icon: FluentReportsIcon },
-        { href: '/admin/notes', labelKey: 'Notes', icon: FluentNotesIcon },
-        { href: '/admin/roles-permissions', labelKey: 'Roles & Access', icon: FluentRolesIcon },
-        { href: '/admin/implementation-plans', labelKey: 'Plans', icon: FluentPlansIcon },
-        { href: '/admin/school-profile', labelKey: 'School Profile', icon: FluentBuildingIcon },
-        { href: '/admin/storage', labelKey: 'Storage', icon: FluentStorageIcon },
-        { href: '/settings', labelKey: 'Settings', icon: FluentSettingsIcon },
+        { href: '/dashboard', labelKey: 'nav.dashboard', icon: FluentDashboardIcon },
+        { href: '/classes', labelKey: 'nav.classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'nav.attendance', icon: FluentExamHubIcon },
+        { href: '/users', labelKey: 'nav.users', icon: FluentManageUsersIcon },
+        { href: '/practice-ide', labelKey: 'nav.practiceIde', icon: FluentCodePracticeIcon },
+        { href: '/admin/labs', labelKey: 'nav.labs', icon: FluentLabSuiteIcon },
+        { href: '/assignments', labelKey: 'nav.assignments', icon: FluentAssignmentsIcon },
+        { href: '/training', labelKey: 'nav.training', icon: FluentTrainingIcon },
+        { href: '/documents', labelKey: 'nav.documents', icon: FluentDocumentsIcon },
+        { href: '/grades', labelKey: 'nav.grades', icon: FluentGradesIcon },
+        { href: '/meetings', labelKey: 'nav.meetings', icon: FluentLiveCollabIcon },
+        { href: '/quiz', labelKey: 'nav.quizzes', icon: FluentQuizIcon },
+        { href: '/reports/progress', labelKey: 'nav.studentProgress', icon: FluentStudentProgressIcon },
+        { href: '/admin/audit-logs', labelKey: 'nav.operationsAudit', icon: FluentInstituteOpsIcon },
+        { href: '/admin/timetable', labelKey: 'nav.timetable', icon: FluentTimetableIcon },
+        { href: '/admin/calendar', labelKey: 'nav.calendar', icon: FluentCalendarIcon },
+        { href: '/reports', labelKey: 'nav.reports', icon: FluentReportsIcon },
+        { href: '/admin/notes', labelKey: 'nav.notes', icon: FluentNotesIcon },
+        { href: '/admin/roles-permissions', labelKey: 'nav.rolesAccess', icon: FluentRolesIcon },
+        { href: '/admin/implementation-plans', labelKey: 'nav.plans', icon: FluentPlansIcon },
+        { href: '/admin/school-profile', labelKey: 'nav.schoolProfile', icon: FluentBuildingIcon },
+        { href: '/admin/storage', labelKey: 'nav.storage', icon: FluentStorageIcon },
+        { href: '/settings', labelKey: 'nav.settings', icon: FluentSettingsIcon },
     ],
     instructor: [
-        { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
-        { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
-        { href: '/attendance', labelKey: 'Attendance', icon: FluentExamHubIcon },
-        { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
-        { href: '/teaching', labelKey: 'Teaching', icon: FluentTeachingIcon },
-        { href: '/teaching/plans', labelKey: 'Lecture Plans', icon: FluentLecturePlansIcon },
-        { href: '/assignments', labelKey: 'Assignments', icon: FluentAssignmentsIcon },
-        { href: '/training', labelKey: 'Training', icon: FluentTrainingIcon },
-        { href: '/documents', labelKey: 'Office Suite', icon: FluentDocumentsIcon },
-        { href: '/grades', labelKey: 'Grades', icon: FluentGradesIcon },
-        { href: '/meetings', labelKey: 'Meetings & Collab', icon: FluentLiveCollabIcon },
-        { href: '/quiz', labelKey: 'Quizzes', icon: FluentQuizIcon },
-        { href: '/reports/progress', labelKey: 'Student Progress', icon: FluentStudentProgressIcon },
-        { href: '/timetable', labelKey: 'Timetable', icon: FluentTimetableIcon },
-        { href: '/tickets', labelKey: 'Support Desk', icon: FluentTicketsIcon },
-        { href: '/reports', labelKey: 'Reports', icon: FluentReportsIcon },
-        { href: '/settings', labelKey: 'Settings', icon: FluentSettingsIcon },
+        { href: '/dashboard', labelKey: 'nav.dashboard', icon: FluentDashboardIcon },
+        { href: '/classes', labelKey: 'nav.classes', icon: FluentClassesIcon },
+        { href: '/attendance', labelKey: 'nav.attendance', icon: FluentExamHubIcon },
+        { href: '/practice-ide', labelKey: 'nav.practiceIde', icon: FluentCodePracticeIcon },
+        { href: '/teaching', labelKey: 'nav.teaching', icon: FluentTeachingIcon },
+        { href: '/teaching/plans', labelKey: 'nav.lecturePlans', icon: FluentLecturePlansIcon },
+        { href: '/assignments', labelKey: 'nav.assignments', icon: FluentAssignmentsIcon },
+        { href: '/training', labelKey: 'nav.training', icon: FluentTrainingIcon },
+        { href: '/documents', labelKey: 'nav.documents', icon: FluentDocumentsIcon },
+        { href: '/grades', labelKey: 'nav.grades', icon: FluentGradesIcon },
+        { href: '/meetings', labelKey: 'nav.meetings', icon: FluentLiveCollabIcon },
+        { href: '/quiz', labelKey: 'nav.quizzes', icon: FluentQuizIcon },
+        { href: '/reports/progress', labelKey: 'nav.studentProgress', icon: FluentStudentProgressIcon },
+        { href: '/timetable', labelKey: 'nav.timetable', icon: FluentTimetableIcon },
+        { href: '/tickets', labelKey: 'nav.tickets', icon: FluentTicketsIcon },
+        { href: '/reports', labelKey: 'nav.reports', icon: FluentReportsIcon },
+        { href: '/settings', labelKey: 'nav.settings', icon: FluentSettingsIcon },
     ],
     lab_assistant: [
-        { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
-        { href: '/classes', labelKey: 'Classes', icon: FluentClassesIcon },
-        { href: '/admin/labs', labelKey: 'Labs & Hardware', icon: FluentLabSuiteIcon },
-        { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
-        { href: '/assignments', labelKey: 'Assignments', icon: FluentAssignmentsIcon },
-        { href: '/training', labelKey: 'Training', icon: FluentTrainingIcon },
-        { href: '/quiz', labelKey: 'Quizzes', icon: FluentQuizIcon },
-        { href: '/documents', labelKey: 'Office Suite', icon: FluentDocumentsIcon },
-        { href: '/tickets', labelKey: 'Support Desk', icon: FluentTicketsIcon },
-        { href: '/settings', labelKey: 'Settings', icon: FluentSettingsIcon },
+        { href: '/dashboard', labelKey: 'nav.dashboard', icon: FluentDashboardIcon },
+        { href: '/classes', labelKey: 'nav.classes', icon: FluentClassesIcon },
+        { href: '/admin/labs', labelKey: 'nav.labs', icon: FluentLabSuiteIcon },
+        { href: '/practice-ide', labelKey: 'nav.practiceIde', icon: FluentCodePracticeIcon },
+        { href: '/assignments', labelKey: 'nav.assignments', icon: FluentAssignmentsIcon },
+        { href: '/training', labelKey: 'nav.training', icon: FluentTrainingIcon },
+        { href: '/quiz', labelKey: 'nav.quizzes', icon: FluentQuizIcon },
+        { href: '/documents', labelKey: 'nav.documents', icon: FluentDocumentsIcon },
+        { href: '/tickets', labelKey: 'nav.tickets', icon: FluentTicketsIcon },
+        { href: '/settings', labelKey: 'nav.settings', icon: FluentSettingsIcon },
     ],
     student: [
-        { href: '/dashboard', labelKey: 'Dashboard', icon: FluentDashboardIcon },
-        { href: '/my-work', labelKey: 'My Work', icon: FluentAssignedWorkIcon },
-        { href: '/practice-ide', labelKey: 'Practice IDE', icon: FluentCodePracticeIcon },
-        { href: '/submissions', labelKey: 'Submissions', icon: FluentReviewSubmissionsIcon },
-        { href: '/training', labelKey: 'Training', icon: FluentTrainingIcon },
-        { href: '/quiz', labelKey: 'Quizzes', icon: FluentQuizIcon },
-        { href: '/documents', labelKey: 'Office Suite', icon: FluentDocumentsIcon },
-        { href: '/grades', labelKey: 'Grades', icon: FluentGradesIcon },
-        { href: '/meetings', labelKey: 'Meetings & Collab', icon: FluentLiveCollabIcon },
-        { href: '/timetable', labelKey: 'Timetable', icon: FluentTimetableIcon },
-        { href: '/tickets', labelKey: 'Support Desk', icon: FluentTicketsIcon },
-        { href: '/settings', labelKey: 'Settings', icon: FluentSettingsIcon },
+        { href: '/dashboard', labelKey: 'nav.dashboard', icon: FluentDashboardIcon },
+        { href: '/my-work', labelKey: 'nav.myWork', icon: FluentAssignedWorkIcon },
+        { href: '/practice-ide', labelKey: 'nav.practiceIde', icon: FluentCodePracticeIcon },
+        { href: '/submissions', labelKey: 'nav.submissions', icon: FluentReviewSubmissionsIcon },
+        { href: '/training', labelKey: 'nav.training', icon: FluentTrainingIcon },
+        { href: '/quiz', labelKey: 'nav.quizzes', icon: FluentQuizIcon },
+        { href: '/documents', labelKey: 'nav.documents', icon: FluentDocumentsIcon },
+        { href: '/grades', labelKey: 'nav.grades', icon: FluentGradesIcon },
+        { href: '/meetings', labelKey: 'nav.meetings', icon: FluentLiveCollabIcon },
+        { href: '/timetable', labelKey: 'nav.timetable', icon: FluentTimetableIcon },
+        { href: '/tickets', labelKey: 'nav.tickets', icon: FluentTicketsIcon },
+        { href: '/settings', labelKey: 'nav.settings', icon: FluentSettingsIcon },
     ],
 };
 
@@ -460,7 +461,7 @@ export default function Sidebar() {
                 <button
                     type="button"
                     onClick={dockReveal.toggleOpen}
-                    className={`fixed top-2.5 left-3.5 z-[76] w-10 h-10 rounded-full ${glassSurface} border border-slate-200/90 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 shadow-md flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-all`}
+                    className={`fixed top-2.5 start-3.5 z-[76] w-10 h-10 rounded-full ${glassSurface} border border-slate-200/90 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 shadow-md flex items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-all`}
                     aria-label="Open navigation sidebar"
                     title="Open Navigation Dock (Menu)"
                 >
@@ -478,10 +479,10 @@ export default function Sidebar() {
                 onBlurCapture={dockReveal.containerProps.onBlurCapture}
                 aria-label="Primary Navigation Dock"
                 style={{ willChange: dockReveal.isVisible ? 'transform, opacity' : 'auto' }}
-                className={`fixed top-14 left-3 bottom-3 w-16 z-[75] rounded-full border border-slate-200/90 dark:border-slate-700/80 shadow-2xl flex flex-col items-center py-2.5 ${glassSurface} transition-opacity duration-150 motion-safe:transition-[transform,opacity] motion-safe:duration-150 motion-safe:ease-out ${
+                className={`fixed top-14 start-3 bottom-3 w-16 z-[75] rounded-full border border-slate-200/90 dark:border-slate-700/80 shadow-2xl flex flex-col items-center py-2.5 ${glassSurface} transition-opacity duration-150 motion-safe:transition-[transform,opacity] motion-safe:duration-150 motion-safe:ease-out ${
                     dockReveal.isVisible
                         ? 'translate-x-0 opacity-100 pointer-events-auto'
-                        : '-translate-x-[calc(100%+24px)] opacity-0 pointer-events-none'
+                        : 'ltr:-translate-x-[calc(100%+24px)] rtl:translate-x-[calc(100%+24px)] opacity-0 pointer-events-none'
                 }`}
             >
                 {/* Round Brand Logo & Dock Header Controls (Pin & Close) */}
@@ -607,8 +608,9 @@ export default function Sidebar() {
                     </ul>
                 </nav>
 
-                {/* Static Footer: Round Logout Icon with Confirmation */}
-                <div className="w-full px-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-col items-center shrink-0">
+                {/* Static Footer: Compact Language Switcher & Round Logout Icon */}
+                <div className="w-full px-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-col items-center gap-2 shrink-0">
+                    <LanguageSelector compact dropDirection="right" />
                     <button
                         ref={logoutRef}
                         type="button"
@@ -659,7 +661,7 @@ export default function Sidebar() {
             {shouldShowAllPills && dockReveal.isVisible && allPills.length > 0 && (
                 allPills.map((pill) => {
                     const isHovered = hoveredItemKey === pill.key;
-                    const pillClasses = `z-[90] px-4 py-1.5 rounded-full border text-xs whitespace-nowrap cursor-pointer pointer-events-auto transition-all duration-150 origin-left motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150 select-none ${
+                    const pillClasses = `z-[90] px-4 py-1.5 rounded-full border text-xs whitespace-nowrap cursor-pointer pointer-events-auto transition-all duration-150 origin-left rtl:origin-right motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150 select-none ${
                         isHovered
                             ? pill.tone === 'danger'
                                 ? 'bg-red-600 text-white border-red-300 ring-2 ring-red-400 shadow-2xl shadow-red-950/60 font-black'
@@ -669,10 +671,11 @@ export default function Sidebar() {
                                 : 'bg-slate-900/95 dark:bg-slate-800/95 text-white border-slate-700/90 font-bold shadow-lg shadow-slate-950/40'
                     }`;
 
+                    const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
                     const pillStyle = {
                         position: 'fixed',
                         top: `${pill.top}px`,
-                        left: '88px',
+                        ...(isRtl ? { right: '88px' } : { left: '88px' }),
                         transform: `translate3d(0, -50%, 0) ${isHovered ? 'scale(1.10)' : 'scale(1)'}`,
                         willChange: 'transform, opacity',
                     };

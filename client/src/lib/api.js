@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { useAuthStore } from './store';
+import { useAuthStore, useLanguageStore } from './store';
 
 const api = axios.create({
     baseURL: '/api',
@@ -45,6 +45,14 @@ api.interceptors.request.use((config) => {
     // Include selected academic session for session-scoped data
     if (selectedSessionId) {
         config.headers['X-Academic-Session'] = selectedSessionId;
+    }
+    // Include active language & regional locale preferences for localized API/exports
+    const langState = useLanguageStore.getState?.();
+    if (langState) {
+        if (langState.language) config.headers['Accept-Language'] = langState.language;
+        if (langState.locale) config.headers['X-Locale'] = langState.locale;
+        if (langState.timezone) config.headers['X-Timezone'] = langState.timezone;
+        if (langState.currency) config.headers['X-Currency'] = langState.currency;
     }
     return config;
 });
@@ -1006,6 +1014,13 @@ export const defaulterEscalationAPI = {
     scan: (params) => api.get('/defaulter-escalation/scan', { params }),
     dispatch: (data) => api.post('/defaulter-escalation/dispatch', data),
     getLogs: (params) => api.get('/defaulter-escalation/logs', { params }),
+};
+
+// Dynamic Institution Terminology & UI Translation Overrides API
+export const translationsAPI = {
+    getAll: (params) => api.get('/translations', { params }),
+    upsert: (data) => api.put('/translations', data),
+    remove: (id) => api.delete(`/translations/${id}`),
 };
 
 export default api;

@@ -660,22 +660,40 @@ async function main() {
     }
     console.log(`✓ Created ${totalSlotsCreated} timetable slots across all 20 classes!`);
 
-    // 9. Initial Rich Layout Config for Computer Lab 1 & 2
-    console.log('\n--- Seeding Initial Floorplan Layouts with Almirahs & Switches ---');
+    // 9. Initial Rich Layout Config for Computer Lab 1 & 2 (7.79m x 5.67m x 3.25m)
+    console.log('\n--- Seeding Initial Floorplan Layouts with 7.79x5.67x3.25m Specs ---');
     for (const { lab, prefix } of labsToSeed) {
+        const colXs = [24, 154, 344, 476, 608];
+        const rowYs = [64, 174, 284, 394];
         const layoutConfig = {
-            canvas: { width: 1500, height: 1000, scale: 1, gridSnap: true },
+            roomDimensions: {
+                lengthMeters: 7.79,
+                breadthMeters: 5.67,
+                heightMeters: 3.25,
+                rotation: 0,
+                scale: 100,
+                door: {
+                    wall: 'bottom',
+                    offset: 254,
+                    width: 124,
+                    heightMeters: 2.04,
+                    isDouble: true,
+                    swing: 'inside',
+                    label: 'MAIN DOUBLE DOOR'
+                }
+            },
+            canvas: { width: 779, height: 567, scale: 100, gridSnap: true },
             elements: [
                 // Almirahs
-                { id: `elem_${prefix.toLowerCase()}_al_001`, invId: `${prefix}-AL-001`, type: 'almirah', label: `${prefix}-AL-001`, x: 50, y: 50, width: 90, depth: 45, rotation: 0 },
-                { id: `elem_${prefix.toLowerCase()}_al_002`, invId: `${prefix}-AL-002`, type: 'almirah', label: `${prefix}-AL-002`, x: 160, y: 50, width: 90, depth: 45, rotation: 0 },
+                { id: `elem_${prefix.toLowerCase()}_al_001`, invId: `${prefix}-AL-001`, type: 'almirah', label: `${prefix}-AL-001`, x: 20, y: 12, width: 72, height: 44, rotation: 0 },
+                { id: `elem_${prefix.toLowerCase()}_al_002`, invId: `${prefix}-AL-002`, type: 'almirah', label: `${prefix}-AL-002`, x: 100, y: 12, width: 72, height: 44, rotation: 0 },
                 // Network Switch & Router
-                { id: `elem_${prefix.toLowerCase()}_sw_001`, invId: `${prefix}-SW-001`, type: 'switch', label: `${prefix}-SW-001`, x: 350, y: 40, width: 140, depth: 55, rotation: 0 },
-                { id: `elem_${prefix.toLowerCase()}_rt_001`, invId: `${prefix}-RT-001`, type: 'router', label: `${prefix}-RT-001`, x: 510, y: 40, width: 120, depth: 55, rotation: 0 }
+                { id: `elem_${prefix.toLowerCase()}_sw_001`, invId: `${prefix}-SW-001`, type: 'switch', label: `${prefix}-SW-001`, x: 520, y: 14, width: 110, height: 34, rotation: 0 },
+                { id: `elem_${prefix.toLowerCase()}_rt_001`, invId: `${prefix}-RT-001`, type: 'router', label: `${prefix}-RT-001`, x: 642, y: 14, width: 110, height: 34, rotation: 0 }
             ],
             cables: [
-                { from: `elem_${prefix.toLowerCase()}_sw_001`, fromPort: 'P01', to: `elem_${prefix.toLowerCase()}_pc_001`, toPort: 'ETH0', color: '#3b82f6', type: 'Cat6 Data' },
-                { from: `elem_${prefix.toLowerCase()}_sw_001`, fromPort: 'P02', to: `elem_${prefix.toLowerCase()}_pc_002`, toPort: 'ETH0', color: '#3b82f6', type: 'Cat6 Data' }
+                { id: `cable_${prefix.toLowerCase()}_1`, fromId: `elem_${prefix.toLowerCase()}_sw_001`, toId: `elem_${prefix.toLowerCase()}_pc_001`, type: 'cat6', label: 'Cat6 UTP', fromPort: 'P01', toPort: 'ETH0', color: '#3b82f6' },
+                { id: `cable_${prefix.toLowerCase()}_2`, fromId: `elem_${prefix.toLowerCase()}_sw_001`, toId: `elem_${prefix.toLowerCase()}_pc_002`, type: 'cat6', label: 'Cat6 UTP', fromPort: 'P02', toPort: 'ETH0', color: '#3b82f6' }
             ],
             almirahs: {
                 [`${prefix}-AL-001`]: {
@@ -691,21 +709,21 @@ async function main() {
             }
         };
 
-        // Add 10 rows of tables, chairs, and PCs
+        // Add 20 workstations (5 cols x 4 rows) with 1.19m x 0.60m x 0.73m tables
         for (let i = 1; i <= 20; i++) {
             const num = String(i).padStart(3, '0');
-            const col = (i - 1) % 4;
-            const row = Math.floor((i - 1) / 4);
-            const x = 50 + col * 320;
-            const y = 160 + row * 160;
+            const col = (i - 1) % 5;
+            const row = Math.floor((i - 1) / 5);
+            const x = colXs[col];
+            const y = rowYs[row];
 
             const tblId = `elem_${prefix.toLowerCase()}_tl_${num}`;
             const chId = `elem_${prefix.toLowerCase()}_ch_${num}`;
             const pcId = `elem_${prefix.toLowerCase()}_pc_${num}`;
 
-            layoutConfig.elements.push({ id: tblId, invId: `${prefix}-TL-${num}`, type: 'table', label: `${prefix}-TL-${num}`, x, y, width: 140, depth: 70, rotation: 0 });
-            layoutConfig.elements.push({ id: chId, invId: `${prefix}-CH-${num}`, type: 'chair', label: `${prefix}-CH-${num}`, x: x + 45, y: y + 80, width: 45, depth: 45, rotation: 0 });
-            layoutConfig.elements.push({ id: pcId, invId: `${prefix}-PC-${num}`, type: 'pc', label: `${prefix}-PC-${num}`, x: x + 40, y: y + 10, width: 60, depth: 40, rotation: 0, parentId: tblId });
+            layoutConfig.elements.push({ id: tblId, invId: `${prefix}-TL-${num}`, type: 'table', label: `${prefix}-TL-${num}`, x, y, width: 119, height: 60, heightMeters: 0.73, rotation: 0 });
+            layoutConfig.elements.push({ id: chId, invId: `${prefix}-CH-${num}`, type: 'chair', label: `${prefix}-CH-${num}`, x: x + 39, y: y + 64, width: 40, height: 40, rotation: 0 });
+            layoutConfig.elements.push({ id: pcId, invId: `${prefix}-PC-${num}`, type: 'pc', label: `${prefix}-PC-${num}`, x: x + 35, y: y + 8, width: 48, height: 38, rotation: 0, parentId: tblId });
         }
 
         await prisma.lab.update({

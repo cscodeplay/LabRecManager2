@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "ଉପସ୍ଥାନ",
+    "present": "ଉପସ୍ଥିତ",
+    "absent": "ଅନୁପସ୍ଥିତ",
+    "late": "ବିଳମ୍ବ"
+  },
+  "timetable": {
+    "title": "ସମୟ ସାରଣୀ"
+  },
+  "quiz": {
+    "title": "କୁଇଜ୍ ଏବଂ ମୂଲ୍ୟାଙ୍କନ"
+  },
+  "practice": {
+    "title": "କୋଡିଂ ଅଭ୍ୟାସ IDE",
+    "runCode": "କୋଡ୍ ଚଲାନ୍ତୁ"
+  },
+  "notifications": {
+    "title": "ବିଜ୍ଞପ୍ତି",
+    "markAllRead": "ସବୁ ପଢ଼ାଯାଇଥିବା ଚିହ୍ନିତ କରନ୍ତୁ"
+  }
+}

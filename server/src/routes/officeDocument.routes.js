@@ -4,15 +4,27 @@ const prisma = require('../config/database');
 const { authenticate, optionalAuth } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 const documentConverter = require('../services/documentConverter.service');
-const docx = require('docx');
+const { htmlToMarkdown, buildDocxBuffer } = require('../utils/officeDocBlocks');
+const { buildPptxBuffer, parsePptxBuffer } = require('../utils/pptxBuilder');
+const {
+    ensureOfficeCollabSchema,
+    canAccessOfficeDoc,
+    resolveOfficeDocPermission
+} = require('../utils/officePermissions');
+const { applySheetPatches } = require('../utils/sheetDeltaPatch');
+const mammoth = require('mammoth');
 const XLSX = require('xlsx');
+const ExcelJS = require('exceljs');
+const PDFKit = require('pdfkit');
+const crypto = require('crypto');
+const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 
 const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit for high-res documents & zip archives
+    limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit
 });
 
 const SUBFOLDERS = [
@@ -30,26 +42,455 @@ const SUBFOLDERS = [
     'extract_og'
 ];
 
+const OFFICE_MEDIA_DIR = path.join(__dirname, '../../uploads/office-media');
+const UPLOADS_ROOT_DIR = path.join(__dirname, '../../uploads');
+
+function ensureDirExists(dirPath) {
+    if (!fs.existsSync(dirPath)) {
+        fs.mkdirSync(dirPath, { recursive: true });
+    }
+}
+
+function toArgb(hexStr, fallback = null) {
+    if (!hexStr || typeof hexStr !== 'string') return fallback;
+    const m = hexStr.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/);
+    if (!m) return fallback;
+    let h = m[1].toUpperCase();
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    return `FF${h}`;
+}
+
+function parseBorderSpec(specStr) {
+    if (!specStr || typeof specStr !== 'string') return undefined;
+    const style = /2px|3px|thick/i.test(specStr) ? 'medium' : /double/i.test(specStr) ? 'double' : 'thin';
+    const color = toArgb(specStr, 'FF64748B');
+    return { style, color: { argb: color } };
+}
+
+function encodeExcelHeaderFooterZone(zone = {}, ctx = {}) {
+    if (!zone) return '';
+    const sub = (s) => String(s || '')
+        .replace(/&\[Title\]/gi, ctx.title || '')
+        .replace(/&\[School\]/gi, ctx.schoolName || '')
+        .replace(/&\[Author\]/gi, ctx.authorName || '')
+        .replace(/&\[Page\]/gi, '&P')
+        .replace(/&\[Pages\]/gi, '&N')
+        .replace(/&\[Date\]/gi, '&D')
+        .replace(/&\[Time\]/gi, '&T')
+        .replace(/&\[(Sheet|Tab)\]/gi, '&A');
+    const l = sub(zone.left);
+    const c = sub(zone.center);
+    const r = sub(zone.right);
+    if (!l && !c && !r) return '';
+    return `${l ? `&L${l}` : ''}${c ? `&C${c}` : ''}${r ? `&R${r}` : ''}`;
+}
+
+const CURRENCY_NUMFMT_MAP = {
+    INR: '₹#,##0.00',
+    USD: '$#,##0.00',
+    EUR: '€#,##0.00',
+    GBP: '£#,##0.00',
+    AED: '"AED "#,##0.00',
+    JPY: '¥#,##0',
+    CAD: '"C$"#,##0.00',
+    AUD: '"A$"#,##0.00',
+    SGD: '"S$"#,##0.00'
+};
+
+/**
+ * Generates an ExcelJS .xlsx buffer preserving cell values, formulas, fills,
+ * fonts, alignments, borders, merges, column widths, row heights, frozen panes,
+ * and Page Setup / 3-zone Headers & Footers.
+ */
+async function buildExcelJsBuffer(sheets = [], options = {}) {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'LabSheets Office Suite';
+    workbook.created = new Date();
+    const list = Array.isArray(sheets) && sheets.length > 0 ? sheets : [{ name: 'Sheet1', cells: {} }];
+    const ps = options.printSettings || {};
+    const hf = options.headerFooter?.excel || options.headerFooter || {};
+    const defaultPaperSize = ps.pageSize || options.paperSize || options.localeContext?.paperSize || 'A4';
+    const defaultCurrency = String(options.currency || options.localeContext?.currency || 'INR').toUpperCase();
+    const ctx = {
+        title: options.title || '',
+        schoolName: options.schoolName || '',
+        authorName: options.authorName || ''
+    };
+
+    list.forEach((sh, idx) => {
+        const safeName = String(sh.name || `Sheet${idx + 1}`).replace(/[\\/?*[\]:]/g, '_').slice(0, 31) || `Sheet${idx + 1}`;
+        const wsOpts = {
+            pageSetup: {
+                paperSize: defaultPaperSize === 'Letter' ? 1 : defaultPaperSize === 'Legal' ? 5 : 9,
+                orientation: ps.orientation === 'landscape' ? 'landscape' : 'portrait',
+                fitToPage: ps.scaleMode === 'fit-page' || ps.scaleMode === 'fit-cols',
+                fitToWidth: ps.scaleMode === 'fit-cols' || ps.scaleMode === 'fit-page' ? 1 : 0,
+                fitToHeight: ps.scaleMode === 'fit-page' ? 1 : 0,
+                showGridLines: ps.printGridlines !== false,
+                showRowColHeaders: Boolean(ps.printRowColHeaders)
+            }
+        };
+        const freezeRows = Number(options.freezeRows ?? (options.freezeHeader ? 1 : 0)) || 0;
+        const freezeCols = Number(options.freezeCols ?? (options.freezeCol ? 1 : 0)) || 0;
+        if (freezeRows > 0 || freezeCols > 0) {
+            wsOpts.views = [{
+                state: 'frozen',
+                ySplit: freezeRows,
+                xSplit: freezeCols
+            }];
+        }
+
+        const ws = workbook.addWorksheet(safeName, wsOpts);
+
+        // Apply custom column widths
+        Object.entries(sh.colWidths || {}).forEach(([colKey, pxWidth]) => {
+            const match = /^[A-Z]+$/i.exec(String(colKey));
+            if (match) {
+                const decoded = XLSX.utils.decode_col(match[0].toUpperCase());
+                const colObj = ws.getColumn(decoded + 1);
+                colObj.width = Math.max(8, Math.round(Number(pxWidth) / 7.5));
+            }
+        });
+
+        // Apply custom row heights
+        Object.entries(sh.rowHeights || {}).forEach(([rowKey, pxHeight]) => {
+            const rNum = parseInt(rowKey, 10);
+            if (rNum >= 1) {
+                ws.getRow(rNum).height = Math.max(15, Math.round(Number(pxHeight) * 0.75));
+            }
+        });
+
+        // Configure Header / Footer
+        const oddH = encodeExcelHeaderFooterZone(hf.header || {}, ctx);
+        const oddF = encodeExcelHeaderFooterZone(hf.footer || {}, ctx);
+        const firstH = encodeExcelHeaderFooterZone(hf.firstHeader || {}, ctx);
+        const firstF = encodeExcelHeaderFooterZone(hf.firstFooter || {}, ctx);
+        const evenH = encodeExcelHeaderFooterZone(hf.evenHeader || {}, ctx);
+        const evenF = encodeExcelHeaderFooterZone(hf.evenFooter || {}, ctx);
+        if (oddH || oddF || firstH || firstF || evenH || evenF) {
+            ws.headerFooter = {
+                differentFirst: Boolean(hf.differentFirstPage),
+                differentOddEven: Boolean(hf.differentOddEven),
+                oddHeader: oddH || undefined,
+                oddFooter: oddF || undefined,
+                firstHeader: firstH || undefined,
+                firstFooter: firstF || undefined,
+                evenHeader: evenH || undefined,
+                evenFooter: evenF || undefined
+            };
+        }
+
+        const cells = sh.cells || {};
+        const pendingMerges = [];
+
+        Object.entries(cells).forEach(([rawKey, cellData]) => {
+            if (!cellData || cellData.mergedInto) return;
+            const key = String(rawKey).toUpperCase().replace(/\$/g, '');
+            if (!/^[A-Z]+[0-9]+$/.test(key)) return;
+
+            const cell = ws.getCell(key);
+            const rawVal = cellData.val !== undefined ? cellData.val : cellData.value;
+            let typedVal = rawVal;
+            if (typeof rawVal !== 'number' && typeof rawVal !== 'boolean' && rawVal !== '' && rawVal !== null && rawVal !== undefined && !cellData.formula && !isNaN(Number(rawVal))) {
+                typedVal = Number(rawVal);
+            }
+
+            if (cellData.formula && String(cellData.formula).startsWith('=')) {
+                cell.value = {
+                    formula: String(cellData.formula).slice(1),
+                    result: typedVal !== '' && typedVal !== undefined ? typedVal : undefined
+                };
+            } else {
+                cell.value = typedVal ?? '';
+            }
+
+            const fontColor = toArgb(cellData.color);
+            const fontSpec = {};
+            if (cellData.bold) fontSpec.bold = true;
+            if (cellData.italic) fontSpec.italic = true;
+            if (cellData.underline) fontSpec.underline = true;
+            if (cellData.strike) fontSpec.strike = true;
+            if (fontColor) fontSpec.color = { argb: fontColor };
+            if (cellData.fontFamily) fontSpec.name = cellData.fontFamily;
+            if (cellData.fontSize) fontSpec.size = Number(cellData.fontSize) || 11;
+            if (Object.keys(fontSpec).length > 0) cell.font = fontSpec;
+
+            const bgArgb = toArgb(cellData.bg);
+            if (bgArgb) {
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgArgb } };
+            }
+
+            if (cellData.align || cellData.valign || cellData.wrap) {
+                cell.alignment = {
+                    horizontal: cellData.align || undefined,
+                    vertical: cellData.valign || 'middle',
+                    wrapText: Boolean(cellData.wrap)
+                };
+            }
+
+            if (cellData.borders) {
+                const borderObj = {};
+                ['top', 'bottom', 'left', 'right'].forEach((edge) => {
+                    const parsed = parseBorderSpec(cellData.borders[edge]);
+                    if (parsed) borderObj[edge] = parsed;
+                });
+                if (Object.keys(borderObj).length > 0) cell.border = borderObj;
+            }
+
+            const effectiveFmt = cellData.format || cellData.formatType;
+            if (effectiveFmt === 'inr' || effectiveFmt === 'currency') {
+                const curCode = String(cellData.currency || defaultCurrency || 'INR').toUpperCase();
+                cell.numFmt = CURRENCY_NUMFMT_MAP[curCode] || `${curCode} #,##0.00`;
+            } else if (effectiveFmt === 'percent') cell.numFmt = '0.00%';
+            else if (effectiveFmt === 'scientific') cell.numFmt = '0.00E+00';
+            else if (effectiveFmt === 'number') cell.numFmt = '#,##0.00';
+
+            if ((cellData.colSpan && cellData.colSpan > 1) || (cellData.rowSpan && cellData.rowSpan > 1)) {
+                const startDec = XLSX.utils.decode_cell(key);
+                const endR = startDec.r + (Number(cellData.rowSpan) || 1) - 1;
+                const endC = startDec.c + (Number(cellData.colSpan) || 1) - 1;
+                pendingMerges.push({ startR: startDec.r + 1, startC: startDec.c + 1, endR: endR + 1, endC: endC + 1 });
+            }
+        });
+
+        pendingMerges.forEach((m) => {
+            try { ws.mergeCells(m.startR, m.startC, m.endR, m.endC); } catch {}
+        });
+    });
+
+    const out = await workbook.xlsx.writeBuffer();
+    return Buffer.from(out);
+}
+
+async function canAccessStandardDoc(standardDoc, user) {
+    if (!user || !standardDoc) return false;
+    if (standardDoc.uploadedById === user.id) return true;
+    if (standardDoc.schoolId === user.schoolId && (standardDoc.isPublic || ['admin', 'principal'].includes(user.role))) {
+        return true;
+    }
+    const share = await prisma.documentShare.findFirst({
+        where: {
+            documentId: standardDoc.id,
+            OR: [{ targetUserId: user.id }, { targetType: 'class' }]
+        },
+        select: { id: true }
+    }).catch(() => null);
+    return Boolean(share);
+}
+
+/**
+ * Resolves disk or remote buffer for a standard Document record.
+ */
+async function readStandardDocumentBuffer(standardDoc) {
+    const candidates = [];
+    if (standardDoc.fileName) {
+        candidates.push(path.join(OFFICE_MEDIA_DIR, path.basename(standardDoc.fileName)));
+        candidates.push(path.join(UPLOADS_ROOT_DIR, path.basename(standardDoc.fileName)));
+    }
+    if (standardDoc.url && typeof standardDoc.url === 'string' && standardDoc.url.startsWith('/uploads/')) {
+        const rel = standardDoc.url.replace(/^\/+/, '');
+        candidates.push(path.join(__dirname, '../..', rel));
+    }
+    for (const filePath of candidates) {
+        if (fs.existsSync(filePath)) {
+            return fs.readFileSync(filePath);
+        }
+    }
+    if (standardDoc.url && /^https?:\/\//i.test(standardDoc.url)) {
+        const resp = await axios.get(standardDoc.url, { responseType: 'arraybuffer', timeout: 15000 });
+        return Buffer.from(resp.data);
+    }
+    return null;
+}
+
+/**
+ * Serializes canonical LabSheets sheets[] into a full XLSX workbook without row/col truncation
+ * and while preserving cell formulas.
+ */
+function buildWorkbookFromSheets(sheets = []) {
+    const wb = XLSX.utils.book_new();
+    const list = Array.isArray(sheets) && sheets.length > 0 ? sheets : [{ name: 'Sheet1', cells: {} }];
+
+    list.forEach((sh, idx) => {
+        const ws = {};
+        let maxR = 0;
+        let maxC = 0;
+        const cells = sh.cells || {};
+
+        Object.entries(cells).forEach(([rawKey, cellData]) => {
+            if (!cellData) return;
+            const key = String(rawKey).toUpperCase().replace(/\$/g, '');
+            if (!/^[A-Z]+[0-9]+$/.test(key)) return;
+
+            const decoded = XLSX.utils.decode_cell(key);
+            maxR = Math.max(maxR, decoded.r);
+            maxC = Math.max(maxC, decoded.c);
+
+            const cellObj = {};
+            const rawVal = cellData.val !== undefined ? cellData.val : cellData.value;
+            if (typeof rawVal === 'number' && !Number.isNaN(rawVal)) {
+                cellObj.t = 'n';
+                cellObj.v = rawVal;
+            } else if (typeof rawVal === 'boolean') {
+                cellObj.t = 'b';
+                cellObj.v = rawVal;
+            } else {
+                const numeric = rawVal !== '' && rawVal !== null && rawVal !== undefined && !isNaN(Number(rawVal));
+                if (numeric && !cellData.formula) {
+                    cellObj.t = 'n';
+                    cellObj.v = Number(rawVal);
+                } else {
+                    cellObj.t = 's';
+                    cellObj.v = String(rawVal ?? '');
+                }
+            }
+
+            if (cellData.formula && String(cellData.formula).startsWith('=')) {
+                cellObj.f = String(cellData.formula).substring(1);
+            }
+
+            ws[key] = cellObj;
+        });
+
+        ws['!ref'] = XLSX.utils.encode_range({
+            s: { r: 0, c: 0 },
+            e: { r: Math.max(maxR, 9), c: Math.max(maxC, 5) }
+        });
+        const safeSheetName = String(sh.name || `Sheet${idx + 1}`).slice(0, 31);
+        XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+    });
+
+    return wb;
+}
+
+function xlsxRgbToCss(colorObj) {
+    if (!colorObj || typeof colorObj !== 'object') return undefined;
+    const rgb = colorObj.rgb;
+    if (!rgb || typeof rgb !== 'string') return undefined;
+    const clean = rgb.replace(/^#/, '');
+    if (clean.length === 8) return `#${clean.slice(2)}`;
+    if (clean.length === 6) return `#${clean}`;
+    return undefined;
+}
+
+/**
+ * Converts a parsed XLSX buffer into canonical LabSheets sheets[] (preserving formulas,
+ * multi-letter cols, column widths, row heights, merged cells, and core styling).
+ */
+function parseSpreadsheetBufferToSheets(buffer) {
+    const workbook = XLSX.read(buffer, { type: 'buffer', cellFormula: true, cellStyles: true, cellNF: true });
+    const sheets = [];
+
+    workbook.SheetNames.forEach((sheetName, index) => {
+        const worksheet = workbook.Sheets[sheetName];
+        const ref = worksheet['!ref'];
+        const range = ref ? XLSX.utils.decode_range(ref) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+        const cells = {};
+
+        Object.entries(worksheet).forEach(([key, cellObj]) => {
+            if (key.startsWith('!') || !cellObj) return;
+            const upperKey = key.toUpperCase();
+            const formula = cellObj.f ? `=${cellObj.f}` : '';
+            const val = cellObj.v !== undefined ? cellObj.v : (cellObj.w ?? '');
+            if (val === '' && !formula && !cellObj.s) return;
+
+            const style = cellObj.s || {};
+            const fgHex = xlsxRgbToCss(style.fill?.fgColor);
+            const fontColorHex = xlsxRgbToCss(style.font?.color);
+            const hAlign = style.alignment?.horizontal;
+            const vAlign = style.alignment?.vertical;
+
+            const entry = {
+                val,
+                value: val,
+                formula: formula || null,
+                displayVal: cellObj.w || (typeof val === 'number' ? val.toLocaleString() : String(val))
+            };
+            if (style.font?.bold) entry.bold = true;
+            if (style.font?.italic) entry.italic = true;
+            if (style.font?.underline) entry.underline = true;
+            if (style.font?.strike) entry.strike = true;
+            if (style.font?.sz) entry.fontSize = String(style.font.sz);
+            if (fgHex && fgHex.toLowerCase() !== '#ffffff') entry.bg = fgHex;
+            if (fontColorHex) entry.color = fontColorHex;
+            if (['left', 'center', 'right'].includes(hAlign)) entry.align = hAlign;
+            if (['top', 'middle', 'bottom'].includes(vAlign)) entry.vAlign = vAlign;
+            if (style.alignment?.wrapText) entry.wrap = 'wrap';
+            cells[upperKey] = entry;
+        });
+
+        // Preserve merged cell spans
+        if (Array.isArray(worksheet['!merges'])) {
+            worksheet['!merges'].forEach((m) => {
+                const topKey = XLSX.utils.encode_cell({ r: m.s.r, c: m.s.c }).toUpperCase();
+                cells[topKey] = {
+                    ...(cells[topKey] || { val: '' }),
+                    colSpan: m.e.c - m.s.c + 1,
+                    rowSpan: m.e.r - m.s.r + 1
+                };
+                for (let r = m.s.r; r <= m.e.r; r++) {
+                    for (let c = m.s.c; c <= m.e.c; c++) {
+                        if (r === m.s.r && c === m.s.c) continue;
+                        const k = XLSX.utils.encode_cell({ r, c }).toUpperCase();
+                        cells[k] = { ...(cells[k] || {}), isMergedChild: true };
+                    }
+                }
+            });
+        }
+
+        // Preserve column widths & row heights
+        const colWidths = {};
+        if (Array.isArray(worksheet['!cols'])) {
+            worksheet['!cols'].forEach((colInfo, cIdx) => {
+                if (!colInfo) return;
+                const px = colInfo.wpx || (colInfo.wch ? Math.round(colInfo.wch * 7.8) : null);
+                if (px) colWidths[XLSX.utils.encode_col(cIdx)] = Math.max(48, Math.min(480, px));
+            });
+        }
+        const rowHeights = {};
+        if (Array.isArray(worksheet['!rows'])) {
+            worksheet['!rows'].forEach((rowInfo, rIdx) => {
+                if (!rowInfo) return;
+                const px = rowInfo.hpx || (rowInfo.hpt ? Math.round(rowInfo.hpt * 1.33) : null);
+                if (px) rowHeights[rIdx + 1] = Math.max(20, Math.min(200, px));
+            });
+        }
+
+        sheets.push({
+            id: `sheet_${index + 1}`,
+            name: sheetName,
+            rows: Math.max(1000, range.e.r + 25),
+            cols: Math.max(26, range.e.c + 5),
+            colWidths,
+            rowHeights,
+            cells
+        });
+    });
+
+    return {
+        activeSheet: sheets[0]?.name || 'Sheet1',
+        sheets: sheets.length > 0 ? sheets : [{ id: 'sheet_1', name: 'Sheet1', rows: 1000, cols: 26, cells: {} }]
+    };
+}
+
 async function getOrCreateOfficeMediaFolders(schoolId, userId) {
-    let validSchool = null;
-    if (schoolId) {
-        validSchool = await prisma.school.findUnique({ where: { id: schoolId }, select: { id: true } });
+    if (!schoolId || !userId) {
+        const err = new Error('Authenticated school and user context are required');
+        err.statusCode = 401;
+        throw err;
     }
-    if (!validSchool) {
-        validSchool = await prisma.school.findFirst({ select: { id: true } });
-    }
-    schoolId = validSchool?.id;
 
-    let validUser = null;
-    if (userId) {
-        validUser = await prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
-    }
-    if (!validUser) {
-        validUser = await prisma.user.findFirst({ select: { id: true } });
-    }
-    userId = validUser?.id;
+    const [validSchool, validUser] = await Promise.all([
+        prisma.school.findUnique({ where: { id: schoolId }, select: { id: true } }),
+        prisma.user.findUnique({ where: { id: userId }, select: { id: true } })
+    ]);
 
-    // Find or create root folder
+    if (!validSchool || !validUser) {
+        const err = new Error('Invalid school or user account');
+        err.statusCode = 403;
+        throw err;
+    }
+
     let root = await prisma.documentFolder.findFirst({
         where: {
             schoolId,
@@ -96,40 +537,39 @@ async function getOrCreateOfficeMediaFolders(schoolId, userId) {
     return { root, subfolders, schoolId, userId };
 }
 
+function extractSolidHex(bgValue, fallback = '#0f172a') {
+    if (!bgValue || typeof bgValue !== 'string') return fallback;
+    const match = bgValue.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/);
+    return match ? `#${match[1]}` : fallback;
+}
+
 /**
  * @route   POST /api/office/documents/ensure-media-folders
  * @desc    Ensure Office Media Files hierarchy exists
  */
-router.post('/ensure-media-folders', optionalAuth, asyncHandler(async (req, res) => {
-    const userId = req.user?.id || null;
-    const schoolId = req.user?.schoolId || null;
-    const result = await getOrCreateOfficeMediaFolders(schoolId, userId);
+router.post('/ensure-media-folders', authenticate, asyncHandler(async (req, res) => {
+    const result = await getOrCreateOfficeMediaFolders(req.user.schoolId, req.user.id);
     res.json({ success: true, data: result });
 }));
 
 /**
  * @route   GET /api/office/documents/media-files
- * @desc    Get files in Office Media Files hierarchy
+ * @desc    Get files in Office Media Files hierarchy scoped to authenticated user/school
  */
-router.get('/media-files', optionalAuth, asyncHandler(async (req, res) => {
+router.get('/media-files', authenticate, asyncHandler(async (req, res) => {
     const { docType, search, limit = 100 } = req.query;
-    let userId = req.user?.id || null;
-    let schoolId = req.user?.schoolId || null;
+    const userId = req.user.id;
+    const schoolId = req.user.schoolId;
 
     const { root, subfolders } = await getOrCreateOfficeMediaFolders(schoolId, userId);
     const folderIds = [root.id, ...Object.values(subfolders).map(f => f.id)];
 
     const whereConditions = {
+        schoolId,
         folderId: { in: folderIds },
-        deletedAt: null
+        deletedAt: null,
+        uploadedById: userId
     };
-
-    // Strict privacy: user only sees their own media files
-    if (userId) {
-        whereConditions.uploadedById = userId;
-    } else {
-        return res.json({ success: true, data: [] });
-    }
 
     if (search) {
         whereConditions.name = { contains: search, mode: 'insensitive' };
@@ -157,36 +597,325 @@ router.get('/media-files', optionalAuth, asyncHandler(async (req, res) => {
 
     res.json({
         success: true,
+        data: { root, subfolders, files }
+    });
+}));
+
+/**
+ * @route   GET /api/office/documents/school-context
+ * @desc    Get school profile, active academic year, classes, and labs for Office automation bridges
+ */
+router.get('/school-context', authenticate, asyncHandler(async (req, res) => {
+    const schoolId = req.user.schoolId;
+
+    const [school, academicYear, classes, labs] = await Promise.all([
+        prisma.school.findUnique({
+            where: { id: schoolId },
+            select: {
+                id: true, name: true, nameHindi: true, code: true, address: true,
+                state: true, district: true, boardAffiliation: true,
+                email: true, phone1: true, logoUrl: true, letterheadUrl: true
+            }
+        }),
+        prisma.academicYear.findFirst({
+            where: { schoolId, isCurrent: true },
+            select: { id: true, yearLabel: true }
+        }),
+        prisma.class.findMany({
+            where: { schoolId },
+            select: {
+                id: true, name: true, gradeLevel: true, section: true, stream: true,
+                maxStudents: true,
+                classTeacher: { select: { id: true, firstName: true, lastName: true } },
+                _count: { select: { enrollments: true } }
+            },
+            orderBy: [{ gradeLevel: 'asc' }, { name: 'asc' }]
+        }),
+        prisma.lab.findMany({
+            where: { schoolId, status: 'active' },
+            select: {
+                id: true, name: true, roomNumber: true, capacity: true,
+                _count: { select: { items: true } }
+            },
+            orderBy: { name: 'asc' }
+        })
+    ]);
+
+    res.json({
+        success: true,
+        data: { school, academicYear, classes, labs }
+    });
+}));
+
+/**
+ * @route   GET /api/office/documents/school-dataset
+ * @desc    Fetch structured live datasets (students, attendance, grades, inventory, classes) for Excel/Word/PPT
+ */
+router.get('/school-dataset', authenticate, asyncHandler(async (req, res) => {
+    const { type = 'students', classId = '', labId = '' } = req.query;
+    const schoolId = req.user.schoolId;
+
+    if (type === 'students') {
+        const where = { class: { schoolId }, status: 'active' };
+        if (classId) where.classId = classId;
+        const enrollments = await prisma.classEnrollment.findMany({
+            where,
+            include: {
+                class: { select: { name: true, stream: true } },
+                student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true, email: true, phone: true } }
+            },
+            orderBy: [{ rollNumber: 'asc' }, { student: { firstName: 'asc' } }],
+            take: 150
+        });
+
+        const headers = ['Roll No', 'Admission No', 'Student Name', 'Class', 'Email', 'Contact Phone'];
+        const records = enrollments.map((e, idx) => ({
+            rollNo: e.rollNumber ?? idx + 1,
+            admissionNo: e.student?.admissionNumber || '-',
+            studentName: `${e.student?.firstName || ''} ${e.student?.lastName || ''}`.trim(),
+            className: e.class?.name || '-',
+            email: e.student?.email || '-',
+            phone: e.student?.phone || '-'
+        }));
+        const rows = records.map(r => [r.rollNo, r.admissionNo, r.studentName, r.className, r.email, r.phone]);
+        return res.json({ success: true, data: { type, headers, rows, records } });
+    }
+
+    if (type === 'attendance') {
+        const enrWhere = { class: { schoolId }, status: 'active' };
+        if (classId) enrWhere.classId = classId;
+        const [enrollments, attRecords] = await Promise.all([
+            prisma.classEnrollment.findMany({
+                where: enrWhere,
+                include: {
+                    class: { select: { name: true } },
+                    student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } }
+                },
+                orderBy: { rollNumber: 'asc' },
+                take: 150
+            }),
+            prisma.labAttendance.findMany({
+                where: {
+                    class: { schoolId },
+                    ...(classId ? { classId } : {}),
+                    ...(labId ? { labId } : {})
+                },
+                select: { studentId: true, status: true }
+            })
+        ]);
+
+        const countsByStudent = new Map();
+        for (const a of attRecords) {
+            const cur = countsByStudent.get(a.studentId) || { present: 0, absent: 0, late: 0 };
+            if (a.status === 'present') cur.present += 1;
+            else if (a.status === 'late') cur.late += 1;
+            else if (a.status === 'absent') cur.absent += 1;
+            countsByStudent.set(a.studentId, cur);
+        }
+
+        const headers = ['Roll No', 'Student Name', 'Class', 'Present Days', 'Late Days', 'Absent Days', 'Total Sessions', 'Attendance %'];
+        const records = enrollments.map((e, idx) => {
+            const c = countsByStudent.get(e.studentId) || { present: 0, absent: 0, late: 0 };
+            const total = c.present + c.absent + c.late;
+            const pct = total > 0 ? Math.round(((c.present + c.late) / total) * 1000) / 10 : 0;
+            return {
+                rollNo: e.rollNumber ?? idx + 1,
+                studentName: `${e.student?.firstName || ''} ${e.student?.lastName || ''}`.trim(),
+                className: e.class?.name || '-',
+                present: c.present,
+                late: c.late,
+                absent: c.absent,
+                total,
+                percentage: pct
+            };
+        });
+        const rows = records.map(r => [r.rollNo, r.studentName, r.className, r.present, r.late, r.absent, r.total, r.percentage]);
+        return res.json({ success: true, data: { type, headers, rows, records } });
+    }
+
+    if (type === 'grades') {
+        const grades = await prisma.grade.findMany({
+            where: {
+                submission: {
+                    assignment: { schoolId },
+                    ...(classId ? { student: { classEnrollments: { some: { classId } } } } : {})
+                }
+            },
+            include: {
+                submission: {
+                    select: {
+                        student: { select: { firstName: true, lastName: true, admissionNumber: true } },
+                        assignment: { select: { title: true } }
+                    }
+                }
+            },
+            orderBy: { gradedAt: 'desc' },
+            take: 150
+        });
+
+        const headers = ['Admission No', 'Student Name', 'Assignment', 'Practical', 'Output', 'Viva', 'Final Marks', 'Max Marks', 'Percentage', 'Grade'];
+        const records = grades.map(g => ({
+            admissionNo: g.submission?.student?.admissionNumber || '-',
+            studentName: `${g.submission?.student?.firstName || ''} ${g.submission?.student?.lastName || ''}`.trim(),
+            assignment: g.submission?.assignment?.title || 'Lab Evaluation',
+            practical: Number(g.practicalMarks || 0),
+            output: Number(g.outputMarks || 0),
+            viva: Number(g.vivaMarks || 0),
+            finalMarks: Number(g.finalMarks ?? g.totalMarks ?? 0),
+            maxMarks: Number(g.maxMarks || 100),
+            percentage: Number(g.percentage || 0),
+            gradeLetter: g.gradeLetter || '-'
+        }));
+        const rows = records.map(r => [r.admissionNo, r.studentName, r.assignment, r.practical, r.output, r.viva, r.finalMarks, r.maxMarks, r.percentage, r.gradeLetter]);
+        return res.json({ success: true, data: { type, headers, rows, records } });
+    }
+
+    if (type === 'inventory') {
+        const items = await prisma.labItem.findMany({
+            where: { schoolId, ...(labId ? { labId } : {}) },
+            include: { lab: { select: { name: true, roomNumber: true } } },
+            orderBy: [{ itemType: 'asc' }, { itemNumber: 'asc' }],
+            take: 250
+        });
+
+        const headers = ['Item No', 'Equipment Type', 'Brand', 'Model No', 'Serial No', 'Lab / Room', 'Status'];
+        const records = items.map(i => ({
+            itemNumber: i.itemNumber || '-',
+            itemType: i.itemType || '-',
+            brand: i.brand || '-',
+            modelNo: i.modelNo || '-',
+            serialNo: i.serialNo || '-',
+            labRoom: i.lab ? `${i.lab.name} (${i.lab.roomNumber || ''})` : '-',
+            status: i.status || 'active'
+        }));
+        const rows = records.map(r => [r.itemNumber, r.itemType, r.brand, r.modelNo, r.serialNo, r.labRoom, r.status]);
+        return res.json({ success: true, data: { type, headers, rows, records } });
+    }
+
+    // Default: classes overview
+    const classes = await prisma.class.findMany({
+        where: { schoolId },
+        include: {
+            classTeacher: { select: { firstName: true, lastName: true } },
+            assignedComputerLab: { select: { name: true, roomNumber: true } },
+            _count: { select: { enrollments: true } }
+        },
+        orderBy: [{ gradeLevel: 'asc' }, { name: 'asc' }]
+    });
+
+    const headers = ['Class Name', 'Grade Level', 'Stream', 'Class Teacher', 'Enrolled Students', 'Max Strength', 'Assigned Lab'];
+    const records = classes.map(c => ({
+        name: c.name,
+        gradeLevel: c.gradeLevel,
+        stream: c.stream || '-',
+        teacher: c.classTeacher ? `${c.classTeacher.firstName} ${c.classTeacher.lastName || ''}`.trim() : 'Unassigned',
+        enrolled: c._count?.enrollments ?? 0,
+        maxStudents: c.maxStudents ?? 60,
+        lab: c.assignedComputerLab ? `${c.assignedComputerLab.name} (${c.assignedComputerLab.roomNumber || ''})` : '-'
+    }));
+    const rows = records.map(r => [r.name, r.gradeLevel, r.stream, r.teacher, r.enrolled, r.maxStudents, r.lab]);
+    return res.json({ success: true, data: { type: 'classes', headers, rows, records } });
+}));
+
+/**
+ * @route   POST /api/office/documents/parse-docx
+ * @desc    Parse uploaded .docx / .doc / .txt / .md / .html binary into structured HTML + plainText
+ */
+router.post('/parse-docx', authenticate, upload.single('file'), asyncHandler(async (req, res) => {
+    if (!req.file || !req.file.buffer) {
+        return res.status(400).json({ success: false, message: 'No document file uploaded' });
+    }
+
+    const fileName = req.file.originalname || 'Document';
+    const ext = fileName.split('.').pop().toLowerCase();
+    const title = fileName.replace(/\.[^/.]+$/, '');
+    const buffer = req.file.buffer;
+
+    let html = '';
+    let plainText = '';
+
+    if (ext === 'docx' || ext === 'doc' || (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
+        const [htmlRes, textRes] = await Promise.all([
+            mammoth.convertToHtml({ buffer }),
+            mammoth.extractRawText({ buffer })
+        ]);
+        html = htmlRes.value || '';
+        plainText = textRes.value || '';
+    } else if (ext === 'html' || ext === 'htm') {
+        html = buffer.toString('utf8');
+        plainText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    } else {
+        plainText = buffer.toString('utf8');
+        html = plainText
+            .split(/\n{2,}/)
+            .map(p => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`)
+            .join('');
+    }
+
+    res.json({
+        success: true,
         data: {
-            root,
-            subfolders,
-            files
+            title,
+            html: html || `<p>${plainText || 'Empty document'}</p>`,
+            plainText,
+            wordCount: plainText ? plainText.trim().split(/\s+/).length : 0
+        }
+    });
+}));
+
+/**
+ * @route   POST /api/office/documents/parse-pptx
+ * @desc    Parse uploaded .pptx / .json deck into canonical LabSlides JSON
+ */
+router.post('/parse-pptx', authenticate, upload.single('file'), asyncHandler(async (req, res) => {
+    if (!req.file || !req.file.buffer) {
+        return res.status(400).json({ success: false, message: 'No presentation file uploaded' });
+    }
+
+    const fileName = req.file.originalname || 'Presentation';
+    const ext = fileName.split('.').pop().toLowerCase();
+    const title = fileName.replace(/\.[^/.]+$/, '');
+
+    if (ext === 'json') {
+        const parsed = JSON.parse(req.file.buffer.toString('utf8'));
+        return res.json({
+            success: true,
+            data: {
+                title: parsed.title || title,
+                slides: parsed.slides || parsed.content?.slides || []
+            }
+        });
+    }
+
+    const parsedDeck = await parsePptxBuffer(req.file.buffer);
+    res.json({
+        success: true,
+        data: {
+            title,
+            slides: parsedDeck.slides
         }
     });
 }));
 
 /**
  * @route   POST /api/office/documents/save-to-media-files
- * @desc    Directly save any office document into its designated Office Media Files subfolder
+ * @desc    Save any office document into its designated Office Media Files subfolder
  */
-router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHandler(async (req, res) => {
+router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHandler(async (req, res) => {
     let { docType, title, content, fileBase64, format, documentId, officeDocId, folderName, subfolderName: reqSubfolderName } = req.body;
-    let userId = req.user?.id || null;
-    let schoolId = req.user?.schoolId || null;
+    const userId = req.user.id;
+    const schoolId = req.user.schoolId;
 
     if (typeof content === 'string') {
         try {
             content = JSON.parse(content);
-        } catch (e) {
-            // Keep as string or object
+        } catch {
+            // Keep string if not JSON
         }
     }
 
-    const { root, subfolders, schoolId: resolvedSchoolId, userId: resolvedUserId } = await getOrCreateOfficeMediaFolders(schoolId, userId);
-    schoolId = resolvedSchoolId;
-    userId = resolvedUserId;
+    const { root, subfolders } = await getOrCreateOfficeMediaFolders(schoolId, userId);
 
-    // Map docType / format to target subfolder
     let subfolderName = reqSubfolderName || folderName || 'Word Documents';
     let fileExt = 'docx';
     let mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -230,59 +959,41 @@ router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHa
         mimeType = 'video/mp4';
     }
 
-    // Resolve or dynamically create target subfolder (e.g. for dynamic extract_YYYY-MM-DD_HH-mm-ss folders or Zip Archives)
     let targetSubfolder = subfolders[subfolderName];
     if (!targetSubfolder && subfolderName) {
         targetSubfolder = await prisma.documentFolder.findFirst({
-            where: {
-                schoolId,
-                name: subfolderName,
-                deletedAt: null
-            }
+            where: { schoolId, name: subfolderName, deletedAt: null }
         });
         if (!targetSubfolder) {
             const parentId = subfolderName.startsWith('extract_') ? (subfolders['PDF Documents']?.id || root.id) : root.id;
             targetSubfolder = await prisma.documentFolder.create({
-                data: {
-                    schoolId,
-                    createdById: userId,
-                    name: subfolderName,
-                    parentId
-                }
+                data: { schoolId, createdById: userId, name: subfolderName, parentId }
             });
             subfolders[subfolderName] = targetSubfolder;
         }
     }
     if (!targetSubfolder) targetSubfolder = root;
 
-    let cleanTitle = (title || req.file?.originalname?.replace(/\.[^/.]+$/, '') || 'Untitled Document').trim();
+    const cleanTitle = (title || req.file?.originalname?.replace(/\.[^/.]+$/, '') || 'Untitled Document').trim();
 
-    // Check if document already exists to avoid creating duplicate versions on save/rename
     let existingDoc = null;
     if (documentId) {
         existingDoc = await prisma.document.findFirst({
-            where: { id: documentId, schoolId }
+            where: { id: documentId, schoolId, uploadedById: userId }
         }).catch(() => null);
     }
     if (!existingDoc && targetSubfolder?.id) {
         existingDoc = await prisma.document.findFirst({
-            where: {
-                folderId: targetSubfolder.id,
-                name: `${cleanTitle}.${fileExt}`,
-                schoolId
-            }
+            where: { folderId: targetSubfolder.id, name: `${cleanTitle}.${fileExt}`, schoolId, uploadedById: userId, deletedAt: null }
         }).catch(() => null);
     }
 
-    const uploadDir = path.join(__dirname, '../../uploads/office-media');
-    if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-    }
+    ensureDirExists(OFFICE_MEDIA_DIR);
 
     const diskFileName = existingDoc?.fileName
         ? existingDoc.fileName
-        : `${cleanTitle.replace(/[^a-zA-Z0-9_\-\.]/g, '_')}_${Date.now()}.${fileExt}`;
-    const diskPath = path.join(uploadDir, diskFileName);
+        : `${cleanTitle.replace(/[^a-zA-Z0-9_\-.]/g, '_')}_${Date.now()}.${fileExt}`;
+    const diskPath = path.join(OFFICE_MEDIA_DIR, diskFileName);
 
     let fileBuffer = null;
     if (req.file && req.file.buffer) {
@@ -291,36 +1002,20 @@ router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHa
         const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '');
         fileBuffer = Buffer.from(cleanBase64, 'base64');
     } else if (normalizedType === 'word') {
-        const plainText = content?.plainText || content?.html?.replace(/<[^>]*>/g, ' ') || 'Empty document';
-        const paragraphs = plainText.split('\n').filter(Boolean).map(line =>
-            new docx.Paragraph({
-                children: [new docx.TextRun({ text: line, size: 24, font: 'Calibri' })],
-                spacing: { after: 120 }
-            })
-        );
-        const docxDoc = new docx.Document({
-            sections: [{ properties: {}, children: paragraphs.length > 0 ? paragraphs : [new docx.Paragraph({ text: ' ' })] }]
-        });
-        fileBuffer = await docx.Packer.toBuffer(docxDoc);
+        fileBuffer = await buildDocxBuffer(cleanTitle, content || {});
     } else if (normalizedType === 'excel') {
-        const wb = XLSX.utils.book_new();
-        const sheetsData = content?.sheets || [{ name: 'Sheet1', cells: {} }];
-        sheetsData.forEach((sh, idx) => {
-            const aoa = [];
-            const cells = sh.cells || {};
-            for (let r = 1; r <= 50; r++) {
-                const row = [];
-                for (let c = 0; c < 26; c++) {
-                    const colLetter = XLSX.utils.encode_col(c);
-                    const cellKey = `${colLetter}${r}`;
-                    row.push(cells[cellKey]?.val ?? cells[cellKey]?.value ?? '');
-                }
-                aoa.push(row);
-            }
-            const ws = XLSX.utils.aoa_to_sheet(aoa);
-            XLSX.utils.book_append_sheet(wb, ws, sh.name || `Sheet${idx + 1}`);
+        fileBuffer = await buildExcelJsBuffer(content?.sheets || [], {
+            title: cleanTitle,
+            freezeHeader: content?.freezeHeader,
+            freezeCol: content?.freezeCol,
+            printSettings: content?.printSettings,
+            headerFooter: content?.headerFooter
         });
-        fileBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    } else if (normalizedType === 'presentation') {
+        fileBuffer = await buildPptxBuffer(cleanTitle, content?.slides || [], {
+            aspectRatio: content?.aspectRatio,
+            headerFooter: content?.headerFooter
+        });
     }
 
     if (fileBuffer) {
@@ -332,7 +1027,6 @@ router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHa
     const fileSize = fs.statSync(diskPath).size;
     const finalUrl = `/uploads/office-media/${diskFileName}`;
 
-    // 1. Create or update Document record in place
     let document = null;
     if (existingDoc) {
         document = await prisma.document.update({
@@ -366,22 +1060,23 @@ router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHa
         });
     }
 
-    // 2. Also save or update office_documents table
     let officeDoc = null;
     try {
         let existingDocs = [];
         if (officeDocId) {
             existingDocs = await prisma.$queryRawUnsafe(`
-                SELECT "id" FROM "office_documents" WHERE "id" = $1::uuid AND "school_id" = $2::uuid LIMIT 1
+                SELECT "id", "created_by", "school_id" FROM "office_documents"
+                WHERE "id" = $1::uuid AND "school_id" = $2::uuid LIMIT 1
             `, officeDocId, schoolId).catch(() => []);
         }
         if (existingDocs.length === 0) {
             existingDocs = await prisma.$queryRawUnsafe(`
-                SELECT "id" FROM "office_documents" WHERE "title" = $1 AND "school_id" = $2::uuid LIMIT 1
-            `, cleanTitle, schoolId).catch(() => []);
+                SELECT "id", "created_by", "school_id" FROM "office_documents"
+                WHERE "title" = $1 AND "school_id" = $2::uuid AND "created_by" = $3::uuid AND "is_archived" = FALSE LIMIT 1
+            `, cleanTitle, schoolId, userId).catch(() => []);
         }
 
-        if (existingDocs.length > 0) {
+        if (existingDocs.length > 0 && (await resolveOfficeDocPermission(existingDocs[0], req.user, req)) === 'edit') {
             const upd = await prisma.$queryRawUnsafe(`
                 UPDATE "office_documents" SET
                     "title" = $1,
@@ -420,38 +1115,39 @@ router.post('/save-to-media-files', upload.single('file'), optionalAuth, asyncHa
 
 /**
  * @route   GET /api/office/documents
- * @desc    Get all office documents (filtered by doc_type: word, excel, presentation)
+ * @desc    Get all office documents owned by or shared directly with the user
  */
-router.get('/', optionalAuth, asyncHandler(async (req, res) => {
+router.get('/', authenticate, asyncHandler(async (req, res) => {
     const { docType, search, limit = 50 } = req.query;
-    const userId = req.user?.id || null;
-    const schoolId = req.user?.schoolId || null;
+    const userId = req.user.id;
+    const schoolId = req.user.schoolId;
 
     let query = `
-        SELECT "id", "school_id", "created_by", "title", "doc_type", "metadata",
-               "is_archived", "created_at", "updated_at"
-        FROM "office_documents"
-        WHERE "is_archived" = FALSE
+        SELECT DISTINCT d."id", d."school_id", d."created_by", d."title", d."doc_type", d."metadata",
+               d."is_archived", d."created_at", d."updated_at",
+               CASE WHEN d."created_by" = $1::uuid THEN 'owner' ELSE COALESCE(s."permission", 'view') END AS "accessPermission"
+        FROM "office_documents" d
+        LEFT JOIN "office_document_shares" s
+          ON s."document_id" = d."id"
+         AND s."target_user_id" = $1::uuid
+         AND (s."expires_at" IS NULL OR s."expires_at" > NOW())
+        WHERE d."is_archived" = FALSE
+          AND d."school_id" = $2::uuid
+          AND (d."created_by" = $1::uuid OR s."id" IS NOT NULL)
     `;
-    const params = [];
+    const params = [userId, schoolId];
 
     if (docType) {
         params.push(docType);
-        query += ` AND "doc_type" = $${params.length}`;
+        query += ` AND d."doc_type" = $${params.length}`;
     }
 
     if (search) {
         params.push(`%${search}%`);
-        query += ` AND "title" ILIKE $${params.length}`;
+        query += ` AND d."title" ILIKE $${params.length}`;
     }
 
-    if (!userId) {
-        return res.json({ success: true, data: [] });
-    }
-    params.push(userId);
-    query += ` AND "created_by" = $${params.length}::uuid`;
-
-    query += ` ORDER BY "updated_at" DESC LIMIT $${params.length + 1}`;
+    query += ` ORDER BY d."updated_at" DESC LIMIT $${params.length + 1}`;
     params.push(parseInt(limit, 10));
 
     const docs = await prisma.$queryRawUnsafe(query, ...params);
@@ -460,16 +1156,10 @@ router.get('/', optionalAuth, asyncHandler(async (req, res) => {
 
 /**
  * @route   GET /api/office/documents/signatures
- * @desc    Get user's stored signatures from Office Media Files/Signatures
+ * @desc    Get school/user's stored signatures from Office Media Files/Signatures
  */
-router.get('/signatures', optionalAuth, asyncHandler(async (req, res) => {
-    let userId = req.user?.id || null;
-    let schoolId = req.user?.schoolId || null;
-
-    const { subfolders, schoolId: resolvedSchoolId, userId: resolvedUserId } = await getOrCreateOfficeMediaFolders(schoolId, userId);
-    schoolId = resolvedSchoolId;
-    userId = resolvedUserId;
-
+router.get('/signatures', authenticate, asyncHandler(async (req, res) => {
+    const { subfolders } = await getOrCreateOfficeMediaFolders(req.user.schoolId, req.user.id);
     const targetSubfolder = subfolders['Signatures'] || subfolders['Images'];
     if (!targetSubfolder) {
         return res.json({ success: true, data: [] });
@@ -477,6 +1167,7 @@ router.get('/signatures', optionalAuth, asyncHandler(async (req, res) => {
 
     const docs = await prisma.document.findMany({
         where: {
+            schoolId: req.user.schoolId,
             folderId: targetSubfolder.id,
             deletedAt: null
         },
@@ -487,7 +1178,7 @@ router.get('/signatures', optionalAuth, asyncHandler(async (req, res) => {
     const signatures = docs.map(doc => {
         let dataUrl = doc.url;
         if (doc.fileName) {
-            const diskPath = path.join(__dirname, '../../uploads/office-media', doc.fileName);
+            const diskPath = path.join(OFFICE_MEDIA_DIR, path.basename(doc.fileName));
             if (fs.existsSync(diskPath)) {
                 const buf = fs.readFileSync(diskPath);
                 dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
@@ -509,28 +1200,22 @@ router.get('/signatures', optionalAuth, asyncHandler(async (req, res) => {
  * @route   POST /api/office/documents/signatures
  * @desc    Save a signature image to Office Media Files/Signatures
  */
-router.post('/signatures', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/signatures', authenticate, asyncHandler(async (req, res) => {
     const { signatureDataUrl, title } = req.body;
     if (!signatureDataUrl) {
         return res.status(400).json({ success: false, message: 'Signature data is required' });
     }
 
-    let userId = req.user?.id || null;
-    let schoolId = req.user?.schoolId || null;
-
-    const { subfolders, schoolId: resolvedSchoolId, userId: resolvedUserId } = await getOrCreateOfficeMediaFolders(schoolId, userId);
-    schoolId = resolvedSchoolId;
-    userId = resolvedUserId;
+    const userId = req.user.id;
+    const schoolId = req.user.schoolId;
+    const { subfolders } = await getOrCreateOfficeMediaFolders(schoolId, userId);
 
     const targetSubfolder = subfolders['Signatures'] || subfolders['Images'];
-    const uploadDir = path.join(__dirname, '../../uploads/office-media');
-    if (!fs.existsSync(uploadDir)) {
-        fs.mkdirSync(uploadDir, { recursive: true });
-    }
+    ensureDirExists(OFFICE_MEDIA_DIR);
 
     const cleanTitle = (title || 'Signature').trim();
     const diskFileName = `signature_${Date.now()}_${Math.random().toString(36).substring(2, 6)}.png`;
-    const diskPath = path.join(uploadDir, diskFileName);
+    const diskPath = path.join(OFFICE_MEDIA_DIR, diskFileName);
 
     const cleanBase64 = signatureDataUrl.replace(/^data:image\/\w+;base64,/, '');
     const imgBuffer = Buffer.from(cleanBase64, 'base64');
@@ -567,22 +1252,32 @@ router.post('/signatures', optionalAuth, asyncHandler(async (req, res) => {
 
 /**
  * @route   DELETE /api/office/documents/signatures/:id
- * @desc    Delete a saved signature
+ * @desc    Delete a saved signature (scoped to school/uploader)
  */
-router.delete('/signatures/:id', optionalAuth, asyncHandler(async (req, res) => {
+router.delete('/signatures/:id', authenticate, asyncHandler(async (req, res) => {
     const { id } = req.params;
+    const existing = await prisma.document.findFirst({
+        where: { id, schoolId: req.user.schoolId, deletedAt: null },
+        select: { id: true, uploadedById: true }
+    });
+    if (!existing) {
+        return res.status(404).json({ success: false, message: 'Signature not found' });
+    }
+    if (existing.uploadedById !== req.user.id && !['admin', 'principal'].includes(req.user.role)) {
+        return res.status(403).json({ success: false, message: 'Not authorized to remove this signature' });
+    }
     await prisma.document.update({
-        where: { id },
+        where: { id: existing.id },
         data: { deletedAt: new Date() }
-    }).catch(() => null);
+    });
     res.json({ success: true, message: 'Signature removed' });
 }));
 
 /**
  * @route   GET /api/office/documents/drive/:fileId
- * @desc    Fetch and parse a Google Drive file directly for opening in In-House Word or Sheets
+ * @desc    Fetch and parse a Google Drive file directly into Word, Excel, Slides, or PDF
  */
-router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
+router.get('/drive/:fileId', authenticate, asyncHandler(async (req, res) => {
     const { fileId } = req.params;
     const googleDriveService = require('../services/googleDrive');
     const driveService = (req.user && googleDriveService.forUser)
@@ -620,6 +1315,22 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
     }
 
     if (isPresentation) {
+        let parsedDeck;
+        try {
+            parsedDeck = await parsePptxBuffer(buffer);
+        } catch {
+            parsedDeck = {
+                slides: [{
+                    id: 'slide_1',
+                    title: filename.replace(/\.(pptx|ppt|odp)$/i, ''),
+                    subtitle: 'Imported presentation from Google Drive',
+                    layout: 'title',
+                    bgColor: '#0f172a',
+                    textColor: '#f8fafc',
+                    elements: []
+                }]
+            };
+        }
         return res.json({
             success: true,
             data: {
@@ -629,28 +1340,7 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
                 source: 'google_drive',
                 content: {
                     activeSlide: 0,
-                    slides: [
-                        {
-                            id: 'slide_1',
-                            title: filename.replace(/\.(pptx|ppt|odp)$/i, ''),
-                            subtitle: 'Presentation loaded from Google Drive (CloudVault)',
-                            layout: 'title',
-                            elements: [
-                                { type: 'text', content: 'Double-click to edit presentation slide content or add new slides from the left panel.' }
-                            ]
-                        },
-                        {
-                            id: 'slide_2',
-                            title: 'Key Objectives & Summary',
-                            subtitle: 'Executive overview and learning goals',
-                            layout: 'bullets',
-                            elements: [
-                                { type: 'text', content: '• Comprehensive curriculum and lecture coverage' },
-                                { type: 'text', content: '• Interactive laboratory experiments & demonstrations' },
-                                { type: 'text', content: '• Live presentation slideshow mode (F5) with full screen' }
-                            ]
-                        }
-                    ]
+                    slides: parsedDeck.slides
                 },
                 metadata: {
                     originalName: filename,
@@ -663,37 +1353,7 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
     }
 
     if (isSheet) {
-        const workbook = XLSX.read(buffer, { type: 'buffer' });
-        const sheets = [];
-
-        workbook.SheetNames.forEach((sheetName, index) => {
-            const worksheet = workbook.Sheets[sheetName];
-            const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
-
-            const cells = {};
-            jsonData.forEach((row, rIdx) => {
-                row.forEach((val, cIdx) => {
-                    if (val !== '' && val !== null && val !== undefined) {
-                        const colLetter = XLSX.utils.encode_col(cIdx);
-                        const cellKey = `${colLetter}${rIdx + 1}`;
-                        cells[cellKey] = {
-                            value: val,
-                            formula: '',
-                            formatted: typeof val === 'number' ? val.toLocaleString() : String(val)
-                        };
-                    }
-                });
-            });
-
-            sheets.push({
-                id: `sheet_${index + 1}`,
-                name: sheetName,
-                rows: Math.max(50, jsonData.length + 10),
-                cols: 26,
-                cells
-            });
-        });
-
+        const parsedContent = parseSpreadsheetBufferToSheets(buffer);
         return res.json({
             success: true,
             data: {
@@ -701,10 +1361,7 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
                 driveFileId: fileId,
                 title: filename.replace(/\.(xlsx|xls|csv)$/i, ''),
                 source: 'google_drive',
-                content: {
-                    activeSheet: sheets[0]?.name || 'Sheet1',
-                    sheets: sheets.length > 0 ? sheets : [{ id: 'sheet_1', name: 'Sheet1', rows: 50, cols: 26, cells: {} }]
-                },
+                content: parsedContent,
                 metadata: {
                     originalName: filename,
                     mimeType: metadata.mimeType,
@@ -715,22 +1372,22 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
         });
     }
 
-    // Default to Word Document
     let htmlContent = '';
     let plainText = '';
 
     if (ext === 'docx' || mime.includes('word') || mime.includes('document')) {
-        const mammoth = require('mammoth');
-        const conversion = await mammoth.convertToHtml({ buffer });
+        const [conversion, textConversion] = await Promise.all([
+            mammoth.convertToHtml({ buffer }),
+            mammoth.extractRawText({ buffer })
+        ]);
         htmlContent = conversion.value;
-        const textConversion = await mammoth.extractRawText({ buffer });
         plainText = textConversion.value;
-    } else if (ext === 'txt') {
+    } else if (ext === 'txt' || ext === 'md') {
         plainText = buffer.toString('utf8');
-        htmlContent = `<pre style="font-family: monospace; white-space: pre-wrap;">${plainText}</pre>`;
+        htmlContent = `<pre style="font-family: monospace; white-space: pre-wrap;">${plainText.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>`;
     } else {
-        htmlContent = `<h1>${filename}</h1><p>Document content loaded from Google Drive.</p>`;
-        plainText = filename;
+        plainText = buffer.toString('utf8');
+        htmlContent = `<p>${plainText.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`;
     }
 
     return res.json({
@@ -738,11 +1395,11 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
         data: {
             docType: 'word',
             driveFileId: fileId,
-            title: filename.replace(/\.(docx|doc|odt|txt)$/i, ''),
+            title: filename.replace(/\.(docx|doc|odt|txt|md)$/i, ''),
             source: 'google_drive',
             content: {
                 html: htmlContent || `<h1>${filename}</h1><p>Document loaded from Google Drive.</p>`,
-                plainText: plainText,
+                plainText,
                 wordCount: plainText ? plainText.trim().split(/\s+/).length : 0
             },
             metadata: {
@@ -756,55 +1413,597 @@ router.get('/drive/:fileId', optionalAuth, asyncHandler(async (req, res) => {
 }));
 
 /**
+ * @route   GET /api/office/documents/:id/download-parsed
+ * @desc    Download & parse an office_document or standard CloudVault Document into structured editor JSON
+ */
+router.get('/:id/download-parsed', optionalAuth, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(docId)) {
+        return res.status(400).json({ success: false, message: 'Invalid document ID' });
+    }
+
+    // 1. Check office_documents directly
+    const officeRows = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content", "metadata", "updated_at"
+        FROM "office_documents"
+        WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+
+    if (officeRows.length > 0) {
+        const doc = officeRows[0];
+        const perm = await resolveOfficeDocPermission(doc, req.user, req);
+        if (!perm) {
+            return res.status(403).json({ success: false, message: 'You do not have permission to view this document' });
+        }
+        return res.json({
+            success: true,
+            data: {
+                officeDocId: doc.id,
+                mediaDocId: doc.metadata?.documentId || null,
+                title: doc.title,
+                docType: doc.doc_type,
+                permission: perm,
+                content: doc.current_content || {}
+            }
+        });
+    }
+
+    // 2. Fallback: Load standard CloudVault Document & parse its actual file content
+    const standardDoc = await prisma.document.findUnique({ where: { id: docId } });
+    if (!standardDoc || standardDoc.deletedAt) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+
+    const allowed = await canAccessStandardDoc(standardDoc, req.user);
+    if (!allowed) {
+        return res.status(403).json({ success: false, message: 'You do not have permission to access this file' });
+    }
+
+    // Also see if an office_document links to this standardDoc id in metadata
+    const linkedOffice = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content"
+        FROM "office_documents"
+        WHERE "metadata"->>'documentId' = $1 AND "is_archived" = FALSE
+        LIMIT 1
+    `, standardDoc.id).catch(() => []);
+
+    if (linkedOffice.length > 0 && (await resolveOfficeDocPermission(linkedOffice[0], req.user, req))) {
+        return res.json({
+            success: true,
+            data: {
+                officeDocId: linkedOffice[0].id,
+                mediaDocId: standardDoc.id,
+                title: linkedOffice[0].title || standardDoc.name.replace(/\.[^/.]+$/, ''),
+                docType: linkedOffice[0].doc_type,
+                content: linkedOffice[0].current_content || {}
+            }
+        });
+    }
+
+    const ext = String(standardDoc.fileType || path.extname(standardDoc.name || '')).replace(/^\./, '').toLowerCase();
+    const cleanTitle = (standardDoc.name || 'Document').replace(/\.[^/.]+$/, '');
+    const buffer = await readStandardDocumentBuffer(standardDoc);
+
+    if (!buffer) {
+        return res.status(404).json({ success: false, message: 'Document file bytes could not be located on storage' });
+    }
+
+    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+        const parsedContent = parseSpreadsheetBufferToSheets(buffer);
+        return res.json({
+            success: true,
+            data: { officeDocId: null, mediaDocId: standardDoc.id, title: cleanTitle, docType: 'excel', content: parsedContent }
+        });
+    }
+
+    if (['pptx', 'ppt'].includes(ext)) {
+        let parsedDeck;
+        try {
+            parsedDeck = await parsePptxBuffer(buffer);
+        } catch {
+            const asJson = JSON.parse(buffer.toString('utf8'));
+            parsedDeck = { slides: asJson.slides || [] };
+        }
+        return res.json({
+            success: true,
+            data: {
+                officeDocId: null,
+                mediaDocId: standardDoc.id,
+                title: cleanTitle,
+                docType: 'presentation',
+                content: { activeSlide: 0, slides: parsedDeck.slides }
+            }
+        });
+    }
+
+    // Word / HTML / TXT / JSON fallback
+    let html = '';
+    let plainText = '';
+    if (ext === 'docx' || ext === 'doc' || (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
+        const [htmlRes, textRes] = await Promise.all([
+            mammoth.convertToHtml({ buffer }),
+            mammoth.extractRawText({ buffer })
+        ]);
+        html = htmlRes.value || '';
+        plainText = textRes.value || '';
+    } else if (ext === 'html' || ext === 'htm') {
+        html = buffer.toString('utf8');
+        plainText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    } else {
+        plainText = buffer.toString('utf8');
+        html = plainText
+            .split(/\n{2,}/)
+            .map(p => `<p>${p.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`)
+            .join('');
+    }
+
+    return res.json({
+        success: true,
+        data: {
+            officeDocId: null,
+            mediaDocId: standardDoc.id,
+            title: cleanTitle,
+            docType: 'word',
+            content: {
+                html: html || `<p>${plainText}</p>`,
+                plainText,
+                wordCount: plainText ? plainText.trim().split(/\s+/).length : 0
+            }
+        }
+    });
+}));
+
+/**
+ * @route   POST /api/office/documents/:id/share-to-class
+ * @desc    Share a Word/Excel/PPT file directly with a Class and notify students
+ */
+router.post('/:id/share-to-class', authenticate, asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { classId, title, docType = 'word', content, message = '' } = req.body;
+    const schoolId = req.user.schoolId;
+    const userId = req.user.id;
+
+    if (!classId) {
+        return res.status(400).json({ success: false, message: 'Target classId is required' });
+    }
+
+    const cls = await prisma.class.findFirst({
+        where: { id: classId, schoolId },
+        include: { enrollments: { where: { status: 'active' }, select: { studentId: true } } }
+    });
+    if (!cls) {
+        return res.status(404).json({ success: false, message: 'Target class not found' });
+    }
+
+    const { subfolders } = await getOrCreateOfficeMediaFolders(schoolId, userId);
+    const normalizedType = String(docType).toLowerCase();
+    const cleanTitle = (title || 'Shared Resource').trim();
+    const subfolderName = normalizedType === 'excel'
+        ? 'Excel Spreadsheets'
+        : normalizedType === 'presentation'
+        ? 'Presentations (Slides)'
+        : 'Word Documents';
+    const ext = normalizedType === 'excel' ? 'xlsx' : normalizedType === 'presentation' ? 'pptx' : 'docx';
+    const mimeType = normalizedType === 'excel'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : normalizedType === 'presentation'
+        ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+        : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+    ensureDirExists(OFFICE_MEDIA_DIR);
+    const diskFileName = `shared_${cleanTitle.replace(/[^a-zA-Z0-9_\-.]/g, '_')}_${Date.now()}.${ext}`;
+    const diskPath = path.join(OFFICE_MEDIA_DIR, diskFileName);
+
+    let buffer = null;
+    if (normalizedType === 'excel') {
+        buffer = await buildExcelJsBuffer(content?.sheets || [], {
+            title: cleanTitle,
+            freezeHeader: content?.freezeHeader,
+            freezeCol: content?.freezeCol,
+            printSettings: content?.printSettings,
+            headerFooter: content?.headerFooter
+        });
+    } else if (normalizedType === 'presentation') {
+        buffer = await buildPptxBuffer(cleanTitle, content?.slides || [], {
+            aspectRatio: content?.aspectRatio,
+            headerFooter: content?.headerFooter
+        });
+    } else {
+        buffer = await buildDocxBuffer(cleanTitle, content || {});
+    }
+    fs.writeFileSync(diskPath, buffer);
+
+    const document = await prisma.document.create({
+        data: {
+            schoolId,
+            uploadedById: userId,
+            folderId: subfolders[subfolderName]?.id || null,
+            name: `${cleanTitle}.${ext}`,
+            fileName: diskFileName,
+            fileType: ext,
+            mimeType,
+            fileSize: buffer.length,
+            cloudinaryId: `office-media/${diskFileName}`,
+            url: `/uploads/office-media/${diskFileName}`,
+            category: normalizedType,
+            isPublic: false
+        }
+    });
+
+    const share = await prisma.documentShare.create({
+        data: {
+            documentId: document.id,
+            sharedById: userId,
+            targetType: 'class',
+            targetClassId: classId,
+            message: message || `Shared ${normalizedType} resource "${cleanTitle}" with ${cls.name}`,
+            permission: req.body.permission === 'view' ? 'view' : 'download',
+            expiresAt: req.body.expiresAt ? new Date(req.body.expiresAt) : null
+        }
+    });
+
+    const studentIds = cls.enrollments.map(e => e.studentId).filter(Boolean);
+    if (studentIds.length > 0) {
+        const editorRoute = normalizedType === 'excel' ? 'excel-editor' : normalizedType === 'presentation' ? 'slides-editor' : 'word-editor';
+        await prisma.notification.createMany({
+            data: studentIds.map(sid => ({
+                userId: sid,
+                title: `New Class Material: ${cleanTitle}`,
+                message: message || `${req.user.firstName || 'Instructor'} shared "${cleanTitle}.${ext}" with ${cls.name}.`,
+                type: 'document_shared',
+                reference_type: 'document',
+                reference_id: document.id,
+                action_url: id && id !== 'new' ? `/documents/${editorRoute}?id=${id}` : `/documents/view?id=${document.id}`
+            }))
+        }).catch(() => null);
+    }
+
+    res.json({
+        success: true,
+        message: `Shared "${cleanTitle}.${ext}" with ${cls.name} (${studentIds.length} students notified)`,
+        data: { document, share, notifiedStudentsCount: studentIds.length }
+    });
+}));
+
+/**
+ * @route   GET /api/office/documents/shared/:token
+ * @desc    Resolve an office document via institutional or public share link token
+ */
+router.get('/shared/:token', optionalAuth, asyncHandler(async (req, res) => {
+    const token = String(req.params.token || '').trim();
+    if (!token) {
+        return res.status(400).json({ success: false, message: 'Share token is required' });
+    }
+
+    await ensureOfficeCollabSchema();
+
+    const linkRows = await prisma.$queryRawUnsafe(`
+        SELECT l."id" AS "linkId", l."document_id", l."permission", COALESCE(l."access_scope", 'institution') AS "access_scope",
+               l."created_by", l."expires_at",
+               d."id", d."school_id", d."created_by" AS "doc_creator", d."title", d."doc_type",
+               d."current_content", d."metadata", COALESCE(d."version", 1) AS "version",
+               d."is_archived", d."created_at", d."updated_at"
+        FROM "office_document_share_links" l
+        JOIN "office_documents" d ON d."id" = l."document_id"
+        WHERE l."token" = $1 AND d."is_archived" = FALSE
+        LIMIT 1
+    `, token).catch(() => []);
+
+    if (linkRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Share link not found or expired' });
+    }
+    const row = linkRows[0];
+    if (row.expires_at && new Date(row.expires_at) < new Date()) {
+        return res.status(410).json({ success: false, message: 'This share link has expired' });
+    }
+
+    const accessScope = row.access_scope || 'institution';
+    if (accessScope !== 'public') {
+        if (!req.user) {
+            return res.status(401).json({
+                success: false,
+                requiresAuth: true,
+                message: 'Please sign in with your institutional account to open this shared workbook.'
+            });
+        }
+        if (row.school_id && req.user.schoolId && row.school_id !== req.user.schoolId) {
+            return res.status(403).json({ success: false, message: 'This share link belongs to another institution' });
+        }
+    }
+
+    // Record grant for authenticated school users so subsequent access works seamlessly
+    if (req.user?.id && row.doc_creator !== req.user.id && (!row.school_id || !req.user.schoolId || row.school_id === req.user.schoolId)) {
+        await prisma.$queryRawUnsafe(`
+            INSERT INTO "office_document_shares" (
+                "id", "document_id", "target_user_id", "shared_by", "permission", "message", "expires_at", "created_at"
+            ) VALUES (
+                gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, NOW()
+            )
+            ON CONFLICT ("document_id", "target_user_id") DO UPDATE
+              SET "permission" = CASE WHEN "office_document_shares"."permission" = 'edit' THEN 'edit' ELSE EXCLUDED."permission" END,
+                  "expires_at" = EXCLUDED."expires_at"
+        `, row.document_id, req.user.id, row.created_by || req.user.id, row.permission || 'view', `link:${row.linkId}`, row.expires_at || null).catch(() => null);
+    }
+
+    const effectivePermission = (req.user && canAccessOfficeDoc({ school_id: row.school_id, created_by: row.doc_creator }, req.user))
+        ? 'edit'
+        : row.permission;
+
+    res.json({
+        success: true,
+        data: {
+            id: row.id,
+            school_id: row.school_id,
+            created_by: row.doc_creator,
+            title: row.title,
+            doc_type: row.doc_type,
+            current_content: row.current_content,
+            metadata: row.metadata,
+            version: Number(row.version) || 1,
+            permission: effectivePermission,
+            accessScope,
+            created_at: row.created_at,
+            updated_at: row.updated_at
+        }
+    });
+}));
+
+/**
+ * @route   GET /api/office/documents/:id/shares
+ * @desc    List active user grants & share links for an office document
+ */
+router.get('/:id/shares', authenticate, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if (!(await resolveOfficeDocPermission(docs[0], req.user, req))) {
+        return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    await ensureOfficeCollabSchema();
+
+    const [rawShares, rawLinks] = await Promise.all([
+        prisma.$queryRawUnsafe(`
+            SELECT "id", "target_user_id", "permission", "expires_at", "created_at"
+            FROM "office_document_shares"
+            WHERE "document_id" = $1::uuid
+            ORDER BY "created_at" DESC
+        `, docId).catch(() => []),
+        prisma.$queryRawUnsafe(`
+            SELECT "id", "token", "permission", COALESCE("access_scope", 'institution') AS "access_scope", "expires_at", "created_at"
+            FROM "office_document_share_links"
+            WHERE "document_id" = $1::uuid
+            ORDER BY "created_at" DESC
+        `, docId).catch(() => [])
+    ]);
+
+    const userIds = rawShares.map(s => s.target_user_id).filter(Boolean);
+    const users = userIds.length > 0
+        ? await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, firstName: true, lastName: true, email: true, role: true } })
+        : [];
+    const userMap = new Map(users.map(u => [u.id, u]));
+
+    const userShares = rawShares.map(s => {
+        const u = userMap.get(s.target_user_id);
+        return {
+            id: s.id,
+            userId: s.target_user_id,
+            userName: u ? `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.email : s.target_user_id,
+            role: u?.role || '',
+            permission: s.permission,
+            expiresAt: s.expires_at
+        };
+    });
+
+    const shareLinks = rawLinks.map(l => ({
+        id: l.id,
+        token: l.token,
+        permission: l.permission,
+        accessScope: l.access_scope || 'institution',
+        expiresAt: l.expires_at,
+        createdAt: l.created_at
+    }));
+
+    res.json({ success: true, data: { userShares, shareLinks } });
+}));
+
+/**
+ * @route   POST /api/office/documents/:id/share-users
+ * @desc    Grant specific teachers/students view, download, or edit access to an office document
+ */
+router.post('/:id/share-users', authenticate, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const { userIds = [], permission = 'download', message = '', expiresAt = null } = req.body;
+    if (!Array.isArray(userIds) || userIds.length === 0) {
+        return res.status(400).json({ success: false, message: 'At least one target userId is required' });
+    }
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (perm !== 'edit') {
+        return res.status(403).json({ success: false, message: 'Only document owners or editors can manage sharing' });
+    }
+
+    const safePerm = ['view', 'download', 'edit'].includes(permission) ? permission : 'download';
+    const validTargets = await prisma.user.findMany({
+        where: { id: { in: userIds }, schoolId: req.user.schoolId },
+        select: { id: true }
+    });
+    const expDate = expiresAt ? new Date(expiresAt) : null;
+
+    for (const target of validTargets) {
+        await prisma.$queryRawUnsafe(`
+            INSERT INTO "office_document_shares" (
+                "id", "document_id", "target_user_id", "shared_by", "permission", "message", "expires_at", "created_at"
+            ) VALUES (
+                gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, NOW()
+            )
+            ON CONFLICT ("document_id", "target_user_id") DO UPDATE
+              SET "permission" = EXCLUDED."permission",
+                  "message" = EXCLUDED."message",
+                  "expires_at" = EXCLUDED."expires_at",
+                  "shared_by" = EXCLUDED."shared_by"
+        `, docId, target.id, req.user.id, safePerm, message || '', expDate);
+    }
+
+    const doc = docs[0];
+    const editorRoute = doc.doc_type === 'excel' ? 'excel-editor' : doc.doc_type === 'presentation' ? 'slides-editor' : 'word-editor';
+    if (validTargets.length > 0) {
+        await prisma.notification.createMany({
+            data: validTargets.map(t => ({
+                userId: t.id,
+                title: `Document Shared: ${doc.title}`,
+                message: message || `${req.user.firstName || 'A colleague'} granted you ${safePerm} access to "${doc.title}".`,
+                type: 'document_shared',
+                reference_type: 'office_document',
+                reference_id: doc.id,
+                action_url: `/documents/${editorRoute}?id=${doc.id}`
+            }))
+        }).catch(() => null);
+    }
+
+    res.json({ success: true, message: `Shared "${doc.title}" with ${validTargets.length} user(s)`, data: { count: validTargets.length } });
+}));
+
+/**
+ * @route   POST /api/office/documents/:id/share-link
+ * @desc    Generate a token-based institutional or public share link
+ */
+router.post('/:id/share-link', authenticate, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const { permission = 'view', accessScope = 'institution', expiresInDays = null } = req.body;
+
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (perm !== 'edit') {
+        return res.status(403).json({ success: false, message: 'Only document owners or editors can create share links' });
+    }
+
+    const safePerm = ['view', 'download', 'edit'].includes(permission) ? permission : 'view';
+    const safeScope = ['institution', 'public'].includes(accessScope) ? accessScope : 'institution';
+    const token = crypto.randomBytes(16).toString('hex');
+    const expDate = expiresInDays ? new Date(Date.now() + Number(expiresInDays) * 86400000) : null;
+
+    const inserted = await prisma.$queryRawUnsafe(`
+        INSERT INTO "office_document_share_links" (
+            "id", "document_id", "token", "permission", "access_scope", "created_by", "expires_at", "created_at"
+        ) VALUES (
+            gen_random_uuid(), $1::uuid, $2, $3, $4, $5::uuid, $6, NOW()
+        )
+        RETURNING "id", "token", "permission", "access_scope" AS "accessScope", "expires_at", "created_at"
+    `, docId, token, safePerm, safeScope, req.user.id, expDate);
+
+    res.status(201).json({ success: true, data: inserted[0] });
+}));
+
+/**
+ * @route   DELETE /api/office/documents/:id/shares/:grantId
+ * @desc    Revoke a collaborator grant or share link
+ */
+router.delete('/:id/shares/:grantId', authenticate, asyncHandler(async (req, res) => {
+    const { id: docId, grantId } = req.params;
+    const isLink = req.query.type === 'link';
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (perm !== 'edit') {
+        return res.status(403).json({ success: false, message: 'Permission denied' });
+    }
+
+    if (isLink) {
+        await prisma.$queryRawUnsafe(`
+            DELETE FROM "office_document_share_links"
+            WHERE "document_id" = $1::uuid AND ("id"::text = $2 OR "token" = $2)
+        `, docId, grantId).catch(() => null);
+        await prisma.$queryRawUnsafe(`
+            DELETE FROM "office_document_shares"
+            WHERE "document_id" = $1::uuid AND "message" = $2
+        `, docId, `link:${grantId}`).catch(() => null);
+    } else {
+        await prisma.$queryRawUnsafe(`
+            DELETE FROM "office_document_shares"
+            WHERE "document_id" = $1::uuid AND "id" = $2::uuid
+        `, docId, grantId).catch(() => null);
+    }
+
+    res.json({ success: true, message: 'Share grant revoked' });
+}));
+
+/**
  * @route   GET /api/office/documents/:id
- * @desc    Get single document with full current_content
+ * @desc    Get single document with full current_content (owner, collaborator, or share link)
  */
 router.get('/:id', optionalAuth, asyncHandler(async (req, res) => {
     const docId = req.params.id;
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (uuidRegex.test(docId)) {
-        try {
-            const docs = await prisma.$queryRawUnsafe(`
-                SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
-                       "metadata", "is_archived", "created_at", "updated_at"
-                FROM "office_documents"
-                WHERE "id" = $1::uuid
-            `, docId);
+    if (!uuidRegex.test(docId)) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
 
-            if (docs.length > 0) {
-                const doc = docs[0];
-                if (req.user && doc.created_by && doc.created_by !== req.user.id) {
-                    return res.status(403).json({ success: false, message: 'You do not have permission to view this document' });
-                }
-                return res.json({ success: true, data: doc });
-            }
-        } catch (_) {}
+    await ensureOfficeCollabSchema();
 
-        // Fallback: Check standard CloudVault Document model
-        try {
-            const standardDoc = await prisma.document.findUnique({
-                where: { id: docId }
-            });
-            if (standardDoc) {
-                if (req.user && standardDoc.uploadedById && standardDoc.uploadedById !== req.user.id) {
-                    return res.status(403).json({ success: false, message: 'You do not have permission to view this document' });
-                }
-                return res.json({
-                    success: true,
-                    data: {
-                        id: standardDoc.id,
-                        title: standardDoc.name || standardDoc.fileName,
-                        doc_type: standardDoc.fileType?.toLowerCase(),
-                        url: standardDoc.url,
-                        file_name: standardDoc.fileName,
-                        file_type: standardDoc.fileType,
-                        mime_type: standardDoc.mimeType,
-                        created_at: standardDoc.createdAt,
-                        updated_at: standardDoc.updatedAt
-                    }
-                });
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
+               "metadata", COALESCE("version", 1) AS "version", "is_archived", "created_at", "updated_at"
+        FROM "office_documents"
+        WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+
+    if (docs.length > 0) {
+        const doc = docs[0];
+        const perm = await resolveOfficeDocPermission(doc, req.user, req);
+        if (!perm) {
+            return res.status(req.user ? 403 : 401).json({ success: false, message: 'You do not have permission to view this document' });
+        }
+        return res.json({ success: true, data: { ...doc, version: Number(doc.version) || 1, permission: perm } });
+    }
+
+    if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Authentication required' });
+    }
+
+    const standardDoc = await prisma.document.findUnique({ where: { id: docId } });
+    if (standardDoc && !standardDoc.deletedAt) {
+        const allowed = await canAccessStandardDoc(standardDoc, req.user);
+        if (!allowed) {
+            return res.status(403).json({ success: false, message: 'You do not have permission to view this document' });
+        }
+        return res.json({
+            success: true,
+            data: {
+                id: standardDoc.id,
+                title: standardDoc.name || standardDoc.fileName,
+                doc_type: standardDoc.fileType?.toLowerCase(),
+                url: standardDoc.url,
+                file_name: standardDoc.fileName,
+                file_type: standardDoc.fileType,
+                mime_type: standardDoc.mimeType,
+                created_at: standardDoc.createdAt,
+                updated_at: standardDoc.updatedAt
             }
-        } catch (_) {}
+        });
     }
 
     return res.status(404).json({ success: false, message: 'Document not found' });
@@ -812,20 +2011,22 @@ router.get('/:id', optionalAuth, asyncHandler(async (req, res) => {
 
 /**
  * @route   POST /api/office/documents
- * @desc    Create a new Office Document (Word or Excel)
+ * @desc    Create a new Office Document (Word, Excel, Presentation)
  */
-router.post('/', optionalAuth, asyncHandler(async (req, res) => {
-    const { title, docType, content, metadata } = req.body;
+router.post('/', authenticate, asyncHandler(async (req, res) => {
+    const title = req.body.title;
+    const docType = req.body.docType || req.body.doc_type;
+    const content = req.body.content ?? req.body.current_content;
+    const metadata = req.body.metadata;
 
     if (!docType || !['word', 'excel', 'presentation'].includes(docType)) {
         return res.status(400).json({ success: false, message: 'Valid docType is required (word, excel, presentation)' });
     }
 
-    const docTitle = (title || (docType === 'word' ? 'Untitled Document' : 'Untitled Spreadsheet')).trim();
-    const userId = req.user?.id || null;
-    const schoolId = req.user?.schoolId || null;
+    const docTitle = (title || (docType === 'word' ? 'Untitled Document' : docType === 'excel' ? 'Untitled Spreadsheet' : 'Untitled Presentation')).trim();
+    const userId = req.user.id;
+    const schoolId = req.user.schoolId;
 
-    // Default structure for Word vs Excel
     let initialContent = content;
     if (!initialContent) {
         if (docType === 'word') {
@@ -843,72 +2044,51 @@ router.post('/', optionalAuth, asyncHandler(async (req, res) => {
                         rows: 50,
                         cols: 26,
                         cells: {
-                            'A1': { val: 'Item', bold: true, bg: '#f1f5f9' },
-                            'B1': { val: 'Quantity', bold: true, bg: '#f1f5f9' },
-                            'C1': { val: 'Unit Price', bold: true, bg: '#f1f5f9' },
-                            'D1': { val: 'Total', bold: true, bg: '#f1f5f9' },
-                            'A2': { val: 'Resistor 100Ω' },
-                            'B2': { val: 10 },
-                            'C2': { val: 5 },
-                            'D2': { formula: '=B2*C2', val: 50 },
-                            'A3': { val: 'Capacitor 10μF' },
-                            'B3': { val: 4 },
-                            'C3': { val: 15 },
-                            'D3': { formula: '=B3*C3', val: 60 },
-                            'A4': { val: 'Total Amount', bold: true },
-                            'D4': { formula: '=SUM(D2:D3)', val: 110, bold: true, bg: '#e0f2fe' }
+                            A1: { val: 'Item', bold: true, bg: '#f1f5f9' },
+                            B1: { val: 'Quantity', bold: true, bg: '#f1f5f9' },
+                            C1: { val: 'Unit Price', bold: true, bg: '#f1f5f9' },
+                            D1: { val: 'Total', bold: true, bg: '#f1f5f9' },
+                            A2: { val: 'Resistor 100Ω' },
+                            B2: { val: 10 },
+                            C2: { val: 5 },
+                            D2: { formula: '=B2*C2', val: 50 },
+                            A3: { val: 'Capacitor 10μF' },
+                            B3: { val: 4 },
+                            C3: { val: 15 },
+                            D3: { formula: '=B3*C3', val: 60 },
+                            A4: { val: 'Total Amount', bold: true },
+                            D4: { formula: '=SUM(D2:D3)', val: 110, bold: true, bg: '#e0f2fe' }
                         }
                     }
                 ]
             };
-        } else if (docType === 'presentation') {
+        } else {
             initialContent = {
                 activeSlide: 0,
                 slides: [
                     {
                         id: 'slide_1',
                         title: 'Lab Lecture & Presentation',
-                        subtitle: 'Department of Electrical & Computer Engineering',
+                        subtitle: 'Academic Session 2026-27',
                         layout: 'title',
-                        elements: [
-                            { type: 'text', content: 'Instructor: Dr. R. Sharma | Academic Session 2026-27' }
-                        ]
-                    },
-                    {
-                        id: 'slide_2',
-                        title: 'Experiment Objectives & Scope',
-                        subtitle: 'Key principles and expected learning outcomes',
-                        layout: 'bullets',
-                        elements: [
-                            { type: 'text', content: '• Verify Ohm\'s Law and Kirchhoff\'s Voltage & Current Laws' },
-                            { type: 'text', content: '• Calibrate precision digital multimeters & oscilloscope channels' },
-                            { type: 'text', content: '• Plot V-I characteristic curves and evaluate dynamic resistance' }
-                        ]
-                    },
-                    {
-                        id: 'slide_3',
-                        title: 'Experimental Data & Observations',
-                        subtitle: 'Measured values across test resistances',
-                        layout: 'two_col',
-                        elements: [
-                            { type: 'text', content: 'Trial 1 (100Ω): V = 5.0V, I = 50.2mA\nTrial 2 (220Ω): V = 5.0V, I = 22.8mA\nTrial 3 (470Ω): V = 5.0V, I = 10.6mA' },
-                            { type: 'text', content: 'Observations:\n1. Strict linear correlation observed.\n2. Thermal drift minimized within 1.2% error threshold.' }
-                        ]
+                        bgColor: '#0f172a',
+                        textColor: '#f8fafc',
+                        elements: [{ id: 'el_1_1', type: 'text', content: 'Interactive Classroom Deck • Double-click any field to edit' }]
                     }
                 ]
             };
-        } else {
-            initialContent = {};
         }
     }
+
+    await ensureOfficeCollabSchema();
 
     const created = await prisma.$queryRawUnsafe(`
         INSERT INTO "office_documents" (
             "id", "school_id", "created_by", "title", "doc_type", "current_content",
-            "metadata", "created_at", "updated_at"
+            "metadata", "version", "created_at", "updated_at"
         ) VALUES (
-            gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, NOW(), NOW()
-        ) RETURNING "id", "title", "doc_type", "current_content", "metadata", "created_at", "updated_at"
+            gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, 1, NOW(), NOW()
+        ) RETURNING "id", "title", "doc_type", "current_content", "metadata", "version", "created_at", "updated_at"
     `,
         schoolId,
         userId,
@@ -918,7 +2098,6 @@ router.post('/', optionalAuth, asyncHandler(async (req, res) => {
         JSON.stringify(metadata || {})
     );
 
-    // Initial revision snapshot
     await prisma.$queryRawUnsafe(`
         INSERT INTO "office_document_revisions" (
             "id", "document_id", "author_id", "version_number", "snapshot", "change_summary", "created_at"
@@ -927,23 +2106,32 @@ router.post('/', optionalAuth, asyncHandler(async (req, res) => {
         )
     `, created[0].id, userId, JSON.stringify(initialContent));
 
-    res.status(201).json({ success: true, data: created[0] });
+    res.status(201).json({ success: true, data: { ...created[0], version: Number(created[0].version) || 1 } });
 }));
 
 /**
  * @route   PUT /api/office/documents/:id
- * @desc    Save / Auto-save Document Content & Title
+ * @desc    Save / Auto-save Document Content & Title (owner, collaborator, or public edit link)
  */
 router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
     const docId = req.params.id;
-    const { title, content, metadata } = req.body;
+    const title = req.body.title;
+    const content = req.body.content ?? req.body.current_content;
+    const metadata = req.body.metadata;
+
+    await ensureOfficeCollabSchema();
 
     const existing = await prisma.$queryRawUnsafe(`
-        SELECT "id", "current_content" FROM "office_documents" WHERE "id" = $1::uuid
+        SELECT "id", "school_id", "created_by", "current_content", COALESCE("version", 1) AS "version"
+        FROM "office_documents" WHERE "id" = $1::uuid
     `, docId);
 
     if (existing.length === 0) {
         return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(existing[0], req.user, req);
+    if (perm !== 'edit') {
+        return res.status(perm || req.user ? 403 : 401).json({ success: false, message: 'You have view-only access to this document' });
     }
 
     const updated = await prisma.$queryRawUnsafe(`
@@ -951,9 +2139,10 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
             "title" = COALESCE($1, "title"),
             "current_content" = COALESCE($2::jsonb, "current_content"),
             "metadata" = COALESCE($3::jsonb, "metadata"),
+            "version" = COALESCE("version", 1) + 1,
             "updated_at" = NOW()
         WHERE "id" = $4::uuid
-        RETURNING "id", "title", "doc_type", "current_content", "metadata", "updated_at"
+        RETURNING "id", "title", "doc_type", "current_content", "metadata", "version", "updated_at"
     `,
         title || null,
         content ? JSON.stringify(content) : null,
@@ -961,19 +2150,325 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
         docId
     );
 
+    res.json({ success: true, data: { ...updated[0], version: Number(updated[0].version) || 1 } });
+}));
+
+/**
+ * @route   PATCH /api/office/documents/:id/cells
+ * @desc    Incremental collaborative delta patch with optimistic concurrency & Socket.IO broadcast
+ */
+router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const { baseVersion = null, title = null, sheetPatches = [], clientOpId = null } = req.body || {};
+
+    await ensureOfficeCollabSchema();
+
+    const result = await prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRawUnsafe(`
+            SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
+                   COALESCE("version", 1) AS "version"
+            FROM "office_documents"
+            WHERE "id" = $1::uuid AND "is_archived" = FALSE
+            FOR UPDATE
+        `, docId);
+
+        if (rows.length === 0) {
+            return { status: 404, body: { success: false, message: 'Document not found' } };
+        }
+        const doc = rows[0];
+        const perm = await resolveOfficeDocPermission(doc, req.user, req);
+        if (perm !== 'edit') {
+            return {
+                status: perm || req.user ? 403 : 401,
+                body: { success: false, message: 'You have view-only access to this workbook' }
+            };
+        }
+
+        const currentVersion = Number(doc.version) || 1;
+        const patchOutcome = applySheetPatches(doc.current_content || {}, sheetPatches, {
+            baseVersion: typeof baseVersion === 'number' ? baseVersion : null,
+            currentVersion
+        });
+
+        if (patchOutcome.structuralConflict) {
+            return {
+                status: 409,
+                body: {
+                    success: false,
+                    conflict: true,
+                    message: 'Workbook structure changed by another collaborator. Refreshing latest state.',
+                    data: {
+                        version: currentVersion,
+                        title: doc.title,
+                        current_content: doc.current_content
+                    }
+                }
+            };
+        }
+
+        const nextTitle = title ? String(title).trim() : null;
+        const updated = await tx.$queryRawUnsafe(`
+            UPDATE "office_documents" SET
+                "title" = COALESCE($1, "title"),
+                "current_content" = $2::jsonb,
+                "version" = COALESCE("version", 1) + 1,
+                "updated_at" = NOW()
+            WHERE "id" = $3::uuid
+            RETURNING "id", "title", "version", "updated_at"
+        `, nextTitle, JSON.stringify(patchOutcome.content), docId);
+
+        return {
+            status: 200,
+            appliedOps: patchOutcome.appliedOps,
+            body: {
+                success: true,
+                data: {
+                    id: updated[0].id,
+                    title: updated[0].title,
+                    version: Number(updated[0].version) || (currentVersion + 1),
+                    updated_at: updated[0].updated_at
+                }
+            }
+        };
+    });
+
+    if (result.status !== 200) {
+        return res.status(result.status).json(result.body);
+    }
+
+    const io = req.app.get('io');
+    if (io && (result.appliedOps?.length > 0 || title)) {
+        io.to(`sheet-${docId}`).emit('sheet:ops-committed', {
+            docId,
+            clientOpId,
+            version: result.body.data.version,
+            title: result.body.data.title,
+            ops: result.appliedOps,
+            authorId: req.user?.id || null,
+            authorName: req.user ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email : 'Collaborator'
+        });
+    }
+
+    res.json(result.body);
+}));
+
+/**
+ * @route   GET /api/office/documents/:id/comments
+ * @desc    List threaded cell comments for a workbook
+ */
+router.get('/:id/comments', optionalAuth, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (!perm) {
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'Access denied' });
+    }
+
+    const rows = await prisma.$queryRawUnsafe(`
+        SELECT "id", "document_id", "sheet_name", "cell_key", "parent_id", "author_id",
+               "author_name", "body", "mentions", "resolved", "created_at", "updated_at"
+        FROM "office_document_comments"
+        WHERE "document_id" = $1::uuid
+        ORDER BY "created_at" ASC
+    `, docId).catch(() => []);
+
+    res.json({ success: true, data: rows });
+}));
+
+/**
+ * @route   POST /api/office/documents/:id/comments
+ * @desc    Create a cell comment or reply (notifies @mentioned colleagues)
+ */
+router.post('/:id/comments', optionalAuth, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    const { sheetName = 'Sheet1', cellKey, parentId = null, body = '', mentions = [], guestName = null } = req.body || {};
+    if (!cellKey || !String(body).trim()) {
+        return res.status(400).json({ success: false, message: 'cellKey and comment body are required' });
+    }
+
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (!perm || (perm === 'view' && !req.user)) {
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'Insufficient permission to comment' });
+    }
+    if (perm !== 'edit' && !req.user) {
+        return res.status(401).json({ success: false, message: 'Sign in or use an edit link to add comments' });
+    }
+
+    const normCellKey = String(cellKey).trim().toUpperCase();
+    const authorName = req.user
+        ? (`${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || 'Collaborator')
+        : (String(guestName || 'Web Guest').slice(0, 80));
+
+    const inserted = await prisma.$queryRawUnsafe(`
+        INSERT INTO "office_document_comments" (
+            "id", "document_id", "sheet_name", "cell_key", "parent_id", "author_id",
+            "author_name", "body", "mentions", "resolved", "created_at", "updated_at"
+        ) VALUES (
+            gen_random_uuid(), $1::uuid, $2, $3, $4::uuid, $5::uuid, $6, $7, $8::jsonb, FALSE, NOW(), NOW()
+        )
+        RETURNING "id", "document_id", "sheet_name", "cell_key", "parent_id", "author_id",
+                  "author_name", "body", "mentions", "resolved", "created_at", "updated_at"
+    `,
+        docId,
+        String(sheetName).slice(0, 120),
+        normCellKey,
+        parentId || null,
+        req.user?.id || null,
+        authorName,
+        String(body).trim(),
+        JSON.stringify(Array.isArray(mentions) ? mentions : [])
+    );
+
+    const comment = inserted[0];
+
+    if (Array.isArray(mentions) && mentions.length > 0 && req.user?.schoolId) {
+        const mentionedUsers = await prisma.user.findMany({
+            where: { id: { in: mentions }, schoolId: req.user.schoolId },
+            select: { id: true }
+        }).catch(() => []);
+        if (mentionedUsers.length > 0) {
+            await prisma.notification.createMany({
+                data: mentionedUsers
+                    .filter(u => u.id !== req.user.id)
+                    .map(u => ({
+                        userId: u.id,
+                        title: `Mentioned in ${docs[0].title || 'LabSheets'} (${normCellKey})`,
+                        message: `${authorName}: "${String(body).trim().slice(0, 140)}"`,
+                        type: 'document_shared',
+                        reference_type: 'office_document',
+                        reference_id: docId,
+                        action_url: `/documents/excel-editor?id=${docId}`
+                    }))
+            }).catch(() => null);
+        }
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+        io.to(`sheet-${docId}`).emit('sheet:comment-added', { docId, comment });
+    }
+
+    res.status(201).json({ success: true, data: comment });
+}));
+
+/**
+ * @route   PATCH /api/office/documents/:id/comments/:commentId
+ * @desc    Resolve/reopen or edit a cell comment
+ */
+router.patch('/:id/comments/:commentId', optionalAuth, asyncHandler(async (req, res) => {
+    const { id: docId, commentId } = req.params;
+    const { resolved, body } = req.body || {};
+
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (perm !== 'edit') {
+        const existingComment = await prisma.$queryRawUnsafe(`
+            SELECT "author_id" FROM "office_document_comments" WHERE "id" = $1::uuid AND "document_id" = $2::uuid
+        `, commentId, docId).catch(() => []);
+        if (!req.user || existingComment[0]?.author_id !== req.user.id) {
+            return res.status(403).json({ success: false, message: 'Permission denied' });
+        }
+    }
+
+    const updated = await prisma.$queryRawUnsafe(`
+        UPDATE "office_document_comments" SET
+            "resolved" = COALESCE($1, "resolved"),
+            "body" = COALESCE($2, "body"),
+            "updated_at" = NOW()
+        WHERE "id" = $3::uuid AND "document_id" = $4::uuid
+        RETURNING "id", "document_id", "sheet_name", "cell_key", "parent_id", "author_id",
+                  "author_name", "body", "mentions", "resolved", "created_at", "updated_at"
+    `, typeof resolved === 'boolean' ? resolved : null, body ? String(body).trim() : null, commentId, docId);
+
+    if (updated.length === 0) {
+        return res.status(404).json({ success: false, message: 'Comment not found' });
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+        io.to(`sheet-${docId}`).emit('sheet:comment-updated', { docId, comment: updated[0] });
+    }
+
     res.json({ success: true, data: updated[0] });
 }));
 
 /**
+ * @route   DELETE /api/office/documents/:id/comments/:commentId
+ * @desc    Delete a cell comment
+ */
+router.delete('/:id/comments/:commentId', optionalAuth, asyncHandler(async (req, res) => {
+    const { id: docId, commentId } = req.params;
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId).catch(() => []);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docs[0], req.user, req);
+    if (perm !== 'edit') {
+        const existingComment = await prisma.$queryRawUnsafe(`
+            SELECT "author_id" FROM "office_document_comments" WHERE "id" = $1::uuid AND "document_id" = $2::uuid
+        `, commentId, docId).catch(() => []);
+        if (!req.user || existingComment[0]?.author_id !== req.user.id) {
+            return res.status(403).json({ success: false, message: 'Permission denied' });
+        }
+    }
+
+    await prisma.$queryRawUnsafe(`
+        DELETE FROM "office_document_comments"
+        WHERE "id" = $1::uuid AND "document_id" = $2::uuid
+    `, commentId, docId);
+
+    const io = req.app.get('io');
+    if (io) {
+        io.to(`sheet-${docId}`).emit('sheet:comment-deleted', { docId, commentId });
+    }
+
+    res.json({ success: true, message: 'Comment deleted' });
+}));
+
+/**
  * @route   POST /api/office/documents/:id/export
- * @desc    Export document to .docx, .xlsx, or .pdf
+ * @desc    Export document to .docx, .pdf, .md, .xlsx, .csv, .tsv, .pptx, .html, or .json
  */
 router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
     const docId = req.params.id;
-    const { format } = req.body; // docx, xlsx, pdf
+    const {
+        format,
+        sheetName: reqSheetName,
+        sheetIndex,
+        printSettings: reqPrintSettings,
+        headerFooter: reqHeaderFooter,
+        aspectRatio: reqAspectRatio,
+        selectionRange
+    } = req.body;
 
     const docRes = await prisma.$queryRawUnsafe(`
-        SELECT "id", "title", "doc_type", "current_content"
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content"
         FROM "office_documents"
         WHERE "id" = $1::uuid
     `, docId);
@@ -981,10 +2476,32 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
     if (docRes.length === 0) {
         return res.status(404).json({ success: false, message: 'Document not found' });
     }
-
     const docItem = docRes[0];
-    const docType = docItem.doc_type;
+    const perm = await resolveOfficeDocPermission(docItem, req.user, req);
+    if (!perm) {
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'You do not have permission to export this document' });
+    }
+    if (perm === 'view') {
+        return res.status(403).json({ success: false, message: 'Export/download is disabled for view-only access' });
+    }
+
+    const schoolRecord = req.user?.schoolId
+        ? await prisma.school.findUnique({ where: { id: req.user.schoolId }, select: { name: true, nameHindi: true, nameRegional: true, primaryLanguage: true } }).catch(() => null)
+        : (docItem.school_id ? await prisma.school.findUnique({ where: { id: docItem.school_id }, select: { name: true, nameHindi: true, nameRegional: true, primaryLanguage: true } }).catch(() => null) : null);
+    const localeContext = req.localeContext || {};
     const content = docItem.current_content || {};
+    const docLang = req.body.docLanguage || content.docLanguage || localeContext.language || schoolRecord?.primaryLanguage || 'en';
+    const docDir = req.body.docDir || content.docDir || (docLang === 'ur' ? 'rtl' : 'ltr');
+    const schoolName = (docLang === 'hi' && schoolRecord?.nameHindi)
+        ? schoolRecord.nameHindi
+        : (docLang !== 'en' && schoolRecord?.nameRegional)
+            ? schoolRecord.nameRegional
+            : (schoolRecord?.name || 'School');
+    const authorName = req.user ? (`${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || '') : 'Guest';
+
+    const docType = docItem.doc_type;
+    const printSettings = reqPrintSettings || content.printSettings || {};
+    const headerFooter = reqHeaderFooter || content.headerFooter || {};
     const safeTitle = (docItem.title || 'document').replace(/[^a-zA-Z0-9_.-]/g, '_');
 
     let outputBuffer;
@@ -993,115 +2510,103 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
 
     if (docType === 'word') {
         if (format === 'docx') {
-            const plainText = content.plainText || content.html?.replace(/<[^>]*>/g, ' ') || 'Empty document';
-            const paragraphs = plainText.split('\n').filter(Boolean).map(line =>
-                new docx.Paragraph({
-                    children: [new docx.TextRun({ text: line, size: 22 })],
-                    spacing: { after: 120 }
-                })
-            );
-
-            const docxFile = new docx.Document({
-                sections: [{
-                    children: [
-                        new docx.Paragraph({
-                            children: [new docx.TextRun({ text: docItem.title, bold: true, size: 32 })],
-                            spacing: { after: 200 }
-                        }),
-                        ...paragraphs
-                    ]
-                }]
+            outputBuffer = await buildDocxBuffer(docItem.title, {
+                ...content,
+                headerFooter,
+                margins: printSettings.margins || content.margins,
+                orientation: printSettings.orientation || content.orientation,
+                paperSize: printSettings.pageSize || localeContext.paperSize,
+                locale: localeContext.locale,
+                timezone: localeContext.timezone,
+                schoolName,
+                authorName
             });
-            outputBuffer = await docx.Packer.toBuffer(docxFile);
             outputExt = 'docx';
             mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
         } else if (format === 'pdf') {
-            const rawText = content.plainText || content.html?.replace(/<[^>]*>/g, ' ') || 'Empty document';
-            outputBuffer = await documentConverter.convertWordToPdf(
-                Buffer.from(rawText),
-                { title: docItem.title }
-            );
+            const htmlSource = content.html || content.plainText || docItem.title || 'Empty document';
+            outputBuffer = await documentConverter.convertHtmlToPdf(htmlSource, {
+                title: docItem.title,
+                headerText: content.headerText || '',
+                footerText: content.footerText || '',
+                margins: content.margins || 'normal',
+                orientation: content.orientation || 'portrait',
+                printSettings,
+                headerFooter,
+                localeContext,
+                schoolName,
+                authorName
+            });
             outputExt = 'pdf';
             mimeType = 'application/pdf';
         } else if (format === 'txt') {
-            const rawText = content.plainText || content.html?.replace(/<[^>]*>/g, ' ') || '';
+            const rawText = content.plainText || (content.html || '').replace(/<[^>]*>/g, ' ') || '';
             outputBuffer = Buffer.from(rawText, 'utf8');
             outputExt = 'txt';
             mimeType = 'text/plain';
         } else if (format === 'html') {
             const htmlContent = content.html || `<p>${content.plainText || ''}</p>`;
-            const fullHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${safeTitle}</title></head><body>${htmlContent}</body></html>`;
+            const fullHtml = `<!DOCTYPE html><html lang="${docLang}" dir="${docDir}"><head><meta charset="utf-8"><title>${safeTitle}</title><style>body{font-family:system-ui,-apple-system,'Noto Sans Devanagari',sans-serif;max-width:820px;margin:40px auto;padding:0 24px;color:#0f172a;}table{border-collapse:collapse;width:100%;margin:16px 0;}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:start;}th{background:#f1f5f9;}</style></head><body>${htmlContent}</body></html>`;
             outputBuffer = Buffer.from(fullHtml, 'utf8');
             outputExt = 'html';
             mimeType = 'text/html';
         } else if (format === 'md') {
-            const rawText = content.plainText || content.html?.replace(/<[^>]*>/g, '') || '';
-            outputBuffer = Buffer.from(`# ${docItem.title}\n\n${rawText}`, 'utf8');
+            const mdText = htmlToMarkdown(docItem.title, content.html || content.plainText || '');
+            outputBuffer = Buffer.from(mdText, 'utf8');
             outputExt = 'md';
             mimeType = 'text/markdown';
         }
     } else if (docType === 'excel') {
-        // Convert sheet cells to XLSX workbook
-        const wb = XLSX.utils.book_new();
         const sheets = content.sheets || [{ name: 'Sheet1', cells: {} }];
-
-        sheets.forEach(sh => {
-            const ws = {};
-            let maxR = 0;
-            let maxC = 0;
-            const cells = sh.cells || {};
-
-            Object.entries(cells).forEach(([key, cellData]) => {
-                if (!cellData) return;
-                const match = String(key).match(/^([A-Z]+)([0-9]+)$/);
-                if (!match) return;
-
-                let col = 0;
-                for (let i = 0; i < match[1].length; i++) {
-                    col = col * 26 + (match[1].charCodeAt(i) - 64);
-                }
-                const cIdx = col - 1;
-                const rIdx = parseInt(match[2], 10) - 1;
-                maxR = Math.max(maxR, rIdx);
-                maxC = Math.max(maxC, cIdx);
-
-                const cellObj = {};
-                const val = cellData.val;
-                if (typeof val === 'number') {
-                    cellObj.t = 'n';
-                    cellObj.v = val;
-                } else if (typeof val === 'boolean') {
-                    cellObj.t = 'b';
-                    cellObj.v = val;
-                } else {
-                    cellObj.t = 's';
-                    cellObj.v = String(val ?? '');
-                }
-
-                if (cellData.formula && String(cellData.formula).startsWith('=')) {
-                    cellObj.f = String(cellData.formula).substring(1);
-                }
-
-                ws[key] = cellObj;
-            });
-
-            ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(maxR, 9), c: Math.max(maxC, 5) } });
-            XLSX.utils.book_append_sheet(wb, ws, sh.name || 'Sheet1');
-        });
+        const wb = buildWorkbookFromSheets(sheets);
+        const resolvedIdx = typeof sheetIndex === 'number' && sheetIndex >= 0 && sheetIndex < wb.SheetNames.length ? sheetIndex : 0;
+        const targetSheetName = reqSheetName && wb.SheetNames.includes(reqSheetName)
+            ? reqSheetName
+            : wb.SheetNames[resolvedIdx];
 
         if (format === 'xlsx') {
-            outputBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+            outputBuffer = await buildExcelJsBuffer(sheets, {
+                title: docItem.title,
+                freezeHeader: content.freezeHeader,
+                freezeCol: content.freezeCol,
+                freezeRows: content.freezeRows,
+                freezeCols: content.freezeCols,
+                printSettings,
+                headerFooter,
+                localeContext,
+                currency: req.body.currency || content.currency || localeContext.currency,
+                paperSize: printSettings.pageSize || localeContext.paperSize,
+                schoolName,
+                authorName
+            });
             outputExt = 'xlsx';
             mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-        } else if (format === 'csv') {
-            const firstSheet = wb.Sheets[wb.SheetNames[0]];
-            const csvText = XLSX.utils.sheet_to_csv(firstSheet);
+        } else if (format === 'csv' || format === 'tsv') {
+            const targetSheet = wb.Sheets[targetSheetName];
+            const sep = format === 'tsv' ? '\t' : ',';
+            const csvText = XLSX.utils.sheet_to_csv(targetSheet, { FS: sep });
             outputBuffer = Buffer.from(csvText, 'utf8');
-            outputExt = 'csv';
-            mimeType = 'text/csv';
+            outputExt = format;
+            mimeType = format === 'tsv' ? 'text/tab-separated-values' : 'text/csv';
+        } else if (format === 'html') {
+            const targetSheet = wb.Sheets[targetSheetName];
+            const tblHtml = XLSX.utils.sheet_to_html(targetSheet);
+            const wrapped = `<!DOCTYPE html><html lang="${docLang}"><head><meta charset="utf-8"><title>${safeTitle} - ${targetSheetName}</title><style>body{font-family:system-ui,sans-serif;padding:24px;}table{border-collapse:collapse;}td,th{border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;}</style></head><body><h2>${safeTitle} (${targetSheetName})</h2>${tblHtml}</body></html>`;
+            outputBuffer = Buffer.from(wrapped, 'utf8');
+            outputExt = 'html';
+            mimeType = 'text/html';
         } else if (format === 'pdf') {
             const xlsxBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-            outputBuffer = await documentConverter.convertExcelToPdf(xlsxBuffer, { sheetName: wb.SheetNames[0] });
+            outputBuffer = await documentConverter.convertExcelToPdf(xlsxBuffer, {
+                title: docItem.title,
+                sheetName: targetSheetName,
+                printSettings,
+                headerFooter,
+                localeContext,
+                selectionRange,
+                schoolName,
+                authorName
+            });
             outputExt = 'pdf';
             mimeType = 'application/pdf';
         } else if (format === 'json') {
@@ -1111,48 +2616,25 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
         }
     } else if (docType === 'presentation') {
         const slides = content.slides || [];
-        if (format === 'pdf') {
-            const PDFDocument = require('pdfkit');
-            const doc = new PDFDocument({
-                size: [960, 540],
-                layout: 'landscape',
-                margins: { top: 40, bottom: 40, left: 50, right: 50 },
-                autoFirstPage: false
+        const aspect = reqAspectRatio || content.aspectRatio || '16:9';
+        if (format === 'pptx') {
+            outputBuffer = await buildPptxBuffer(docItem.title, slides, {
+                aspectRatio: aspect,
+                headerFooter,
+                locale: localeContext.locale,
+                timezone: localeContext.timezone
             });
-            const chunks = [];
-            doc.on('data', chunk => chunks.push(chunk));
-
-            slides.forEach((slide, sIdx) => {
-                doc.addPage({ size: [960, 540], layout: 'landscape' });
-                doc.rect(0, 0, 960, 540).fill(slide.bgColor || '#0f172a');
-                doc.rect(0, 0, 960, 8).fill('#6366f1');
-
-                doc.fillColor('#ffffff').fontSize(26).font('Helvetica-Bold');
-                doc.text(slide.title || `Slide ${sIdx + 1}`, 50, 45, { width: 860 });
-
-                if (slide.subtitle) {
-                    doc.fillColor('#94a3b8').fontSize(14).font('Helvetica');
-                    doc.text(slide.subtitle, 50, 85, { width: 860 });
-                }
-
-                let yOffset = 130;
-                if (slide.elements && slide.elements.length > 0) {
-                    slide.elements.forEach(el => {
-                        if (el.content) {
-                            doc.fillColor('#e2e8f0').fontSize(14).font('Helvetica');
-                            doc.text(String(el.content), 50, yOffset, { width: 860, lineGap: 6 });
-                            yOffset += 45;
-                        }
-                    });
-                }
-
-                doc.fillColor('#64748b').fontSize(10).font('Helvetica');
-                doc.text(`LabSlides Presentation | Slide ${sIdx + 1} of ${slides.length}`, 50, 510, { width: 860, align: 'right' });
-            });
-
-            doc.end();
-            outputBuffer = await new Promise((resolve) => {
-                doc.on('end', () => resolve(Buffer.concat(chunks)));
+            outputExt = 'pptx';
+            mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+        } else if (format === 'pdf') {
+            outputBuffer = await documentConverter.convertSlidesToPdf(docItem.title, slides, {
+                aspectRatio: aspect,
+                printSettings,
+                headerFooter,
+                localeContext,
+                activeSlideIndex: content.activeSlide || 0,
+                schoolName,
+                authorName
             });
             outputExt = 'pdf';
             mimeType = 'application/pdf';
@@ -1160,18 +2642,20 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
             outputBuffer = Buffer.from(JSON.stringify(content, null, 2), 'utf8');
             outputExt = 'json';
             mimeType = 'application/json';
-        } else if (format === 'html' || format === 'pptx') {
-            let htmlSlideDeck = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${safeTitle}</title><style>
+        } else if (format === 'html') {
+            let htmlSlideDeck = `<!DOCTYPE html><html lang="${docLang}" dir="${docDir}"><head><meta charset="utf-8"><title>${safeTitle}</title><style>
             body{margin:0;background:#090d16;font-family:system-ui,sans-serif;color:#f8fafc;display:flex;flex-direction:column;align-items:center;padding:30px;}
-            .slide{width:960px;height:540px;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:40px;box-sizing:border-box;margin-bottom:30px;box-shadow:0 10px 25px rgba(0,0,0,0.5);display:flex;flex-direction:column;}
-            h1{font-size:28px;margin:0 0 10px 0;color:#60a5fa;}
-            h3{font-size:16px;color:#94a3b8;margin:0 0 20px 0;}
-            p{font-size:15px;line-height:1.6;color:#e2e8f0;}
+            .slide{width:960px;height:${aspect === '4:3' ? 720 : 540}px;border:1px solid #334155;border-radius:12px;padding:40px;box-sizing:border-box;margin-bottom:30px;box-shadow:0 10px 25px rgba(0,0,0,0.5);display:flex;flex-direction:column;}
+            h1{font-size:28px;margin:0 0 10px 0;}
+            h3{font-size:16px;opacity:0.8;margin:0 0 20px 0;}
+            p{font-size:15px;line-height:1.6;}
             </style></head><body>`;
             slides.forEach((sl, idx) => {
-                htmlSlideDeck += `<div class="slide"><h1>${sl.title || `Slide ${idx+1}`}</h1><h3>${sl.subtitle || ''}</h3>${(sl.elements || []).map(e => `<p>${e.content || ''}</p>`).join('')}</div>`;
+                const bg = extractSolidHex(sl.bgColor || sl.bg, '#0f172a');
+                const fg = extractSolidHex(sl.textColor || sl.text, '#f8fafc');
+                htmlSlideDeck += `<div class="slide" style="background:${bg};color:${fg}"><h1>${sl.title || `Slide ${idx + 1}`}</h1><h3>${sl.subtitle || ''}</h3>${(sl.elements || []).map(e => `<p>${e.header ? `<strong>${e.header}</strong><br/>` : ''}${e.formula || e.content || ''}</p>`).join('')}</div>`;
             });
-            htmlSlideDeck += `</body></html>`;
+            htmlSlideDeck += '</body></html>';
             outputBuffer = Buffer.from(htmlSlideDeck, 'utf8');
             outputExt = 'html';
             mimeType = 'text/html';
@@ -1193,6 +2677,16 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
  */
 router.get('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
     const docId = req.params.id;
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if (!(await resolveOfficeDocPermission(docs[0], req.user, req))) {
+        return res.status(403).json({ success: false, message: 'You do not have permission to view revisions' });
+    }
+
     const revisions = await prisma.$queryRawUnsafe(`
         SELECT "id", "document_id", "version_number", "change_summary", "created_at"
         FROM "office_document_revisions"
@@ -1207,17 +2701,20 @@ router.get('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
  * @route   POST /api/office/documents/:id/revisions
  * @desc    Create a named revision milestone
  */
-router.post('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/:id/revisions', authenticate, asyncHandler(async (req, res) => {
     const docId = req.params.id;
     const { summary } = req.body;
-    const userId = req.user?.id || null;
+    const userId = req.user.id;
 
     const docRes = await prisma.$queryRawUnsafe(`
-        SELECT "current_content" FROM "office_documents" WHERE "id" = $1::uuid
+        SELECT "id", "school_id", "created_by", "current_content" FROM "office_documents" WHERE "id" = $1::uuid
     `, docId);
 
     if (docRes.length === 0) {
         return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if ((await resolveOfficeDocPermission(docRes[0], req.user, req)) !== 'edit') {
+        return res.status(403).json({ success: false, message: 'You do not have permission to create revisions' });
     }
 
     const countRes = await prisma.$queryRawUnsafe(`
@@ -1243,8 +2740,18 @@ router.post('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
  * @route   POST /api/office/documents/:id/revisions/:revId/restore
  * @desc    Restore a past revision snapshot
  */
-router.post('/:id/revisions/:revId/restore', optionalAuth, asyncHandler(async (req, res) => {
+router.post('/:id/revisions/:revId/restore', authenticate, asyncHandler(async (req, res) => {
     const { id, revId } = req.params;
+    const docRes = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, id);
+    if (docRes.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if ((await resolveOfficeDocPermission(docRes[0], req.user, req)) !== 'edit') {
+        return res.status(403).json({ success: false, message: 'You do not have permission to restore this document' });
+    }
+
     const revRes = await prisma.$queryRawUnsafe(`
         SELECT "snapshot" FROM "office_document_revisions"
         WHERE "id" = $1::uuid AND "document_id" = $2::uuid
@@ -1268,8 +2775,18 @@ router.post('/:id/revisions/:revId/restore', optionalAuth, asyncHandler(async (r
  * @route   DELETE /api/office/documents/:id
  * @desc    Archive document
  */
-router.delete('/:id', optionalAuth, asyncHandler(async (req, res) => {
+router.delete('/:id', authenticate, asyncHandler(async (req, res) => {
     const docId = req.params.id;
+    const docRes = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId);
+    if (docRes.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if (!canAccessOfficeDoc(docRes[0], req.user)) {
+        return res.status(403).json({ success: false, message: 'Only document owners or school admins can archive this document' });
+    }
+
     await prisma.$queryRawUnsafe(`
         UPDATE "office_documents" SET "is_archived" = TRUE, "updated_at" = NOW()
         WHERE "id" = $1::uuid

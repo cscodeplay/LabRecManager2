@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { compilerAPI } from '@/lib/api';
+import { formatDateTimeLocale } from '@/lib/localeUtils';
 
 // Dynamic Monaco Editor to prevent SSR issues
 const Editor = dynamic(() => import('@monaco-editor/react'), {
@@ -415,13 +416,7 @@ export default function StudentWorkInspectorModal({
         if (!isoString) return { formatted: 'No activity', relative: 'Never' };
         try {
             const date = new Date(isoString);
-            const formatted = date.toLocaleString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
+            const formatted = formatDateTimeLocale(date);
 
             // Relative
             const diffMs = Date.now() - date.getTime();

@@ -18,6 +18,7 @@ import LabInfrastructureTabs from '@/components/LabInfrastructureTabs';
 import ClassroomVoucherPdfModal from '@/components/ClassroomVoucherPdfModal';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 import { formatDate, formatDateTime } from '@/lib/dateUtils';
+import { formatTimeLocale } from '@/lib/localeUtils';
 
 const STANDARD_INTERACTIVE_PANEL_ITEMS = [
     { sNo: 1, nomenclature: 'Interactive Panel Acer 75 inch 32GB/4GB Android', serialNo: 'ZLA01SC018502004494700', quantity: 1, remarks: 'Panel is secured inside ALUMINIUM shutter' },
@@ -151,7 +152,7 @@ export default function LaptopIssuancesPage() {
         staffName: 'Class Incharge',
         staffDesignation: 'Class Incharge / PGT',
         academicSession: '2026-27',
-        dateStr: new Date().toLocaleDateString('en-GB') + ' ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }),
+        dateStr: `${formatDate(new Date())} ${formatTimeLocale(new Date(), { second: '2-digit' })}`,
         items: [...STANDARD_INTERACTIVE_PANEL_ITEMS],
         issuerSign: 'Lab Incharge',
         headOfSchoolSign: 'Principal',
@@ -175,7 +176,7 @@ export default function LaptopIssuancesPage() {
         if (!showClassroomModal) return;
         const updateClock = () => {
             const now = new Date();
-            const dateStr = now.toLocaleDateString('en-GB') + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+            const dateStr = `${formatDate(now)} ${formatTimeLocale(now, { second: '2-digit' })}`;
             setRunningTime(dateStr);
             if (!editingClassroomVoucher) {
                 setClassroomForm(prev => ({ ...prev, dateStr }));
@@ -231,7 +232,7 @@ export default function LaptopIssuancesPage() {
         setEditingClassroomVoucher(null);
         const defaultRoom = classroomMappings.find(m => String(m.roomNumber) === '5') || classroomMappings[0];
         const now = new Date();
-        const initialDateStr = now.toLocaleDateString('en-GB') + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+        const initialDateStr = `${formatDate(now)} ${formatTimeLocale(now, { second: '2-digit' })}`;
 
         setClassroomForm({
             ...initialClassroomForm,
@@ -270,7 +271,7 @@ export default function LaptopIssuancesPage() {
                         staffName: 'Class Incharge',
                         staffDesignation: 'Class Incharge / PGT',
                         academicSession: '2024-2025',
-                        dateStr: new Date().toLocaleDateString('en-GB') + ' ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                        dateStr: formatDateTime(new Date()),
                         items: [...STANDARD_INTERACTIVE_PANEL_ITEMS],
                         issuerSign: 'Lab Incharge',
                         headOfSchoolSign: 'Principal',

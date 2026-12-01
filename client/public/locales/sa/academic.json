@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "उपस्थितिः",
+    "present": "उपस्थितः",
+    "absent": "अनुपस्थितः",
+    "late": "विलम्बितः"
+  },
+  "timetable": {
+    "title": "समयसारिणी"
+  },
+  "quiz": {
+    "title": "प्रश्नोत्तरी च मूल्याङ्कनम्"
+  },
+  "practice": {
+    "title": "सङ्केताभ्यास IDE",
+    "runCode": "सङ्केतं चालयतु"
+  },
+  "notifications": {
+    "title": "सूचनाः",
+    "markAllRead": "सर्वाणि पठितानि चिह्नयतु"
+  }
+}

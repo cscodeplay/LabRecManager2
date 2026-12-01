@@ -1031,14 +1031,16 @@ function buildVectorSpace3DMesh(dims = {}) {
     addMeshBox(v, f, faceColors, -0.04, 0.04, -1.04, -0.96, -0.04, 0.04, '#34d399');
     addMeshBox(v, f, faceColors, -0.04, 0.04, -0.04, 0.04, 0.96, 1.04, '#60a5fa');
 
+    const finOr = (val, fb) => (val !== '' && val !== null && val !== undefined && Number.isFinite(Number(val)) ? Number(val) : fb);
+
     // Vector A (Amber #f59e0b)
-    const rawA = dims?.vectorA || (Array.isArray(dims?.vectors) && dims.vectors[0]) || [1.2, 0.9, 0.4];
-    const ax = Number(rawA[0]) || 1.2, ay = Number(rawA[1]) || 0.9, az = Number(rawA[2]) || 0.4;
+    const rawA = dims?.vectorA || (Array.isArray(dims?.vectors) && dims.vectors[0]) || (dims?.ax !== undefined ? [dims.ax, dims.ay, dims.az] : [1.2, 0.9, 0.4]);
+    const ax = finOr(rawA[0], 1.2), ay = finOr(rawA[1], 0.9), az = finOr(rawA[2], 0.4);
     add3DArrow(v, f, faceColors, [0, 0, 0], [ax, -ay, az], '#f59e0b', 0.045, 0.13, 0.24);
 
     // Vector B (Cyan #06b6d4)
-    const rawB = dims?.vectorB || (Array.isArray(dims?.vectors) && dims.vectors[1]) || [0.3, 1.3, 0.8];
-    const bx = Number(rawB[0]) || 0.3, by = Number(rawB[1]) || 1.3, bz = Number(rawB[2]) || 0.8;
+    const rawB = dims?.vectorB || (Array.isArray(dims?.vectors) && dims.vectors[1]) || (dims?.bx !== undefined ? [dims.bx, dims.by, dims.bz] : [0.3, 1.3, 0.8]);
+    const bx = finOr(rawB[0], 0.3), by = finOr(rawB[1], 1.3), bz = finOr(rawB[2], 0.8);
     add3DArrow(v, f, faceColors, [0, 0, 0], [bx, -by, bz], '#06b6d4', 0.045, 0.13, 0.24);
 
     // Normal Cross Product Vector A x B (Purple #a855f7)
@@ -1921,12 +1923,13 @@ export function render3DObjectSVG(obj) {
     const w = obj.width || 220;
     const h = obj.height || 220;
     const userOpacity = obj.opacity !== undefined ? obj.opacity : 1;
-    const rot = obj.rotation ? `transform="rotate(${obj.rotation} ${w / 2} ${h / 2})"` : '';
+    const rotTransform = obj.rotation ? `rotate(${obj.rotation} ${w / 2} ${h / 2})` : '';
+    const rotAttr = rotTransform ? ` transform="${rotTransform}"` : '';
 
     const networkTexture = getNetworkTexture(obj.modelType);
     const activeTextureUri = obj.textureUrl || (networkTexture ? getTextureSVGDataUri(networkTexture.svg) : null);
     if ((obj.useImageTexture || obj.materialStyle === 'texture') && activeTextureUri) {
-        return `<g ${rot}>
+        return `<g transform="translate(${obj.x || 0}, ${obj.y || 0})${rotTransform ? ` ${rotTransform}` : ''}">
             <image href="${activeTextureUri}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet" opacity="${userOpacity}" />
         </g>`;
     }
@@ -2111,7 +2114,7 @@ export function render3DObjectSVG(obj) {
         }
     }
 
-    return `<g transform="translate(${obj.x || 0}, ${obj.y || 0}) ${rot}">
+    return `<g transform="translate(${obj.x || 0}, ${obj.y || 0})${rotTransform ? ` ${rotTransform}` : ''}">
     <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
         ${polygons}
         ${contourElements}
@@ -2132,6 +2135,7 @@ export default function Whiteboard3DObject({
     onBringForward,
     onSendBackward,
     onSendToBack,
+    onStartConnector,
     scale = 1
 }) {
     const [rotX, setRotX] = useState(obj.rotX || -25);
@@ -2145,6 +2149,8 @@ export default function Whiteboard3DObject({
     const textureFileInputRef = useRef(null);
     const [activeEdgeDrag, setActiveEdgeDrag] = useState(null);
     const lastPointerRef = useRef({ x: 0, y: 0 });
+    const rotStateRef = useRef({ x: obj.rotX ?? -25, y: obj.rotY ?? 45 });
+    rotStateRef.current = { x: rotX, y: rotY };
 
     useEffect(() => {
         if (typeof obj.rotX === 'number') setRotX(obj.rotX);
@@ -2155,15 +2161,12 @@ export default function Whiteboard3DObject({
 
     // Directional rotation helper
     const rotateBy = useCallback((dx, dy) => {
-        setRotY(prevY => {
-            const nextY = (prevY + dx + 360) % 360;
-            setRotX(prevX => {
-                const nextX = Math.max(-85, Math.min(85, prevX + dy));
-                onUpdate && onUpdate({ rotX: nextX, rotY: nextY });
-                return nextX;
-            });
-            return nextY;
-        });
+        const nextY = (rotStateRef.current.y + dx + 360) % 360;
+        const nextX = Math.max(-85, Math.min(85, rotStateRef.current.x + dy));
+        rotStateRef.current = { x: nextX, y: nextY };
+        setRotY(nextY);
+        setRotX(nextX);
+        onUpdate && onUpdate({ rotX: nextX, rotY: nextY });
     }, [onUpdate]);
 
     // Keyboard Arrow Keys Orbit Control (Left/Right for yaw, Up/Down for pitch tilt)
@@ -3357,7 +3360,7 @@ export default function Whiteboard3DObject({
                                     type="button"
                                     onClick={() => onUpdate && onUpdate({ showDimensions: !obj.showDimensions })}
                                     className={`w-full py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
-                                        obj.showDimensions ? 'bg-sky-600 text-white shadow-md' : 'bg-slate-800 text-slate-300 hover:bg-slate-750 hover:text-white border border-slate-700'
+                                        obj.showDimensions ? 'bg-sky-600 text-white shadow-md' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700'
                                     }`}
                                 >
                                     <Ruler size={13} />
@@ -3483,7 +3486,7 @@ export default function Whiteboard3DObject({
                                         <button
                                             type="button"
                                             onClick={() => textureFileInputRef.current?.click()}
-                                            className="flex-1 py-1.5 px-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 hover:text-white border border-slate-700 flex items-center justify-center gap-1.5 transition"
+                                            className="flex-1 py-1.5 px-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white border border-slate-700 flex items-center justify-center gap-1.5 transition"
                                         >
                                             <ImageIcon size={13} className="text-sky-400" />
                                             <span>Upload Image</span>
@@ -3560,7 +3563,7 @@ export default function Whiteboard3DObject({
                             const nextUnit = units[(curIdx + 1) % units.length];
                             onUpdate && onUpdate({ unit: nextUnit });
                         }}
-                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-750 text-[10px] font-mono text-sky-300 border border-slate-700 hover:border-sky-500 transition"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-sky-300 border border-slate-700 hover:border-sky-500 transition"
                         title="Click to Cycle Measurement Unit (cm, mm, m, in, px)"
                     >
                         {obj.unit || 'cm'}
@@ -3716,10 +3719,10 @@ export default function Whiteboard3DObject({
                             style={{ ...style, pointerEvents: 'auto' }}
                             title={`Connect from ${anchor.toUpperCase()} hook`}
                             onPointerDown={(e) => {
-                                // Since this is a self-contained component, we emit a custom event to Whiteboard.jsx 
-                                // that the hook was dragged. Whiteboard.jsx will listen and trigger startConnectorDrag.
+                                e.stopPropagation();
+                                e.preventDefault();
                                 if (onStartConnector) {
-                                    onStartConnector(obj.id, anchor, e);
+                                    onStartConnector(obj, anchor, e);
                                 }
                             }}
                         />

@@ -23,6 +23,7 @@ import {
     Cpu
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { formatTime } from '@/lib/dateUtils';
 
 /**
  * Converts a decimal number into an exact lowest-terms fraction p/q
@@ -449,7 +450,7 @@ export default function EstimatorCalculator({
             const fracStr = frac && frac.den > 1 && frac.den <= 1000 ? frac.str : '';
             setFractionResult(fracStr);
 
-            const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const timestamp = formatTime(new Date());
             setHistory(prev => [
                 {
                     expr: expression,

@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { formatDate } from '@/lib/dateUtils';
+import { formatTimeLocale } from '@/lib/localeUtils';
 import {
     Save,
     X,
@@ -183,7 +185,7 @@ export default function SaveAsDialogModal({
                             <span className="text-slate-400">Current code last autosaved:</span>
                             <span className="text-emerald-400 font-medium flex items-center gap-1 font-mono">
                                 <Clock className="w-3.5 h-3.5 text-emerald-500" />
-                                {new Date(lastAutosavedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} at {new Date(lastAutosavedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                {formatDate(lastAutosavedAt, { month: 'short', day: 'numeric', year: 'numeric' })} at {formatTimeLocale(lastAutosavedAt, { second: '2-digit' })}
                             </span>
                         </div>
                     )}

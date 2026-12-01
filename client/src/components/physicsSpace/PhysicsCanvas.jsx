@@ -250,10 +250,13 @@ export default function PhysicsCanvas({
         // ─── 2. INCLINED PLANE & FBD RENDER ───────────────────────
         else if (sim.type === 'inclined_plane') {
             const rad = (sim.angleDeg * Math.PI) / 180;
-            const baseLen = Math.min(w * 0.75, 420);
-            const wedgeH = baseLen * Math.tan(rad);
-            const startX = 60;
-            const startY = h - 60;
+            const maxWedgeH = Math.max(80, h - 105);
+            const rawBaseLen = Math.min(w * 0.72, 410);
+            const rawH = rawBaseLen * Math.tan(rad);
+            const wedgeH = Math.min(maxWedgeH, rawH);
+            const baseLen = rawH > maxWedgeH && Math.tan(rad) > 0.01 ? (wedgeH / Math.tan(rad)) : rawBaseLen;
+            const startX = Math.max(48, (w - baseLen) / 2);
+            const startY = h - 55;
 
             // Incline Wedge
             ctx.fillStyle = 'rgba(30, 41, 59, 0.8)';
@@ -271,17 +274,17 @@ export default function PhysicsCanvas({
             ctx.strokeStyle = '#38bdf8';
             ctx.lineWidth = 1.8;
             ctx.beginPath();
-            ctx.arc(startX, startY, 40, -rad, 0);
+            ctx.arc(startX, startY, 36, -rad, 0);
             ctx.stroke();
             ctx.fillStyle = '#38bdf8';
             ctx.font = 'bold 12px ui-sans-serif';
-            ctx.fillText(`θ = ${sim.angleDeg}°`, startX + 46, startY - 12);
+            ctx.fillText(`θ = ${sim.angleDeg}°`, startX + 42, startY - 10);
 
             // Block position along hypotenuse
             const hypLen = baseLen / Math.cos(rad);
-            const state = sim.getStateAt(t % (sim.timeToBottom + 2));
-            const frac = sim.timeToBottom > 0 ? (state.distance / sim.planeLength) : 0;
-            const blockHypDist = (1 - frac) * hypLen * 0.85 + hypLen * 0.08;
+            const state = sim.getStateAt(t % ((sim.timeToBottom || 2) + 2));
+            const frac = sim.timeToBottom > 0 ? Math.min(1, state.distance / (sim.planeLength || 1)) : 0;
+            const blockHypDist = (1 - frac) * hypLen * 0.78 + hypLen * 0.14;
 
             const blockCx = startX + blockHypDist * Math.cos(rad);
             const blockCy = startY - blockHypDist * Math.sin(rad);
@@ -302,23 +305,34 @@ export default function PhysicsCanvas({
             ctx.fillText(`m=${sim.mass}kg`, 0, -bh / 2 + 4);
             ctx.restore();
 
-            // Vector Force Arrows on Free Body Diagram:
-            // 1. Gravity mg (straight down)
-            drawVectorArrow(ctx, blockCx, blockCy, blockCx, blockCy + 55, '#ef4444', 'mg', `(${(sim.mg).toFixed(0)} N)`);
-            // 2. Normal force N (perpendicular to surface, away from plane)
-            const nx = blockCx - 45 * Math.sin(rad);
-            const ny = blockCy - 45 * Math.cos(rad);
-            drawVectorArrow(ctx, blockCx, blockCy, nx, ny, '#10b981', 'N', `(${(sim.normalForce).toFixed(0)} N)`);
-            // 3. Friction force f (up the plane)
-            const fx = blockCx + 35 * Math.cos(rad);
-            const fy = blockCy - 35 * Math.sin(rad);
-            drawVectorArrow(ctx, blockCx, blockCy, fx, fy, '#a855f7', 'f_r', `(${(sim.frictionForce).toFixed(1)} N)`);
+            // Block Center-of-Mass (CoM) in canvas space (bh/2 perpendicular from plane)
+            const comX = blockCx - (bh / 2) * Math.sin(rad);
+            const comY = blockCy - (bh / 2) * Math.cos(rad);
+
+            // Center dot
+            ctx.fillStyle = '#f8fafc';
+            ctx.beginPath();
+            ctx.arc(comX, comY, 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 1. Gravity mg (straight down from CoM)
+            drawVectorArrow(ctx, comX, comY, comX, comY + 55, '#ef4444', 'mg', `(${(sim.mg).toFixed(0)} N)`);
+            // 2. Normal force N (perpendicular to surface from CoM)
+            const nx = comX - 45 * Math.sin(rad);
+            const ny = comY - 45 * Math.cos(rad);
+            drawVectorArrow(ctx, comX, comY, nx, ny, '#10b981', 'N', `(${(sim.normalForce).toFixed(0)} N)`);
+            // 3. Friction force f (up the plane from CoM — omit arrow when friction is ~0 N)
+            if (Math.abs(sim.frictionForce) > 0.01) {
+                const fx = comX + 38 * Math.cos(rad);
+                const fy = comY - 38 * Math.sin(rad);
+                drawVectorArrow(ctx, comX, comY, fx, fy, '#a855f7', 'f_r', `(${(sim.frictionForce).toFixed(1)} N)`);
+            }
 
             // Acceleration arrow if sliding
-            if (sim.acceleration > 0) {
-                const ax = blockCx - 35 * Math.cos(rad);
-                const ay = blockCy + 35 * Math.sin(rad);
-                drawVectorArrow(ctx, blockCx - 30 * Math.sin(rad), blockCy - 30 * Math.cos(rad), ax - 30 * Math.sin(rad), ay - 30 * Math.cos(rad), '#38bdf8', 'a', `${sim.acceleration.toFixed(2)} m/s²`);
+            if (sim.acceleration > 0.005) {
+                const ax = comX - 38 * Math.cos(rad);
+                const ay = comY + 38 * Math.sin(rad);
+                drawVectorArrow(ctx, comX - 24 * Math.sin(rad), comY - 24 * Math.cos(rad), ax - 24 * Math.sin(rad), ay - 24 * Math.cos(rad), '#38bdf8', 'a', `${sim.acceleration.toFixed(2)} m/s²`);
             }
         }
 
@@ -451,7 +465,7 @@ export default function PhysicsCanvas({
             ctx.lineTo(lensX, optY + 90);
             ctx.stroke();
 
-            // Lens shape arrowheads (Double arrow for convex, inverted for concave)
+            // Lens shape arrowheads (Converging outward triangles for convex, diverging inward V-tips for concave)
             if (sim.lensType === 'convex') {
                 ctx.fillStyle = '#38bdf8';
                 ctx.beginPath();
@@ -466,6 +480,17 @@ export default function PhysicsCanvas({
                 ctx.lineTo(lensX + 6, optY + 82);
                 ctx.closePath();
                 ctx.fill();
+            } else {
+                ctx.strokeStyle = '#38bdf8';
+                ctx.lineWidth = 2.2;
+                ctx.beginPath();
+                ctx.moveTo(lensX - 7, optY - 95);
+                ctx.lineTo(lensX, optY - 84);
+                ctx.lineTo(lensX + 7, optY - 95);
+                ctx.moveTo(lensX - 7, optY + 95);
+                ctx.lineTo(lensX, optY + 84);
+                ctx.lineTo(lensX + 7, optY + 95);
+                ctx.stroke();
             }
 
             // Focal Points F1 & F2
@@ -499,15 +524,18 @@ export default function PhysicsCanvas({
             ctx.fillText(`Object (h=${sim.ho}cm)`, objX - 30, objTopY - 10);
 
             // Image Arrow (if real/virtual formed)
-            if (isFinite(sim.v)) {
+            if (typeof sim.v === 'number' && Number.isFinite(sim.v)) {
                 const imgX = lensX + sim.v * scale;
                 const imgTopY = optY - sim.hi * scale;
+                const isVirtual = sim.v < 0;
                 ctx.strokeStyle = '#ef4444';
                 ctx.lineWidth = 2.5;
+                if (isVirtual) ctx.setLineDash([4, 3]);
                 ctx.beginPath();
                 ctx.moveTo(imgX, optY);
                 ctx.lineTo(imgX, imgTopY);
                 ctx.stroke();
+                ctx.setLineDash([]);
                 // Arrowhead on Image
                 ctx.fillStyle = '#ef4444';
                 ctx.beginPath();
@@ -519,24 +547,64 @@ export default function PhysicsCanvas({
                 ctx.fill();
                 ctx.fillText(`Image (v=${sim.v}cm)`, imgX - 25, optY + (sim.hi >= 0 ? -sim.hi * scale - 10 : -sim.hi * scale + 15));
 
-                // 3 Principal Light Rays:
-                // Ray 1: Parallel to axis, refracts through F2
-                ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
-                ctx.lineWidth = 1.6;
-                ctx.beginPath();
-                ctx.moveTo(objX, objTopY);
-                ctx.lineTo(lensX, objTopY);
-                ctx.lineTo(imgX, imgTopY);
-                ctx.stroke();
+                const rightEdgeX = w - 24;
+                if (isVirtual || sim.lensType === 'concave') {
+                    // Ray 1: Parallel to axis, diverges forward on right side away from focal point F1 (concave) or F2 (convex)
+                    const virtualOriginX = sim.lensType === 'concave' ? (lensX - fDist) : (lensX + fDist);
+                    const slope1 = (optY - objTopY) / (virtualOriginX - lensX || 1);
+                    const ray1EndY = objTopY + slope1 * (rightEdgeX - lensX);
 
-                // Ray 2: Passes straight through optical center O
-                ctx.strokeStyle = 'rgba(6, 182, 212, 0.85)';
-                ctx.lineWidth = 1.6;
-                ctx.beginPath();
-                ctx.moveTo(objX, objTopY);
-                ctx.lineTo(lensX, optY);
-                ctx.lineTo(imgX, imgTopY);
-                ctx.stroke();
+                    ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.moveTo(objX, objTopY);
+                    ctx.lineTo(lensX, objTopY);
+                    ctx.lineTo(rightEdgeX, ray1EndY);
+                    ctx.stroke();
+
+                    // Virtual dashed backward trace from (lensX, objTopY) through virtual image tip
+                    ctx.setLineDash([4, 4]);
+                    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+                    ctx.beginPath();
+                    ctx.moveTo(lensX, objTopY);
+                    ctx.lineTo(imgX, imgTopY);
+                    ctx.stroke();
+
+                    // Ray 2: Passes straight through optical center O forward to the right + virtual backward trace
+                    const slope2 = (optY - objTopY) / (lensX - objX || 1);
+                    const ray2EndY = optY + slope2 * (rightEdgeX - lensX);
+                    ctx.setLineDash([]);
+                    ctx.strokeStyle = 'rgba(6, 182, 212, 0.9)';
+                    ctx.beginPath();
+                    ctx.moveTo(objX, objTopY);
+                    ctx.lineTo(rightEdgeX, ray2EndY);
+                    ctx.stroke();
+
+                    ctx.setLineDash([4, 4]);
+                    ctx.strokeStyle = 'rgba(6, 182, 212, 0.55)';
+                    ctx.beginPath();
+                    ctx.moveTo(objX, objTopY);
+                    ctx.lineTo(imgX, imgTopY);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+                } else {
+                    // Real converging image on right side
+                    ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.moveTo(objX, objTopY);
+                    ctx.lineTo(lensX, objTopY);
+                    ctx.lineTo(imgX, imgTopY);
+                    ctx.stroke();
+
+                    ctx.strokeStyle = 'rgba(6, 182, 212, 0.85)';
+                    ctx.lineWidth = 1.6;
+                    ctx.beginPath();
+                    ctx.moveTo(objX, objTopY);
+                    ctx.lineTo(lensX, optY);
+                    ctx.lineTo(imgX, imgTopY);
+                    ctx.stroke();
+                }
             }
         }
 
@@ -635,15 +703,21 @@ export default function PhysicsCanvas({
             ctx.lineTo(curveX, curveY - curveH);
             ctx.stroke();
 
-            // Resonance curve (Lorentzian peak at f0)
+            // Resonance curve I(f) / I_max = R / sqrt(R^2 + (XL - XC)^2)
+            const Rval = Math.max(1, Number(simParams?.resistance ?? 50));
+            const Lval = Math.max(1e-4, Number(simParams?.inductance ?? 0.15));
+            const Cval = Math.max(1e-8, Number(simParams?.capacitance ?? 40e-6));
             ctx.strokeStyle = '#818cf8';
             ctx.lineWidth = 2.5;
             ctx.beginPath();
             for (let px = 0; px <= curveW; px += 2) {
-                const freq = sim.f0 * (0.2 + (px / curveW) * 1.6);
-                const delta = (freq - sim.f0);
-                const iPeak = 1 / Math.sqrt(1 + delta * delta * 0.05);
-                const py = curveY - iPeak * (curveH - 15);
+                const freq = Math.max(1, sim.f0 * (0.2 + (px / curveW) * 1.6));
+                const omega = 2 * Math.PI * freq;
+                const xl = omega * Lval;
+                const xc = 1 / (omega * Cval);
+                const z = Math.hypot(Rval, xl - xc);
+                const iNorm = Rval / (z || 1);
+                const py = curveY - iNorm * (curveH - 15);
                 if (px === 0) ctx.moveTo(curveX + px, py);
                 else ctx.lineTo(curveX + px, py);
             }
@@ -651,10 +725,10 @@ export default function PhysicsCanvas({
 
             ctx.fillStyle = '#e2e8f0';
             ctx.font = '10px ui-sans-serif';
-            ctx.fillText(`f_0 = ${sim.f0} Hz (Peak Resonance)`, curveX + curveW / 2 - 40, curveY + 16);
+            ctx.fillText(`f_0 = ${sim.f0} Hz | Q = ${sim.QFactor ?? '—'}`, curveX + curveW / 2 - 55, curveY + 16);
         }
 
-        // ─── 7. BOHR ATOM TRANSITIONS ──────────────────────────────
+        // ─── 7. BOHR ATOM TRANSITIONS (r_n proportional to n^2) ──────
         else if (sim.type === 'bohr_atom') {
             const cx = w / 2;
             const cy = h / 2;
@@ -662,22 +736,22 @@ export default function PhysicsCanvas({
             // Nucleus (Positive Proton)
             ctx.fillStyle = '#ef4444';
             ctx.beginPath();
-            ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+            ctx.arc(cx, cy, 12, 0, Math.PI * 2);
             ctx.fill();
             ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 12px ui-sans-serif';
+            ctx.font = 'bold 11px ui-sans-serif';
             ctx.textAlign = 'center';
             ctx.fillText('+Ze', cx, cy + 4);
 
-            // Electron Energy Level Shells
+            // Electron Energy Level Shells with quadratic radii r_n ∝ n^2
             const maxN = 5;
-            const baseR = 30;
+            const shellRadius = (n) => 20 + (n * n) * 6.4;
             for (let n = 1; n <= maxN; n++) {
-                const rShell = baseR + n * 24;
+                const rShell = shellRadius(n);
                 const isInitial = n === sim.n_initial;
                 const isFinal = n === sim.n_final;
 
-                ctx.strokeStyle = isInitial ? '#38bdf8' : isFinal ? '#10b981' : 'rgba(71, 85, 105, 0.4)';
+                ctx.strokeStyle = isInitial ? '#38bdf8' : isFinal ? '#10b981' : 'rgba(71, 85, 105, 0.45)';
                 ctx.lineWidth = isInitial || isFinal ? 2.5 : 1;
                 ctx.setLineDash(isInitial || isFinal ? [4, 2] : [2, 2]);
                 ctx.beginPath();
@@ -687,13 +761,182 @@ export default function PhysicsCanvas({
 
                 ctx.fillStyle = '#94a3b8';
                 ctx.font = '10px ui-sans-serif';
-                ctx.fillText(`n=${n}`, cx + rShell + 8, cy);
+                ctx.fillText(`n=${n}`, cx + rShell + 14, cy + 3);
             }
 
             // Emitted Photon Wave Transition
-            const rInit = baseR + sim.n_initial * 24;
-            const rFin = baseR + sim.n_final * 24;
+            const rInit = shellRadius(sim.n_initial);
+            const rFin = shellRadius(sim.n_final);
             drawVectorArrow(ctx, cx, cy - rInit, cx, cy - rFin, '#f59e0b', `hν (λ=${sim.wavelength_nm} nm)`);
+        }
+
+        // ─── 8. CARNOT CYCLE (P-V LOOP) ───────────────────────────────
+        else if (sim.type === 'carnot_cycle') {
+            const ox = 85, oy = h - 60, pw = w - 160, ph = h - 140;
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy - ph);
+            ctx.lineTo(ox, oy);
+            ctx.lineTo(ox + pw, oy);
+            ctx.stroke();
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '11px ui-sans-serif';
+            ctx.fillText('P (atm)', ox - 45, oy - ph + 10);
+            ctx.fillText('V (L)', ox + pw - 20, oy + 20);
+
+            const pts = [
+                { x: ox + pw * 0.16, y: oy - ph * 0.85, label: '1' },
+                { x: ox + pw * 0.45, y: oy - ph * 0.56, label: '2' },
+                { x: ox + pw * 0.84, y: oy - ph * 0.18, label: '3' },
+                { x: ox + pw * 0.48, y: oy - ph * 0.34, label: '4' },
+            ];
+            ctx.strokeStyle = '#f59e0b';
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.15)';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(pts[0].x, pts[0].y);
+            ctx.quadraticCurveTo(ox + pw * 0.28, oy - ph * 0.68, pts[1].x, pts[1].y);
+            ctx.quadraticCurveTo(ox + pw * 0.62, oy - ph * 0.32, pts[2].x, pts[2].y);
+            ctx.quadraticCurveTo(ox + pw * 0.65, oy - ph * 0.23, pts[3].x, pts[3].y);
+            ctx.quadraticCurveTo(ox + pw * 0.28, oy - ph * 0.52, pts[0].x, pts[0].y);
+            ctx.fill();
+            ctx.stroke();
+
+            pts.forEach((p, idx) => {
+                ctx.fillStyle = idx < 2 ? '#ef4444' : '#38bdf8';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#e2e8f0';
+                ctx.fillText(`State ${p.label}`, p.x + 8, p.y - 6);
+            });
+            const phase = (t * 0.4) % 4;
+            const segIdx = Math.floor(phase);
+            const f = phase - segIdx;
+            const pA = pts[segIdx], pB = pts[(segIdx + 1) % 4];
+            ctx.fillStyle = '#fde047';
+            ctx.beginPath();
+            ctx.arc(pA.x + (pB.x - pA.x) * f, pA.y + (pB.y - pA.y) * f, 6, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // ─── 9. COULOMB ELECTROSTATIC DIPOLE FIELD ────────────────────
+        else if (sim.type === 'coulomb_field') {
+            const cx = w / 2, cy = h / 2;
+            const q1x = cx - 105, q2x = cx + 105;
+            for (let a = -3; a <= 3; a++) {
+                const spread = a * 26;
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+                ctx.lineWidth = 1.4;
+                ctx.beginPath();
+                ctx.moveTo(q1x, cy);
+                ctx.quadraticCurveTo(cx, cy - spread * 2.2, q2x, cy);
+                ctx.stroke();
+            }
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath(); ctx.arc(q1x, cy, 16, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#3b82f6';
+            ctx.beginPath(); ctx.arc(q2x, cy, 16, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 12px ui-sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('+q', q1x, cy + 4);
+            ctx.fillText('-q', q2x, cy + 4);
+            drawVectorArrow(ctx, q1x + 22, cy, q1x + 68, cy, '#38bdf8', 'E');
+        }
+
+        // ─── 10. DC CIRCUIT & CURRENT LOOP ────────────────────────────
+        else if (sim.type === 'dc_circuit') {
+            const left = 110, right = w - 110, topY = 95, botY = h - 70;
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(left, topY, right - left, botY - topY);
+            ctx.fillStyle = '#090d16';
+            ctx.fillRect(left - 15, (topY + botY) / 2 - 22, 30, 44);
+            ctx.strokeStyle = '#f59e0b';
+            ctx.beginPath();
+            ctx.moveTo(left - 14, (topY + botY) / 2 - 6); ctx.lineTo(left + 14, (topY + botY) / 2 - 6);
+            ctx.moveTo(left - 8, (topY + botY) / 2 + 6); ctx.lineTo(left + 8, (topY + botY) / 2 + 6);
+            ctx.stroke();
+            ctx.fillStyle = '#fbbf24';
+            ctx.font = 'bold 11px ui-sans-serif';
+            ctx.fillText(`${sim.voltage || 12}V`, left - 44, (topY + botY) / 2 + 4);
+            ctx.fillStyle = '#1e293b';
+            ctx.strokeStyle = '#38bdf8';
+            ctx.fillRect((left + right) / 2 - 40, topY - 12, 80, 24);
+            ctx.strokeRect((left + right) / 2 - 40, topY - 12, 80, 24);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.textAlign = 'center';
+            ctx.fillText(`Req = ${sim.Req || '—'} Ω`, (left + right) / 2, topY + 4);
+            drawVectorArrow(ctx, left + 40, topY - 22, left + 100, topY - 22, '#10b981', `I = ${sim.totalCurrent || 0} A`);
+        }
+
+        // ─── 11. LORENTZ MAGNETIC FORCE ───────────────────────────────
+        else if (sim.type === 'lorentz_force') {
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+            ctx.font = '14px monospace';
+            for (let gx = 90; gx <= w - 80; gx += 65) {
+                for (let gy = 85; gy <= h - 60; gy += 65) {
+                    ctx.fillText('×', gx, gy);
+                }
+            }
+            const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.28;
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+            ctx.setLineDash([]);
+            const ang = t * 1.6;
+            const px = cx + R * Math.cos(ang), py = cy + R * Math.sin(ang);
+            drawVectorArrow(ctx, px, py, px - 38 * Math.sin(ang), py + 38 * Math.cos(ang), '#38bdf8', 'v');
+            drawVectorArrow(ctx, px, py, cx + (px - cx) * 0.55, cy + (py - cy) * 0.55, '#ef4444', 'F_B');
+            ctx.fillStyle = '#f59e0b';
+            ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // ─── 12. YDSE DOUBLE SLIT INTERFERENCE ────────────────────────
+        else if (sim.type === 'ydse') {
+            const slitX = 160, screenX = w - 120, cy = h / 2;
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(slitX, 55); ctx.lineTo(slitX, cy - 32);
+            ctx.moveTo(slitX, cy - 16); ctx.lineTo(slitX, cy + 16);
+            ctx.moveTo(slitX, cy + 32); ctx.lineTo(slitX, h - 45);
+            ctx.stroke();
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = 6;
+            ctx.beginPath(); ctx.moveTo(screenX, 55); ctx.lineTo(screenX, h - 45); ctx.stroke();
+            for (let y = 60; y <= h - 50; y += 3) {
+                const intensity = Math.pow(Math.cos(((y - cy) / 22) * Math.PI), 2);
+                ctx.fillStyle = `rgba(56, 189, 248, ${intensity * 0.9})`;
+                ctx.fillRect(screenX + 8, y, 28 * intensity, 3);
+            }
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(slitX, cy - 24); ctx.lineTo(screenX, cy);
+            ctx.moveTo(slitX, cy + 24); ctx.lineTo(screenX, cy);
+            ctx.stroke();
+        }
+
+        // ─── 13. FALLBACK TELEMETRY DIAGRAM FOR CONCEPTUAL CHAPTERS ───
+        else {
+            const cx = w / 2, cy = h / 2;
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.65)';
+            ctx.strokeStyle = 'rgba(99, 102, 241, 0.55)';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.roundRect(cx - 180, cy - 65, 360, 130, 14);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = 'bold 14px ui-sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`Interactive Model: ${String(simType).replace(/_/g, ' ').toUpperCase()}`, cx, cy - 12);
+            ctx.fillStyle = '#94a3b8';
+            ctx.font = '11px ui-sans-serif';
+            ctx.fillText('Adjust parameters or stamp reference canvas onto board', cx, cy + 18);
         }
 
         // Generic Heads-Up Display (HUD)
@@ -713,17 +956,25 @@ export default function PhysicsCanvas({
         ctx.font = '10px ui-sans-serif';
         ctx.fillText(`Time t = ${t.toFixed(2)}s | Speed: ${timeScale}x`, 24, 52);
 
-    }, [timeScale]);
+    }, [simType, simParams, timeScale]);
 
-    // Animation Ticker
+    // Animation Ticker (stops loop when paused to avoid idle 60 FPS CPU burn)
     useEffect(() => {
+        renderSimulation();
+        if (!isPlaying) {
+            lastTimestampRef.current = null;
+            return;
+        }
+
         let isActive = true;
+        lastTimestampRef.current = null;
 
         const loop = (timestamp) => {
             if (!isActive) return;
 
-            if (lastTimestampRef.current !== null && isPlaying) {
-                const dt = (timestamp - lastTimestampRef.current) / 1000;
+            if (lastTimestampRef.current !== null) {
+                const rawDt = (timestamp - lastTimestampRef.current) / 1000;
+                const dt = Math.min(0.05, Math.max(0, rawDt));
                 timeRef.current += dt * timeScale;
             }
             lastTimestampRef.current = timestamp;
@@ -738,7 +989,7 @@ export default function PhysicsCanvas({
             isActive = false;
             if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
         };
-    }, [isPlaying, timeScale, renderSimulation]);
+    }, [isPlaying, simType, simParams, timeScale, renderSimulation]);
 
     return (
         <div className={`relative w-full h-full min-h-[360px] select-none ${className}`}>

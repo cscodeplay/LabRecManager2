@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ഓഫീസ് & മീഡിയ സ്യൂട്ട്",
+    "docsTitle": "ലാബ്‌ഡോക്സ് വേഡ്",
+    "sheetsTitle": "ലാബ്‌ഷീറ്റ്സ് എക്സൽ",
+    "slidesTitle": "ലാബ്‌സ്ലൈഡ്സ്",
+    "pdfTitle": "PDF സ്റ്റുഡിയോ",
+    "converterTitle": "യൂണിവേഴ്സൽ കൺവെർട്ടർ"
+  },
+  "menu": {
+    "file": "ഫയൽ",
+    "edit": "തിരുത്തുക",
+    "view": "കാഴ്ച",
+    "insert": "ചേർക്കുക",
+    "format": "ഫോർമാറ്റ്",
+    "formulas": "സൂത്രവാക്യങ്ങൾ",
+    "review": "അവലോകനം",
+    "tools": "ഉപകരണങ്ങൾ"
+  },
+  "actions": {
+    "newDoc": "പുതിയ പ്രമാണം",
+    "save": "സംരക്ഷിക്കുക",
+    "saving": "സംരക്ഷിക്കുന്നു...",
+    "savedCloud": "ക്ലൗഡിൽ സംരക്ഷിച്ചു",
+    "printPreview": "പ്രിന്റ് പ്രിവ്യൂ",
+    "headerFooter": "ഹെഡറും ഫുട്ടറും",
+    "export": "എക്സ്പോർട്ട്",
+    "share": "പങ്കിടുക",
+    "untitledDocument": "പേരിടാത്ത പ്രമാണം",
+    "untitledWorkbook": "പേരിടാത്ത വർക്ക്ബുക്ക്",
+    "untitledPresentation": "പേരിടാത്ത അവതരണം"
+  },
+  "language": {
+    "docLanguage": "പ്രമാണ ഭാഷ",
+    "writingDirection": "എഴുത്ത് ദിശ",
+    "ltr": "ഇടത്തുനിന്ന് വലത്തോട്ട് (LTR)",
+    "rtl": "വലത്തുനിന്ന് ഇടത്തോട്ട് (RTL)"
+  },
+  "sheets": {
+    "ready": "തയ്യാർ",
+    "addSheet": "ഷീറ്റ് ചേർക്കുക"
+  },
+  "docs": {
+    "wordCount": "{{count}} വാക്കുകൾ"
+  },
+  "slides": {
+    "newSlide": "പുതിയ സ്ലൈഡ്",
+    "startSlideshow": "സ്ലൈഡ്ഷോ ആരംഭിക്കുക"
+  }
+}

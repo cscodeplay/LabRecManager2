@@ -158,10 +158,10 @@ export default function ProtractorTool({
             const localY = dx * Math.sin(baseRad) + dy * Math.cos(baseRad);
 
             // In protractor coordinates: baseline right is 0°, top is 90° (localY < 0), left is 180°
-            // Standard atan2(-localY, localX) gives angle in [0, 180] when localY <= 0
+            // Standard atan2(-localY, localX) gives angle in [0, 180] when localY <= 0; clamp [-90..0) -> 0 and (-180..-90) -> 180
             const rad = Math.atan2(-localY, localX);
             let deg = (rad * 180) / Math.PI;
-            if (deg < 0) deg = 0;
+            if (deg < 0) deg = deg < -90 ? 180 : 0;
             if (deg > 180) deg = 180;
 
             const snapped = snapAngleDeg(deg, moveEvt.shiftKey ? 15 : 1, moveEvt.shiftKey);
@@ -481,15 +481,18 @@ export default function ProtractorTool({
                 );
             })()}
 
-            {/* ─── Floating Top Control HUD: Readout, Resizing, Draw Angle, Baseline, Close ─── */}
-            <div
-                style={{
-                    position: 'absolute',
-                    left: `${vertex.x}px`,
-                    top: `${vertex.y + 20}px`,
-                    transform: 'translate(-50%, 0)',
-                    pointerEvents: 'auto'
-                }}
+            {/* ─── Floating Control HUD: Keep clear of protractor body when flipped ─── */}
+            {(() => {
+                const isUpsideDown = Math.cos(degToRad(baseRotation)) < 0;
+                return (
+                    <div
+                        style={{
+                            position: 'absolute',
+                            left: `${vertex.x}px`,
+                            top: `${vertex.y + (isUpsideDown ? -48 : 20)}px`,
+                            transform: 'translate(-50%, 0)',
+                            pointerEvents: 'auto'
+                        }}
                 className="flex items-center gap-1 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-full px-2 py-0.5 shadow-2xl h-7"
             >
                 {/* Resizing Stepper Minus */}
@@ -559,6 +562,8 @@ export default function ProtractorTool({
                     <X className="w-3 h-3" />
                 </button>
             </div>
+                );
+            })()}
         </div>
     );
 }

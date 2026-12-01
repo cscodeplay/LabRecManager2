@@ -9,12 +9,11 @@ import {
 import { documentsAPI, foldersAPI, googleDriveAPI } from '@/lib/api';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDate } from '@/lib/dateUtils';
 
 const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg'];
 
 export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectImage }) {
-    if (!isOpen) return null;
-
     const [activeTab, setActiveTab] = useState('documents'); // 'documents' | 'drive' | 'onedrive' | 'icloud' | 'screenshots'
     const [searchQuery, setSearchQuery] = useState('');
     const [loading, setLoading] = useState(false);
@@ -22,7 +21,8 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
 
     // --- Multi-Cloud & Alternate Accounts State ---
     const [cloudProviders, setCloudProviders] = useState([]);
-    const [selectedGoogleAccount, setSelectedGoogleAccount] = useState('charan881130@gmail.com');
+    const [driveAccounts, setDriveAccounts] = useState([]);
+    const [selectedGoogleAccount, setSelectedGoogleAccount] = useState('');
     const [showLinkAccountModal, setShowLinkAccountModal] = useState(false);
     const [secondaryGoogleEmail, setSecondaryGoogleEmail] = useState('');
     const [linkedSecondaryAccount, setLinkedSecondaryAccount] = useState(null);
@@ -90,10 +90,26 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
     const loadDriveData = async () => {
         setLoading(true);
         try {
-            // Verify status
-            const sRes = await googleDriveAPI.getStatus();
+            // Verify status & accounts
+            const [sRes, aRes] = await Promise.all([
+                googleDriveAPI.getStatus(),
+                googleDriveAPI.getAccounts?.().catch(() => null)
+            ]);
             const statusData = sRes.data?.data;
             setDriveStatus(statusData);
+            const rawAccounts = aRes?.data?.data?.accounts || statusData?.accounts || [];
+            const normalizedAccounts = Array.isArray(rawAccounts) && rawAccounts.length > 0
+                ? rawAccounts.map(acc => ({
+                    id: acc.id || acc.email,
+                    email: acc.email || acc.id || 'Connected Google Account',
+                    isActive: Boolean(acc.isActive)
+                }))
+                : (statusData?.email ? [{ id: statusData.email, email: statusData.email, isActive: true }] : []);
+            setDriveAccounts(normalizedAccounts);
+            const activeAcc = normalizedAccounts.find(a => a.isActive) || normalizedAccounts[0];
+            if (activeAcc?.email) {
+                setSelectedGoogleAccount(prev => prev || activeAcc.email);
+            }
 
             if (!statusData?.isConfigured) {
                 setLoading(false);
@@ -178,6 +194,7 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
 
     // Effect on tab change or folder/search change
     useEffect(() => {
+        if (!isOpen) return;
         if (activeTab === 'documents') {
             loadDocumentsData();
         } else if (activeTab === 'drive') {
@@ -187,7 +204,7 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
         } else if (activeTab === 'onedrive' || activeTab === 'icloud') {
             loadCloudProviders();
         }
-    }, [activeTab, currentDocFolder, currentDriveFolder, driveViewMode, searchQuery]);
+    }, [isOpen, activeTab, currentDocFolder, currentDriveFolder, driveViewMode, searchQuery]);
 
     // Handle Documents Folder Navigation
     const handleDocFolderClick = (folder) => {
@@ -359,10 +376,12 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
     };
 
     useEffect(() => {
-        if (activeTab === 'web' && webImages.length === 0) {
+        if (isOpen && activeTab === 'web' && webImages.length === 0) {
             searchWebImages();
         }
-    }, [activeTab]);
+    }, [isOpen, activeTab]);
+
+    if (!isOpen) return null;
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
@@ -543,8 +562,8 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
                                     <span className="font-semibold text-slate-900">
                                         {driveStatus?.user?.displayName ? `${driveStatus.user.displayName} ` : 'Google Drive'}
                                     </span>
-                                    <span className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-emerald-200 text-emerald-950 truncate max-w-[260px]" title={driveStatus?.user?.emailAddress || 'charan881130@gmail.com'}>
-                                        {driveStatus?.user?.emailAddress || (driveStatus?.authType === 'oauth_user' ? 'charan881130@gmail.com' : driveStatus?.serviceAccountEmail) || 'charan881130@gmail.com'}
+                                    <span className="font-mono text-[11px] bg-white px-1.5 py-0.5 rounded border border-emerald-200 text-emerald-950 truncate max-w-[260px]" title={driveStatus?.user?.emailAddress || selectedGoogleAccount || driveStatus?.serviceAccountEmail || 'Google Drive'}>
+                                        {driveStatus?.user?.emailAddress || selectedGoogleAccount || driveStatus?.serviceAccountEmail || 'Connected Google Account'}
                                     </span>
                                     <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                                         {driveStatus?.authType === 'oauth_user' ? 'OAuth 2.0 (5 TB)' : 'Service Account'}
@@ -565,18 +584,35 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
                                     <span className="text-[10px] text-emerald-800 font-semibold">Active:</span>
                                     <select
                                         value={selectedGoogleAccount}
-                                        onChange={(e) => {
-                                            if (e.target.value === 'link_new') {
+                                        onChange={async (e) => {
+                                            const val = e.target.value;
+                                            if (val === 'link_new') {
                                                 setShowLinkAccountModal(true);
                                             } else {
-                                                setSelectedGoogleAccount(e.target.value);
-                                                toast.success(`Switched account: ${e.target.value}`, { icon: '🔄' });
+                                                setSelectedGoogleAccount(val);
+                                                try {
+                                                    await googleDriveAPI.switchAccount?.(val);
+                                                    toast.success(`Switched account: ${val}`, { icon: '🔄' });
+                                                    await loadDriveData();
+                                                } catch (switchErr) {
+                                                    toast.error('Failed to switch Google Drive account');
+                                                }
                                             }
                                         }}
                                         className="text-[11px] bg-white border border-emerald-300 rounded px-1.5 py-0.5 text-emerald-950 font-medium focus:ring-1 focus:ring-emerald-500"
                                     >
-                                        <option value="charan881130@gmail.com">charan881130@gmail.com (Primary · 5 TB)</option>
-                                        {linkedSecondaryAccount && (
+                                        {driveAccounts.length > 0 ? (
+                                            driveAccounts.map((acc) => (
+                                                <option key={acc.id || acc.email} value={acc.email || acc.id}>
+                                                    {acc.email}{acc.isActive ? ' (Active)' : ''}
+                                                </option>
+                                            ))
+                                        ) : (
+                                            <option value={driveStatus?.email || ''}>
+                                                {driveStatus?.email || 'Connected Google Account'}
+                                            </option>
+                                        )}
+                                        {linkedSecondaryAccount && !driveAccounts.some(a => a.email === linkedSecondaryAccount) && (
                                             <option value={linkedSecondaryAccount}>{linkedSecondaryAccount} (Secondary)</option>
                                         )}
                                         <option value="link_new">+ Link Another Google Account...</option>
@@ -1052,7 +1088,7 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
                                             <div className="p-2.5 bg-white border-t border-slate-100">
                                                 <p className="text-xs font-medium text-slate-800 truncate" title={doc.name}>{doc.name}</p>
                                                 <p className="text-[10px] text-slate-400 mt-0.5">
-                                                    {new Date(doc.createdAt).toLocaleDateString()}
+                                                    {formatDate(doc.createdAt)}
                                                 </p>
                                             </div>
                                         </div>
@@ -1192,7 +1228,7 @@ export default function WhiteboardImagePickerModal({ isOpen, onClose, onSelectIm
 
             {/* Link Secondary Google Account Modal */}
             {showLinkAccountModal && (
-                <div className="fixed inset-0 z-60 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+                <div className="fixed inset-0 z-[60] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
                     <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200 animate-in fade-in zoom-in-95">
                         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                             <div className="flex items-center gap-2">

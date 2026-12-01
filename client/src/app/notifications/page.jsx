@@ -9,12 +9,14 @@ import {
     Calendar, AlertTriangle, ShieldCheck
 } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
+import { useTranslation } from 'react-i18next';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 
 export default function NotificationsPage() {
     const router = useRouter();
+    const { t } = useTranslation(['academic', 'common']);
     const { isAuthenticated, _hasHydrated } = useAuthStore();
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -191,7 +193,7 @@ export default function NotificationsPage() {
                         <div>
                             <h1 className="text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                                 <Bell className="w-5 h-5 text-primary-600" />
-                                Notifications Center
+                                {t('notifications.title', { defaultValue: 'Notifications Center' })}
                                 {unreadCount > 0 && (
                                     <span className="px-2.5 py-0.5 bg-red-500 text-white text-xs font-extrabold rounded-full animate-pulse shadow-xs">
                                         {unreadCount} unread
@@ -210,7 +212,7 @@ export default function NotificationsPage() {
                                 className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
                             >
                                 <CheckCheck className="w-4 h-4 text-emerald-500" />
-                                Mark all read
+                                {t('notifications.markAllRead', { defaultValue: 'Mark all read' })}
                             </button>
                         )}
                         {readCount > 0 && (

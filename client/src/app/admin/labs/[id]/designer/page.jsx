@@ -21,21 +21,24 @@ export default function LabDesignerPage() {
 
     useEffect(() => {
         if (!labId) return;
+        let cancelled = false;
+        const loadLabDetails = async () => {
+            setLoading(true);
+            try {
+                const res = await api.get(`/labs/${labId}`);
+                if (!cancelled) {
+                    setLab(res.data?.data?.lab || res.data?.data);
+                }
+            } catch (error) {
+                console.error('Failed to load lab:', error);
+                if (!cancelled) toast.error('Failed to load lab information');
+            } finally {
+                if (!cancelled) setLoading(false);
+            }
+        };
         loadLabDetails();
+        return () => { cancelled = true; };
     }, [labId]);
-
-    const loadLabDetails = async () => {
-        setLoading(true);
-        try {
-            const res = await api.get(`/labs/${labId}`);
-            setLab(res.data?.data?.lab || res.data?.data);
-        } catch (error) {
-            console.error('Failed to load lab:', error);
-            toast.error('Failed to load lab information');
-        } finally {
-            setLoading(false);
-        }
-    };
 
     if (loading) {
         return (
@@ -102,10 +105,10 @@ export default function LabDesignerPage() {
                 {/* Right Quick Navigation Links */}
                 <div className="flex items-center gap-2">
                     <Link
-                        href={`/admin/labs/${lab.id}`}
+                        href={`/admin/labs/${lab.id}/pcs`}
                         className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors flex items-center gap-1.5"
                     >
-                        <span>Lab Details</span>
+                        <span>Workstations & Inventory</span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                     </Link>
                     <Link

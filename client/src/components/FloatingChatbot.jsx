@@ -18,6 +18,8 @@ import {
 import ReactECharts from 'echarts-for-react';
 import { useAuthStore } from '@/lib/store';
 import api, { reportsAPI, meetingAPI, calendarAPI, assignmentsAPI, classesAPI, timetableAPI, usersAPI, ticketsAPI, labsAPI, procurementAPI, trainingAPI, documentsAPI, foldersAPI, googleDriveAPI } from '@/lib/api';
+import { formatDate, formatDateTime } from '@/lib/dateUtils';
+import { formatCurrencyLocale, getCurrencySymbol } from '@/lib/localeUtils';
 import VoiceInputButton from './VoiceInputButton';
 import FileReferenceDropdown from './FileReferenceDropdown';
 import GenericDataImportConfirmCard from './GenericDataImportConfirmCard';
@@ -1203,7 +1205,7 @@ function ReportActionCard({ action }) {
             const reportTitle = `${(action.entities || ['Institutional']).join(' & ')} Report`;
             await reportsAPI.sendEmail({
                 to: emailTo.trim(),
-                subject: `[LabRecManager] ${reportTitle} - ${new Date().toLocaleDateString()}`,
+                subject: `[LabRecManager] ${reportTitle} - ${formatDate(new Date())}`,
                 reportTitle,
                 reportResults: reportData?.reportResults,
                 entities: action.entities || ['students'],
@@ -1316,7 +1318,7 @@ function ReportActionCard({ action }) {
         <span class="badge">${(action.entities || ['report']).join(' • ')}</span>
     </div>
     <div class="meta">
-        <strong>Generated On:</strong> ${new Date().toLocaleString()} | <strong>Target Entities:</strong> ${(action.entities || []).join(', ')}
+        <strong>Generated On:</strong> ${formatDateTime(new Date())} | <strong>Target Entities:</strong> ${(action.entities || []).join(', ')}
     </div>`;
 
                 for (const k of keys) {
@@ -1870,7 +1872,7 @@ function MeetingActionCard({ action, onConfirmed }) {
 
     const handleCopyInvite = () => {
         const d = datetimeVal ? new Date(datetimeVal) : new Date(action.scheduledAt);
-        const formattedDate = !isNaN(d.getTime()) ? d.toLocaleString() : 'As scheduled';
+        const formattedDate = !isNaN(d.getTime()) ? formatDateTime(d) : 'As scheduled';
         const inviteText = `📢 **Meeting Invitation: ${title}**\n🗓️ **Date & Time:** ${formattedDate}\n⏱️ **Duration:** ${duration} minutes\n👥 **Audience:** ${targetName}\n🔑 **Meeting ID:** ${action.meetingLink}\n🔗 **Join Link:** ${window.location.origin}/meeting/${action.meetingLink}`;
         navigator.clipboard.writeText(inviteText);
         setCopied(true);
@@ -1961,10 +1963,7 @@ function MeetingActionCard({ action, onConfirmed }) {
         }
     };
 
-    const displayDate = datetimeVal ? new Date(datetimeVal).toLocaleString([], {
-        weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
-        hour: '2-digit', minute: '2-digit'
-    }) : (action.scheduledAt ? new Date(action.scheduledAt).toLocaleString() : 'Now');
+    const displayDate = datetimeVal ? formatDateTime(datetimeVal) : (action.scheduledAt ? formatDateTime(action.scheduledAt) : 'Now');
 
     return (
         <div className="mt-2.5 rounded-2xl border border-indigo-200 bg-gradient-to-b from-indigo-50/90 via-white to-violet-50/50 shadow-sm overflow-hidden text-[12px]">
@@ -2716,7 +2715,7 @@ function AssignmentActionCard({ action }) {
         if (!isoStr) return 'No deadline';
         try {
             const d = new Date(isoStr);
-            return isNaN(d.getTime()) ? isoStr : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            return isNaN(d.getTime()) ? isoStr : formatDateTime(d);
         } catch {
             return isoStr;
         }
@@ -3117,7 +3116,7 @@ function CalendarActionCard({ action }) {
     const formattedDate = singleEvent.date ? (() => {
         try {
             const d = new Date(singleEvent.date);
-            return isNaN(d.getTime()) ? singleEvent.date : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+            return isNaN(d.getTime()) ? singleEvent.date : formatDate(d, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
         } catch {
             return singleEvent.date;
         }
@@ -4436,7 +4435,7 @@ function ProcurementActionCard({ action }) {
                                         value={it.estimatedUnitPrice || ''}
                                         onChange={(e) => handleItemChange(idx, 'estimatedUnitPrice', e.target.value)}
                                         className="w-20 px-1.5 py-1 bg-white border border-slate-300 rounded text-xs text-right"
-                                        placeholder="₹ Price"
+                                        placeholder={`${getCurrencySymbol()} Price`}
                                     />
                                     <button
                                         type="button"
@@ -4486,7 +4485,7 @@ function ProcurementActionCard({ action }) {
                             <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
                                 <span>Requested Items ({items.length})</span>
                                 <span className="text-emerald-700 font-semibold">
-                                    {totalEstimate > 0 ? `Est. Total: ₹${totalEstimate.toLocaleString('en-IN')}` : ''}
+                                    {totalEstimate > 0 ? `Est. Total: ${formatCurrencyLocale(totalEstimate, { decimals: 0 })}` : ''}
                                 </span>
                             </div>
                             <div className="divide-y divide-slate-200/80">
@@ -4497,7 +4496,7 @@ function ProcurementActionCard({ action }) {
                                         </span>
                                         {it.estimatedUnitPrice ? (
                                             <span className="font-mono text-slate-600">
-                                                ₹{(parseFloat(it.estimatedUnitPrice) * (parseInt(it.quantity) || 1)).toLocaleString('en-IN')}
+                                                {formatCurrencyLocale(parseFloat(it.estimatedUnitPrice) * (parseInt(it.quantity) || 1), { decimals: 0 })}
                                             </span>
                                         ) : null}
                                     </div>
@@ -4513,7 +4512,7 @@ function ProcurementActionCard({ action }) {
                             <div className="bg-slate-100/70 p-2 rounded-lg">
                                 <span className="text-[10px] text-slate-500 block">Estimated Budget</span>
                                 <span className="font-bold text-emerald-700">
-                                    ₹{totalEstimate ? totalEstimate.toLocaleString('en-IN') : (action?.estimatedTotal ? parseFloat(action.estimatedTotal).toLocaleString('en-IN') : 'TBD')}
+                                    {totalEstimate ? formatCurrencyLocale(totalEstimate, { decimals: 0 }) : (action?.estimatedTotal ? formatCurrencyLocale(parseFloat(action.estimatedTotal), { decimals: 0 }) : 'TBD')}
                                 </span>
                             </div>
                         </div>
@@ -5882,7 +5881,7 @@ function TrainingAssignmentActionCard({ action }) {
                             <div className="bg-slate-100/70 p-2 rounded-lg">
                                 <span className="text-[10px] text-slate-500 block">Deadline</span>
                                 <span className="font-semibold text-slate-700 text-[11px]">
-                                    {deadline ? new Date(deadline).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No deadline'}
+                                    {deadline ? formatDateTime(deadline) : 'No deadline'}
                                 </span>
                             </div>
                             <div className="bg-slate-100/70 p-2 rounded-lg">
@@ -6965,7 +6964,7 @@ function LaptopIssueActionCard({ action }) {
                     </div>
                     <div className="flex justify-between">
                         <span className="text-slate-500 font-medium">Issued Date & Time:</span>
-                        <span className="font-medium">{issuedAt ? issuedAt.replace('T', ' ') : new Date().toLocaleString()}</span>
+                        <span className="font-medium">{issuedAt ? issuedAt.replace('T', ' ') : formatDateTime(new Date())}</span>
                     </div>
                     {expectedReturnDate && (
                         <div className="flex justify-between">
@@ -7241,7 +7240,7 @@ function LaptopReturnActionCard({ action }) {
                     <span>Laptop Successfully Returned & Received!</span>
                 </div>
                 <p className="text-[11px] text-slate-600">
-                    Laptop <strong>{selectedIssuance.itemNumber}</strong> returned by <strong>{selectedIssuance.userName}</strong> on {returnedAt ? returnedAt.replace('T', ' ') : new Date().toLocaleString()}.
+                    Laptop <strong>{selectedIssuance.itemNumber}</strong> returned by <strong>{selectedIssuance.userName}</strong> on {returnedAt ? returnedAt.replace('T', ' ') : formatDateTime(new Date())}.
                 </p>
             </div>
         );
@@ -10202,7 +10201,7 @@ export default function FloatingChatbot() {
                                             className="w-full text-left p-3 bg-white border border-slate-200 rounded-lg hover:border-indigo-300 hover:shadow-sm transition group"
                                         >
                                             <div className="font-medium text-slate-800 text-sm truncate">{s.description || 'Chat Session'}</div>
-                                            <div className="text-[10px] text-slate-400 mt-1">{new Date(s.createdAt).toLocaleString()}</div>
+                                            <div className="text-[10px] text-slate-400 mt-1">{formatDateTime(s.createdAt)}</div>
                                         </button>
                                     ))}
                                 </div>
@@ -10847,7 +10846,7 @@ export default function FloatingChatbot() {
                                                         </p>
                                                         <p className="text-[10px] text-slate-400">
                                                             {file.size ? `${Math.round(file.size / 1024)} KB` : 'Google Doc'}
-                                                            {file.modifiedTime && ` • ${new Date(file.modifiedTime).toLocaleDateString()}`}
+                                                            {file.modifiedTime && ` • ${formatDate(file.modifiedTime)}`}
                                                         </p>
                                                     </div>
                                                 </div>

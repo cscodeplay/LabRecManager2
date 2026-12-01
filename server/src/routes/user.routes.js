@@ -7,6 +7,7 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { uploadSingle } = require('../middleware/upload');
 const { asyncHandler } = require('../middleware/errorHandler');
 const { createStudentProfileExtras, createBulkProfileExtras } = require('../utils/profileHelper');
+const { getUserLocalePrefs, upsertUserLocalePrefs } = require('../utils/localePrefs');
 
 /**
  * @route   GET /api/users
@@ -224,8 +225,10 @@ router.get('/:id', authenticate, asyncHandler(async (req, res) => {
             phone: true,
             firstName: true,
             firstNameHindi: true,
+            firstNameRegional: true,
             lastName: true,
             lastNameHindi: true,
+            lastNameRegional: true,
             role: true,
             admissionNumber: true,
             studentId: true,
@@ -263,9 +266,11 @@ router.get('/:id', authenticate, asyncHandler(async (req, res) => {
         });
     }
 
+    const localePrefs = await getUserLocalePrefs(user.id);
+
     res.json({
         success: true,
-        data: { user }
+        data: { user: { ...user, localePrefs } }
     });
 }));
 
@@ -284,9 +289,10 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
     }
 
     const {
-        firstName, firstNameHindi, lastName, lastNameHindi,
+        firstName, firstNameHindi, firstNameRegional, lastName, lastNameHindi, lastNameRegional,
         phone, preferredLanguage, profileImageUrl, gender,
-        parentName, parentPhone, parentEmail, parentRelation, parentWhatsAppEnabled
+        parentName, parentPhone, parentEmail, parentRelation, parentWhatsAppEnabled,
+        localePrefs
     } = req.body;
 
     // Admin can update more fields
@@ -304,8 +310,10 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
         data: {
             firstName,
             firstNameHindi,
+            firstNameRegional,
             lastName,
             lastNameHindi,
+            lastNameRegional,
             phone,
             preferredLanguage,
             profileImageUrl,
@@ -321,7 +329,11 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
             id: true,
             email: true,
             firstName: true,
+            firstNameHindi: true,
+            firstNameRegional: true,
             lastName: true,
+            lastNameHindi: true,
+            lastNameRegional: true,
             role: true,
             gender: true,
             profileImageUrl: true,
@@ -329,11 +341,16 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
         }
     });
 
+    let savedLocalePrefs = await getUserLocalePrefs(req.params.id);
+    if (localePrefs && typeof localePrefs === 'object') {
+        savedLocalePrefs = await upsertUserLocalePrefs(req.params.id, localePrefs);
+    }
+
     res.json({
         success: true,
         message: 'User updated successfully',
         messageHindi: 'उपयोगकर्ता सफलतापूर्वक अपडेट किया गया',
-        data: { user }
+        data: { user: { ...user, localePrefs: savedLocalePrefs } }
     });
 }));
 

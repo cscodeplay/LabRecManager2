@@ -9,9 +9,11 @@ import {
     Plus, Clock, ArrowRight, Check, ChevronRight,
     Sun, Moon, Laptop, ChevronDown, ChevronUp, Eye
 } from 'lucide-react';
+import { formatDate } from '@/lib/dateUtils';
 import api from '@/lib/api';
 import { useThemeStore } from '@/lib/store';
 import OfficeAppBlurLoader from '@/components/OfficeAppBlurLoader';
+import LanguageSelector from '@/components/LanguageSelector';
 import {
     FluentWordDocIcon,
     FluentExcelDocIcon,
@@ -123,6 +125,7 @@ const SUITE_APPS = [
 export default function OfficeFloatingTopNav() {
     const pathname = usePathname();
     const router = useRouter();
+    const isExcelEditor = pathname?.startsWith('/documents/excel-editor');
 
     const { theme, setTheme } = useThemeStore();
     const [isDark, setIsDark] = useState(false);
@@ -162,7 +165,13 @@ export default function OfficeFloatingTopNav() {
         setNavigatingApp(null);
     }, [pathname]);
 
-    // Escape key listener to close Welcome Launchpad
+    // Escape key listener to close Welcome Launchpad & external launcher trigger
+    useEffect(() => {
+        const handleOpenLaunchpad = () => setIsWelcomeOpen(true);
+        window.addEventListener('open-office-suite-launchpad', handleOpenLaunchpad);
+        return () => window.removeEventListener('open-office-suite-launchpad', handleOpenLaunchpad);
+    }, []);
+
     useEffect(() => {
         if (!isWelcomeOpen) return;
         const handleEscape = (e) => {
@@ -233,7 +242,8 @@ export default function OfficeFloatingTopNav() {
 
     return (
         <>
-            {/* Top Navigation Bar: Fully Opaque, Stable Layout without Accidental Timeouts - Positioned cleanly below Global Search Bar */}
+            {/* Top Navigation Bar: Hidden in LabSheets where the 4-square launcher docks into the top workbook tab strip */}
+            {!isExcelEditor && (
             <div
                 onMouseEnter={() => setIsHovered(true)}
                 onMouseLeave={() => setIsHovered(false)}
@@ -322,6 +332,8 @@ export default function OfficeFloatingTopNav() {
 
                         <div className={`h-4 w-px mx-0.5 ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
 
+                        <LanguageSelector compact dropDirection="down" />
+
                         {/* Minimize / Collapse Bar Button */}
                         <button
                             type="button"
@@ -336,6 +348,7 @@ export default function OfficeFloatingTopNav() {
                     </div>
                 )}
             </div>
+            )}
 
             {/* Welcome Launchpad Modal: Full Light & Dark Theme Support */}
             {isWelcomeOpen && (
@@ -417,6 +430,8 @@ export default function OfficeFloatingTopNav() {
                                         <span className="hidden sm:inline text-[11px]">Dark</span>
                                     </button>
                                 </div>
+
+                                <LanguageSelector compact dropDirection="down" />
 
                                 {/* Close Button */}
                                 <button
@@ -735,7 +750,7 @@ export default function OfficeFloatingTopNav() {
                                                                 {doc.doc_type}
                                                             </span>
                                                             <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                                                {new Date(doc.updated_at || doc.created_at).toLocaleDateString()}
+                                                                {formatDate(doc.updated_at || doc.created_at)}
                                                             </span>
                                                         </div>
                                                     </div>

@@ -35,10 +35,12 @@ export default function WhiteboardMinimap({
     viewportHeight,
     shapes = [],
     shapeObjects = [],
+    connectors = [],
     texts = [],
     textObjects = [],
     images = [],
     imageObjects = [],
+    effectiveZoom,
     isDrawing = false,
     onCaptureScreenshot,
     onToggleFullscreen,
@@ -78,6 +80,19 @@ export default function WhiteboardMinimap({
     }, [setPanOffset, onPanChange]);
 
     const resolvedShapes = useMemo(() => (shapes && shapes.length > 0 ? shapes : shapeObjects) || [], [shapes, shapeObjects]);
+    const nonConnectorShapes = useMemo(() => resolvedShapes.filter(s => s && s.type !== 'connector'), [resolvedShapes]);
+    const resolvedConnectors = useMemo(() => {
+        const seen = new Set();
+        const combined = [];
+        [...(connectors || []), ...resolvedShapes.filter(s => s && s.type === 'connector')].forEach((conn, idx) => {
+            if (!conn) return;
+            const key = conn.id || `conn_${idx}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            combined.push(conn);
+        });
+        return combined;
+    }, [connectors, resolvedShapes]);
     const resolvedTexts = useMemo(() => (texts && texts.length > 0 ? texts : textObjects) || [], [texts, textObjects]);
     const resolvedImages = useMemo(() => (images && images.length > 0 ? images : imageObjects) || [], [images, imageObjects]);
 
@@ -87,7 +102,7 @@ export default function WhiteboardMinimap({
     const bounds = useMemo(() => {
         const containerW = containerRef?.current?.clientWidth || viewportWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
         const containerH = containerRef?.current?.clientHeight || viewportHeight || (typeof window !== 'undefined' ? window.innerHeight : 700);
-        const z = zoomLevel || 1;
+        const z = effectiveZoom || zoomLevel || 1;
 
         const vpCanvasW = containerW / z;
         const vpCanvasH = containerH / z;
@@ -99,7 +114,7 @@ export default function WhiteboardMinimap({
         let maxX = Math.max(canvasWidth, vpCanvasX + vpCanvasW);
         let maxY = Math.max(canvasHeight, vpCanvasY + vpCanvasH);
 
-        const allObjects = [...resolvedShapes, ...resolvedTexts, ...resolvedImages];
+        const allObjects = [...nonConnectorShapes, ...resolvedTexts, ...resolvedImages];
         allObjects.forEach((obj) => {
             if (!obj) return;
             const ox = obj.x ?? 0;
@@ -110,6 +125,21 @@ export default function WhiteboardMinimap({
             if (oy < minY) minY = oy;
             if (ox + ow > maxX) maxX = ox + ow;
             if (oy + oh > maxY) maxY = oy + oh;
+        });
+
+        resolvedConnectors.forEach((conn) => {
+            const pts = [
+                conn.sourcePoint,
+                conn.targetPoint,
+                Number.isFinite(conn.startX) && Number.isFinite(conn.startY) ? { x: conn.startX, y: conn.startY } : null,
+                Number.isFinite(conn.endX) && Number.isFinite(conn.endY) ? { x: conn.endX, y: conn.endY } : null
+            ].filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+            pts.forEach((pt) => {
+                if (pt.x < minX) minX = pt.x;
+                if (pt.y < minY) minY = pt.y;
+                if (pt.x > maxX) maxX = pt.x;
+                if (pt.y > maxY) maxY = pt.y;
+            });
         });
 
         minX -= 80;
@@ -127,7 +157,7 @@ export default function WhiteboardMinimap({
             vpCanvasW,
             vpCanvasH
         };
-    }, [containerRef, viewportWidth, viewportHeight, panOffset, zoomLevel, canvasWidth, canvasHeight, resolvedShapes, resolvedTexts, resolvedImages]);
+    }, [containerRef, viewportWidth, viewportHeight, panOffset, effectiveZoom, zoomLevel, canvasWidth, canvasHeight, nonConnectorShapes, resolvedConnectors, resolvedTexts, resolvedImages]);
 
     const viewportRect = useMemo(() => {
         const vpX = ((bounds.vpCanvasX - bounds.minX) / bounds.totalW) * MAP_WIDTH;
@@ -197,10 +227,17 @@ export default function WhiteboardMinimap({
 
     const fitToScreen = useCallback((e) => {
         e?.stopPropagation();
-        const allObjects = [...resolvedShapes, ...resolvedTexts, ...resolvedImages];
+        const allObjects = [...nonConnectorShapes, ...resolvedTexts, ...resolvedImages];
+        const connectorPoints = resolvedConnectors.flatMap((conn) => ([
+            conn.sourcePoint,
+            conn.targetPoint,
+            Number.isFinite(conn.startX) && Number.isFinite(conn.startY) ? { x: conn.startX, y: conn.startY } : null,
+            Number.isFinite(conn.endX) && Number.isFinite(conn.endY) ? { x: conn.endX, y: conn.endY } : null
+        ])).filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+
         let minX = 0, minY = 0, maxX = canvasWidth, maxY = canvasHeight;
 
-        if (allObjects.length > 0) {
+        if (allObjects.length > 0 || connectorPoints.length > 0) {
             minX = Infinity; minY = Infinity; maxX = -Infinity; maxY = -Infinity;
             allObjects.forEach((obj) => {
                 if (!obj) return;
@@ -213,6 +250,12 @@ export default function WhiteboardMinimap({
                 if (ox + ow > maxX) maxX = ox + ow;
                 if (oy + oh > maxY) maxY = oy + oh;
             });
+            connectorPoints.forEach((pt) => {
+                if (pt.x < minX) minX = pt.x;
+                if (pt.y < minY) minY = pt.y;
+                if (pt.x > maxX) maxX = pt.x;
+                if (pt.y > maxY) maxY = pt.y;
+            });
             minX -= 60; minY -= 60; maxX += 60; maxY += 60;
         }
 
@@ -221,13 +264,14 @@ export default function WhiteboardMinimap({
         const contentW = Math.max(100, maxX - minX);
         const contentH = Math.max(100, maxY - minY);
 
-        const fitZoom = Math.max(0.25, Math.min(2.5, +(Math.min(containerW / contentW, containerH / contentH)).toFixed(2)));
+        const baseFitScale = effectiveZoom && zoomLevel ? (effectiveZoom / zoomLevel) : 1;
+        const fitZoom = Math.max(0.25, Math.min(2.5, +((Math.min(containerW / contentW, containerH / contentH)) / baseFitScale).toFixed(2)));
         changeZoom(fitZoom);
         changePan({
             x: Math.round((canvasWidth / 2) - ((minX + maxX) / 2)),
             y: Math.round((canvasHeight / 2) - ((minY + maxY) / 2))
         });
-    }, [resolvedShapes, resolvedTexts, resolvedImages, canvasWidth, canvasHeight, containerRef, viewportWidth, viewportHeight, changeZoom, changePan]);
+    }, [nonConnectorShapes, resolvedConnectors, resolvedTexts, resolvedImages, canvasWidth, canvasHeight, containerRef, viewportWidth, viewportHeight, effectiveZoom, zoomLevel, changeZoom, changePan]);
 
     const handleSliderChange = (e) => {
         const val = parseFloat(e.target.value);
@@ -418,18 +462,35 @@ export default function WhiteboardMinimap({
                         style={{ width: `${MAP_WIDTH}px`, height: `${MAP_HEIGHT}px`, touchAction: 'none' }}
                     >
                         <svg width={MAP_WIDTH} height={MAP_HEIGHT} className="absolute inset-0 pointer-events-none">
-                            {resolvedShapes.map((s) => (
+                            {nonConnectorShapes.map((s) => (
                                 <rect
                                     key={s.id}
                                     x={toMapX(s.x || 0)}
                                     y={toMapY(s.y || 0)}
                                     width={Math.max(2, toMapW(s.width || 40))}
                                     height={Math.max(2, toMapH(s.height || 40))}
-                                    fill={s.fill || 'rgba(99, 102, 241, 0.35)'}
+                                    fill={(s.fillColor && s.fillColor !== 'transparent') ? s.fillColor : 'rgba(99, 102, 241, 0.35)'}
                                     stroke={s.color || '#818cf8'}
                                     strokeWidth="0.8"
                                 />
                             ))}
+                            {resolvedConnectors.map((conn, idx) => {
+                                const p1 = conn.sourcePoint || (Number.isFinite(conn.startX) && Number.isFinite(conn.startY) ? { x: conn.startX, y: conn.startY } : null);
+                                const p2 = conn.targetPoint || (Number.isFinite(conn.endX) && Number.isFinite(conn.endY) ? { x: conn.endX, y: conn.endY } : null);
+                                if (!p1 || !p2) return null;
+                                return (
+                                    <line
+                                        key={conn.id || `conn_${idx}`}
+                                        x1={toMapX(p1.x)}
+                                        y1={toMapY(p1.y)}
+                                        x2={toMapX(p2.x)}
+                                        y2={toMapY(p2.y)}
+                                        stroke={conn.color || '#60a5fa'}
+                                        strokeWidth="1"
+                                        strokeDasharray={conn.strokeStyle === 'dashed' || conn.borderStyle === 'dashed' ? '3,2' : undefined}
+                                    />
+                                );
+                            })}
                             {resolvedImages.map((img) => (
                                 <rect
                                     key={img.id}

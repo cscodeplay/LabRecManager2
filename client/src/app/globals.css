@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Caveat:wght@400..700&family=Patrick+Hand&family=Kalam:wght@400;700&family=Architects+Daughter&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;600;700&family=Noto+Sans+Tamil:wght@400;600;700&family=Noto+Sans+Telugu:wght@400;600;700&family=Noto+Sans+Gujarati:wght@400;600;700&family=Noto+Sans+Kannada:wght@400;600;700&family=Noto+Sans+Malayalam:wght@400;600;700&family=Noto+Sans+Gurmukhi:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Caveat:wght@400..700&family=Patrick+Hand&family=Kalam:wght@400;700&family=Architects+Daughter&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -24,7 +24,7 @@
 
   body {
     @apply bg-slate-50 text-slate-900 antialiased;
-    font-family: 'Inter', system-ui, sans-serif;
+    font-family: 'Inter', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Tamil', 'Noto Sans Telugu', 'Noto Sans Gujarati', 'Noto Sans Kannada', 'Noto Sans Malayalam', 'Noto Sans Gurmukhi', 'Noto Nastaliq Urdu', system-ui, -apple-system, sans-serif;
   }
 
   html.dark body {
@@ -595,4 +595,241 @@ img.img-frame-polaroid, .notes-content img.img-frame-polaroid, .ql-editor img.im
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* LabDocs Editor Typography (replaces missing @tailwindcss/typography plugin) */
+.labdocs-prose h1 {
+  font-size: 1.875rem;
+  font-weight: 800;
+  line-height: 1.25;
+  margin-top: 1.1em;
+  margin-bottom: 0.45em;
+  letter-spacing: -0.02em;
+}
+.labdocs-prose h2 {
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: 1em;
+  margin-bottom: 0.4em;
+}
+.labdocs-prose h3 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.35;
+  margin-top: 0.85em;
+  margin-bottom: 0.35em;
+}
+.labdocs-prose p {
+  margin-top: 0.4em;
+  margin-bottom: 0.6em;
+}
+.labdocs-prose ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin-top: 0.45em;
+  margin-bottom: 0.65em;
+}
+.labdocs-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin-top: 0.45em;
+  margin-bottom: 0.65em;
+}
+.labdocs-prose li {
+  margin-top: 0.2em;
+  margin-bottom: 0.2em;
+}
+.labdocs-prose blockquote {
+  border-left: 3px solid #6366f1;
+  padding-left: 0.9rem;
+  margin: 0.75rem 0;
+  font-style: italic;
+  color: inherit;
+  opacity: 0.85;
+}
+.labdocs-prose pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  overflow-x: auto;
+  margin: 0.65rem 0;
+}
+.labdocs-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: 0.25rem;
+  background: rgba(100, 116, 139, 0.12);
+}
+.labdocs-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+}
+.labdocs-prose table td,
+.labdocs-prose table th {
+  border: 1px solid #cbd5e1;
+  padding: 0.45rem 0.65rem;
+  vertical-align: top;
+}
+.labdocs-prose table th {
+  background-color: #f1f5f9;
+  font-weight: 700;
+}
+.labdocs-prose a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+.labdocs-prose ins.labdocs-ins {
+  background-color: #dcfce7;
+  color: #166534;
+  text-decoration: underline;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+.labdocs-prose del.labdocs-del {
+  background-color: #fee2e2;
+  color: #991b1b;
+  text-decoration: line-through;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+/* LabDocs Paper Mode contrast isolation so white paper never inherits html.dark colors */
+.doc-paper-sheet:not(.doc-paper-dark) .doc-toc {
+  background-color: #eff6ff !important;
+  border-color: #bfdbfe !important;
+  color: #1e293b !important;
+}
+.doc-paper-sheet:not(.doc-paper-dark) .doc-toc a {
+  color: #1e3a8a !important;
+}
+.doc-paper-sheet.doc-paper-dark {
+  background-color: #0f172a !important;
+  color: #f1f5f9 !important;
+  border-color: #334155 !important;
+}
+.doc-paper-sheet.doc-paper-dark .doc-toc {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+.doc-paper-sheet.doc-paper-dark .doc-toc a,
+.doc-paper-sheet.doc-paper-dark a {
+  color: #93c5fd !important;
+}
+.doc-paper-sheet.doc-paper-dark table td,
+.doc-paper-sheet.doc-paper-dark table th {
+  border-color: #475569 !important;
+  color: #e2e8f0 !important;
+}
+.doc-paper-sheet.doc-paper-dark table th {
+  background-color: #1e293b !important;
+}
+
+/* High Contrast Mode Enhancements */
+html[data-contrast="true"] body {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+html[data-contrast="true"] *:focus-visible {
+  outline: 2px solid #facc15 !important;
+  outline-offset: 2px;
+}
+
+/* Unified LabSuite Office Print Stylesheet */
+@media print {
+  @page {
+    size: var(--office-print-size, A4 portrait);
+    margin: var(--office-print-margin, 12mm);
+  }
+  html, body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  header,
+  nav,
+  aside,
+  .print\:hidden,
+  .no-print {
+    display: none !important;
+  }
+  .print\:block {
+    display: block !important;
+  }
+  .print\:table {
+    display: table !important;
+  }
+  .doc-paper-sheet {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: none !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0 !important;
+  }
+  .doc-page-break {
+    break-after: page;
+    page-break-after: always;
+    border: none !important;
+    visibility: hidden;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .office-print-slide-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  .office-print-slide-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}
+
+/* Multi-script & RTL layout support */
+html[dir="rtl"] body {
+  direction: rtl;
+}
+
+html[lang="ur"] body {
+  font-family: 'Noto Nastaliq Urdu', 'Inter', system-ui, sans-serif;
+  line-height: 1.75;
+}
+
+.office-ltr-isolate,
+[dir="rtl"] .office-canvas-isolate {
+  direction: ltr;
+  text-align: left;
+}
+
+[dir="rtl"] .office-rtl-auto {
+  direction: rtl;
+  text-align: right;
+}
+
+/* LabSheets clipboard marching ants & formula argument dashed borders */
+@keyframes labMarchingAnts {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+.lab-marching-ants-rect {
+  animation: labMarchingAnts 0.55s linear infinite;
+}
+
+.lab-formula-ref-rect {
+  animation: labMarchingAnts 0.85s linear infinite;
+}
+
 

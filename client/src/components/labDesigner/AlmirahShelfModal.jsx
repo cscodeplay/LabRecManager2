@@ -1,57 +1,58 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Lock, Unlock, Plus, Trash2, FileText, Package, ShieldCheck, Download, Save } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-export default function AlmirahShelfModal({ isOpen, onClose, almirahData, onSave }) {
-    if (!isOpen || !almirahData) return null;
+const DEFAULT_SHELVES = [
+    {
+        shelfIndex: 1,
+        name: 'Shelf 1: Archive & Invoices',
+        items: [
+            { id: 'item_1_1', name: 'GeM Purchase Order Bills 2025-26', category: 'file', tag: 'DOC-GEM-01', condition: 'Good' },
+            { id: 'item_1_2', name: 'Spare Cat6 Patch Cables (Pack 25)', category: 'equip', tag: 'NET-CAT6-25', condition: 'New' }
+        ]
+    },
+    {
+        shelfIndex: 2,
+        name: 'Shelf 2: Official Stock Registers & Logs',
+        items: [
+            { id: 'item_2_1', name: 'Permanent Asset Stock Register', category: 'file', tag: 'REG-STOCK-01', condition: 'Permanent' },
+            { id: 'item_2_2', name: 'Hardware Maintenance & Ticket Logbook', category: 'file', tag: 'LOG-MAINT-01', condition: 'Active' }
+        ]
+    },
+    {
+        shelfIndex: 3,
+        name: 'Shelf 3: Computer Spares & Components',
+        items: [
+            { id: 'item_3_1', name: 'Dell Standard Keyboards (Qty: 5)', category: 'equip', tag: 'SPR-KB-05', condition: 'Good' },
+            { id: 'item_3_2', name: 'HP Optical USB Mice (Qty: 8)', category: 'equip', tag: 'SPR-MS-08', condition: 'Good' },
+            { id: 'item_3_3', name: 'DDR5 16GB 4800MHz RAM (Qty: 4)', category: 'equip', tag: 'SPR-RAM-04', condition: 'New' }
+        ]
+    },
+    {
+        shelfIndex: 4,
+        name: 'Shelf 4: Network Diagnostic Toolkits',
+        items: [
+            { id: 'item_4_1', name: 'RJ-45 Crimping Tool & Cable Tester Kit', category: 'equip', tag: 'TOOL-NET-01', condition: 'Good' }
+        ]
+    },
+    {
+        shelfIndex: 5,
+        name: 'Shelf 5 (Locker): High-Security Spares & Master Keys',
+        items: [
+            { id: 'item_5_1', name: 'Server Rack Master Keys (Set of 2)', category: 'security', tag: 'KEY-RACK-01', condition: 'Secured' },
+            { id: 'item_5_2', name: 'Spare 1000VA Offline UPS Unit', category: 'equip', tag: 'UPS-SPR-01', condition: 'Tested Good' }
+        ]
+    }
+];
 
-    const almirahLabel = almirahData.label || 'CL1-AL-001';
-    const initialShelves = almirahData.shelves || [
-        {
-            shelfIndex: 1,
-            name: 'Shelf 1: Archive & Invoices',
-            items: [
-                { id: 'item_1_1', name: 'GeM Purchase Order Bills 2025-26', category: 'file', tag: 'DOC-GEM-01', condition: 'Good' },
-                { id: 'item_1_2', name: 'Spare Cat6 Patch Cables (Pack 25)', category: 'equip', tag: 'NET-CAT6-25', condition: 'New' }
-            ]
-        },
-        {
-            shelfIndex: 2,
-            name: 'Shelf 2: Official Stock Registers & Logs',
-            items: [
-                { id: 'item_2_1', name: 'Permanent Asset Stock Register', category: 'file', tag: 'REG-STOCK-01', condition: 'Permanent' },
-                { id: 'item_2_2', name: 'Hardware Maintenance & Ticket Logbook', category: 'file', tag: 'LOG-MAINT-01', condition: 'Active' }
-            ]
-        },
-        {
-            shelfIndex: 3,
-            name: 'Shelf 3: Computer Spares & Components',
-            items: [
-                { id: 'item_3_1', name: 'Dell Standard Keyboards (Qty: 5)', category: 'equip', tag: 'SPR-KB-05', condition: 'Good' },
-                { id: 'item_3_2', name: 'HP Optical USB Mice (Qty: 8)', category: 'equip', tag: 'SPR-MS-08', condition: 'Good' },
-                { id: 'item_3_3', name: 'DDR5 16GB 4800MHz RAM (Qty: 4)', category: 'equip', tag: 'SPR-RAM-04', condition: 'New' }
-            ]
-        },
-        {
-            shelfIndex: 4,
-            name: 'Shelf 4: Network Diagnostic Toolkits',
-            items: [
-                { id: 'item_4_1', name: 'RJ-45 Crimping Tool & Cable Tester Kit', category: 'equip', tag: 'TOOL-NET-01', condition: 'Good' }
-            ]
-        },
-        {
-            shelfIndex: 5,
-            name: 'Shelf 5 (Locker): High-Security Spares & Master Keys',
-            items: [
-                { id: 'item_5_1', name: 'Server Rack Master Keys (Set of 2)', category: 'security', tag: 'KEY-RACK-01', condition: 'Secured' },
-                { id: 'item_5_2', name: 'Spare 1000VA Offline UPS Unit', category: 'equip', tag: 'UPS-SPR-01', condition: 'Tested Good' }
-            ]
-        }
-    ];
+export default function AlmirahShelfModal({ isOpen, onClose, almirah, almirahData, onSave }) {
+    const activeAlmirah = almirah || almirahData;
+    const almirahLabel = activeAlmirah?.label || activeAlmirah?.itemNumber || 'CL1-AL-001';
 
-    const [shelves, setShelves] = useState(initialShelves);
+    // Always invoke hooks unconditionally before early return
+    const [shelves, setShelves] = useState(() => activeAlmirah?.shelves || DEFAULT_SHELVES);
     const [isDoorsOpen, setIsDoorsOpen] = useState(true);
     const [selectedShelfIndex, setSelectedShelfIndex] = useState(1);
     const [showAddItemModal, setShowAddItemModal] = useState(false);
@@ -61,6 +62,18 @@ export default function AlmirahShelfModal({ isOpen, onClose, almirahData, onSave
         tag: '',
         condition: 'Good'
     });
+
+    // Re-sync shelf state whenever a different almirah is opened
+    useEffect(() => {
+        if (activeAlmirah) {
+            setShelves(activeAlmirah.shelves || DEFAULT_SHELVES);
+            setIsDoorsOpen(true);
+            setSelectedShelfIndex(1);
+            setShowAddItemModal(false);
+        }
+    }, [activeAlmirah]);
+
+    if (!isOpen || !activeAlmirah) return null;
 
     const totalItems = shelves.reduce((acc, s) => acc + s.items.length, 0);
 
@@ -78,7 +91,7 @@ export default function AlmirahShelfModal({ isOpen, onClose, almirahData, onSave
                             id: `item_${Date.now()}`,
                             name: newItemForm.name.trim(),
                             category: newItemForm.category,
-                            tag: newItemForm.tag || `TAG-${Math.floor(1000 + Math.random() * 9000)}`,
+                            tag: newItemForm.tag.trim() || `TAG-${Math.floor(1000 + Math.random() * 9000)}`,
                             condition: newItemForm.condition
                         }
                     ]
@@ -109,13 +122,27 @@ export default function AlmirahShelfModal({ isOpen, onClose, almirahData, onSave
 
     const handleSave = () => {
         if (onSave) {
-            onSave(almirahData.id, { ...almirahData, shelves });
+            onSave({ ...activeAlmirah, shelves });
         }
         toast.success(`Almirah ${almirahLabel} shelf inventory saved!`);
         onClose();
     };
 
     const handleExport = () => {
+        const rows = [['Shelf', 'Item Name', 'Category', 'Tag', 'Condition']];
+        shelves.forEach(s => {
+            s.items.forEach(it => {
+                rows.push([s.name, it.name, it.category, it.tag, it.condition]);
+            });
+        });
+        const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${almirahLabel}-shelf-manifest.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
         toast.success(`Shelf inventory manifest for ${almirahLabel} exported!`);
     };
 

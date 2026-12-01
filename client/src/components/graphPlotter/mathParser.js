@@ -68,9 +68,13 @@ export function latexToMathExpression(latex) {
     expr = expr.replace(/^\$\$|\$\$$|^\\\[|\\\]$/g, '').trim();
 
     // Common LaTeX replacements
-    // \frac{a}{b} -> ((a)/(b))
-    while (expr.includes('\\frac')) {
-        expr = expr.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '(($1)/($2))');
+    // \frac{a}{b} -> ((a)/(b)) — guard against malformed/incomplete/unmatched braces causing an infinite loop
+    let fracIter = 0;
+    while (expr.includes('\\frac') && fracIter < 25) {
+        fracIter += 1;
+        const nextExpr = expr.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '(($1)/($2))');
+        if (nextExpr === expr) break;
+        expr = nextExpr;
     }
 
     // \sqrt[n]{x} -> ((x)^(1/(n)))
@@ -587,8 +591,39 @@ export function parseEquation(rawInput) {
         let clean = trimmed;
         let domainRestriction = null;
 
+        // Check for Piecewise syntax BEFORE domain-restriction brace stripping so "{x < 0: -x; x >= 0: x^2}" and "f(x) = {...}" work
+        const strippedPiecewisePrefix = clean.replace(/^(?:[a-zA-Z](?:\([^)]*\))?\s*=\s*)?/, '').trim();
+        const braceWrappedPiecewise = strippedPiecewisePrefix.match(/^\{(.+)\}$/);
+        const piecewiseSource = braceWrappedPiecewise ? braceWrappedPiecewise[1].trim() : strippedPiecewisePrefix;
+        if (piecewiseSource.includes(':') && (piecewiseSource.includes(',') || piecewiseSource.includes(';'))) {
+            const branchParts = piecewiseSource.split(/[,;]/);
+            const branches = [];
+            for (const part of branchParts) {
+                if (part.includes(':')) {
+                    const colonIdx = part.indexOf(':');
+                    const cond = part.slice(0, colonIdx);
+                    const expr = part.slice(colonIdx + 1);
+                    branches.push({
+                        condition: cond.trim(),
+                        expr: expr.trim()
+                    });
+                }
+            }
+            if (branches.length > 0) {
+                return {
+                    type: 'piecewise',
+                    operator: '=',
+                    raw: rawInput,
+                    piecewiseBranches: branches,
+                    parameters: Array.from(new Set(branches.flatMap(b => [...extractParameters(b.condition), ...extractParameters(b.expr)]))),
+                    domainRestriction: null,
+                    error: null
+                };
+            }
+        }
+
         // Extract inline domain/range restrictions e.g. "y = x^2 {x >= 0}" or "y = sqrt(x) [0, 10]"
-        const restrictionMatch = clean.match(/[\{\[]\s*(.+?)\s*[\}\]]$/);
+        const restrictionMatch = clean.match(/[\{\[]\s*([^:\{\[\}\]]+?)\s*[\}\]]$/);
         if (restrictionMatch) {
             const restrStr = restrictionMatch[1].trim();
             clean = clean.slice(0, restrictionMatch.index).trim();
@@ -610,32 +645,6 @@ export function parseEquation(rawInput) {
                         tMax: domainRestriction?.max ?? Math.PI * 2
                     },
                     parameters: Array.from(new Set([...extractParameters(parts[0]), ...extractParameters(parts[1])])),
-                    domainRestriction,
-                    error: null
-                };
-            }
-        }
-
-        // Check for Piecewise syntax: e.g. "x < 0: -x, x >= 0: x^2" or "{x < 0: -x; x >= 0: x^2}"
-        if ((clean.includes(':') && clean.includes(',')) || (clean.includes(':') && clean.includes(';'))) {
-            const branchParts = clean.split(/[,;]/);
-            const branches = [];
-            for (const part of branchParts) {
-                if (part.includes(':')) {
-                    const [cond, expr] = part.split(':');
-                    branches.push({
-                        condition: cond.trim(),
-                        expr: expr.trim()
-                    });
-                }
-            }
-            if (branches.length > 0) {
-                return {
-                    type: 'piecewise',
-                    operator: '=',
-                    raw: rawInput,
-                    piecewiseBranches: branches,
-                    parameters: Array.from(new Set(branches.flatMap(b => [...extractParameters(b.condition), ...extractParameters(b.expr)]))),
                     domainRestriction,
                     error: null
                 };
@@ -900,11 +909,12 @@ function parseRestrictionString(str) {
  * Compiles a mathematical expression into a fast, safe callable function.
  * Uses strict scope mapping with standard math functions and constants.
  */
-export function compileExpression(rawExpr) {
+export function compileExpression(rawExpr, options = {}) {
     if (!rawExpr || typeof rawExpr !== 'string') {
         throw new Error('Expression is empty');
     }
 
+    const angleUnit = options?.angleUnit === 'deg' ? 'deg' : 'rad';
     const normalized = normalizeMathExpression(rawExpr);
 
     // Validate token syntax
@@ -913,9 +923,28 @@ export function compileExpression(rawExpr) {
         throw new Error('Disallowed expression tokens');
     }
 
+    const activeFuncs = angleUnit === 'deg'
+        ? {
+            ...MATH_FUNCTIONS,
+            sin: (x) => Math.sin((x * Math.PI) / 180),
+            cos: (x) => Math.cos((x * Math.PI) / 180),
+            tan: (x) => Math.tan((x * Math.PI) / 180),
+            cot: (x) => 1 / Math.tan((x * Math.PI) / 180),
+            sec: (x) => 1 / Math.cos((x * Math.PI) / 180),
+            csc: (x) => 1 / Math.sin((x * Math.PI) / 180),
+            asin: (x) => (Math.asin(x) * 180) / Math.PI,
+            arcsin: (x) => (Math.asin(x) * 180) / Math.PI,
+            acos: (x) => (Math.acos(x) * 180) / Math.PI,
+            arccos: (x) => (Math.acos(x) * 180) / Math.PI,
+            atan: (x) => (Math.atan(x) * 180) / Math.PI,
+            arctan: (x) => (Math.atan(x) * 180) / Math.PI,
+            atan2: (y, x) => (Math.atan2(y, x) * 180) / Math.PI,
+        }
+        : MATH_FUNCTIONS;
+
     // Prepare JS evaluation code:
     // Expose Math functions in scope
-    const funcNames = Object.keys(MATH_FUNCTIONS);
+    const funcNames = Object.keys(activeFuncs);
     const constNames = ['pi', 'e', 'tau', 'phi'];
     const paramsList = extractParameters(normalized);
 
@@ -950,7 +979,7 @@ export function compileExpression(rawExpr) {
             const z = vars.z !== undefined ? vars.z : 0;
             const t = vars.t !== undefined ? vars.t : (vars.x || 0);
             const theta = vars.theta !== undefined ? vars.theta : (vars.t || vars.x || 0);
-            const val = evaluator(MATH_FUNCTIONS, CONSTANTS, x, y, z, t, theta, customParams);
+            const val = evaluator(activeFuncs, CONSTANTS, x, y, z, t, theta, customParams);
             return typeof val === 'number' && !isNaN(val) && isFinite(val) ? val : (isNaN(val) ? NaN : (val > 0 ? Infinity : -Infinity));
         };
     } catch (err) {
@@ -1028,14 +1057,24 @@ export function sampleFunctionCurve({
         const screenY = toScreenY(mathY);
 
         // Check for vertical asymptote discontinuity:
-        // When consecutive points jump across the viewport with opposite signs and enormous derivative
+        // Handle opposite-sign asymptotes (e.g. 1/x, tan(x)) AND same-sign poles (e.g. 1/x^2, -1/x^2)
         if (prevMathY !== null && prevScreenY !== null) {
             const yDiff = Math.abs(screenY - prevScreenY);
             const mathDiff = Math.abs(mathY - prevMathY);
             const isOppositeSign = (mathY > 0 && prevMathY < 0) || (mathY < 0 && prevMathY > 0);
-            
-            // If the jump is massive (greater than height of screen) and sign flipped or slope > 1000
-            if ((yDiff > height * 0.8 && isOppositeSign) || (mathDiff > (yMax - yMin) * 1.5 && isOppositeSign)) {
+            const isExtremeSameSignPole = !isOppositeSign && (mathY > yUpperBound || mathY < yLowerBound) && (prevMathY > yUpperBound || prevMathY < yLowerBound) && mathDiff > (yMax - yMin) * 4;
+
+            let hasMidPole = false;
+            if (!isOppositeSign && (mathY > yMax || mathY < yMin) && (prevMathY > yMax || prevMathY < yMin)) {
+                try {
+                    const midVal = fn({ x: mathX - step * 0.5 }, params);
+                    if (isNaN(midVal) || !isFinite(midVal) || Math.abs(midVal) > Math.max(Math.abs(mathY), Math.abs(prevMathY)) * 2.5) {
+                        hasMidPole = true;
+                    }
+                } catch {}
+            }
+
+            if ((yDiff > height * 0.8 && isOppositeSign) || (mathDiff > (yMax - yMin) * 1.5 && isOppositeSign) || isExtremeSameSignPole || hasMidPole) {
                 if (currentSegment.length > 0) {
                     segments.push(currentSegment);
                     currentSegment = [];
@@ -1492,6 +1531,25 @@ export function buildInequalityFillPath({
     const toScreenY = (mathY) => height - ((mathY - yMin) / (yMax - yMin)) * height;
 
     let fillD = '';
+
+    if (ineqVariable === 'x') {
+        const isRight = operator === '>' || operator === '>=';
+        const targetScreenX = isRight ? width : 0;
+
+        for (const seg of segments) {
+            if (!seg || seg.length < 2) continue;
+            const first = seg[0];
+            const last = seg[seg.length - 1];
+            let path = `M ${targetScreenX} ${first.screenY.toFixed(2)} `;
+            path += `L ${first.screenX.toFixed(2)} ${first.screenY.toFixed(2)} `;
+            for (let i = 1; i < seg.length; i++) {
+                path += `L ${seg[i].screenX.toFixed(2)} ${seg[i].screenY.toFixed(2)} `;
+            }
+            path += `L ${targetScreenX} ${last.screenY.toFixed(2)} Z`;
+            fillD += path + ' ';
+        }
+        return fillD.trim();
+    }
 
     // For y > f(x) or y >= f(x): shade above curve up to top of screen (y = 0 in screen coords)
     // For y < f(x) or y <= f(x): shade below curve down to bottom of screen (y = height in screen coords)

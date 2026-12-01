@@ -14,7 +14,7 @@ import {
     EyeOff, CheckCircle, ExternalLink, Sparkles, AlertCircle, Clock,
     Wrench, Camera, Image as ImageIcon
 } from 'lucide-react';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useLanguageStore } from '@/lib/store';
 import { procurementAPI, uploadAPI, labsAPI, default as api } from '@/lib/api';
 import MultiSourcePdfPickerModal from '@/components/MultiSourcePdfPickerModal';
 import ScanningItemModal from '@/components/ScanningItemModal';
@@ -26,6 +26,7 @@ import GemGoldenParametersEditor, { ITEM_TYPE_CONFIG } from '@/components/GemGol
 import LabInventoryPickerModal from '@/components/LabInventoryPickerModal';
 import toast from 'react-hot-toast';
 import { formatDate } from '@/lib/dateUtils';
+import { formatDateTimeLocale, formatNumberLocale, formatCurrencyLocale, getCurrencySymbol } from '@/lib/localeUtils';
 
 const STATUS_COLORS = {
     draft: 'bg-slate-100 text-slate-700',
@@ -56,6 +57,10 @@ const STATUS_LABELS = {
 export default function ProcurementPage() {
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated, selectedSessionId, selectedSession, isReadOnlyMode } = useAuthStore();
+    const { currency, locale, numberSystem } = useLanguageStore();
+    const currencySymbol = getCurrencySymbol(currency, locale);
+    const fmtNum = (val, decimals) => formatNumberLocale(val, typeof decimals === 'number' ? { decimals } : {}, { numberSystem, locale });
+    const fmtMoney = (val, decimals = 0) => formatCurrencyLocale(val, { currency, locale, decimals }, { numberSystem });
     const [loading, setLoading] = useState(true);
     const [requests, setRequests] = useState([]);
     const [vendors, setVendors] = useState([]);
@@ -230,7 +235,7 @@ export default function ProcurementPage() {
     useEffect(() => {
         const updateTime = () => {
             const now = new Date();
-            setLiveDateTime(now.toLocaleDateString('en-GB') + ' ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }));
+            setLiveDateTime(formatDateTimeLocale(now, { second: '2-digit' }));
         };
         updateTime();
         const timer = setInterval(updateTime, 1000);
@@ -1541,12 +1546,12 @@ export default function ProcurementPage() {
                             <td style="text-align: center;">${item.warranty || 'Standard'}</td>
                             <td style="text-align: center;"><strong>${item.quantity}</strong></td>
                             <td style="text-align: center;">${item.unit || 'pcs'}</td>
-                            <td style="text-align: right;">₹${(item.estimatedUnitPrice || 0).toLocaleString()}</td>
-                            <td style="text-align: right;">₹${((item.estimatedUnitPrice || 0) * item.quantity).toLocaleString()}</td>
+                            <td style="text-align: right;">${fmtMoney(item.estimatedUnitPrice || 0)}</td>
+                            <td style="text-align: right;">${fmtMoney((item.estimatedUnitPrice || 0) * item.quantity)}</td>
                         </tr>`).join('')}
                         <tr class="total-row">
                             <td colspan="7" style="text-align: right;">Estimated Grand Total:</td>
-                            <td style="text-align: right;">₹${request.items.reduce((sum, i) => sum + ((i.estimatedUnitPrice || 0) * i.quantity), 0).toLocaleString()}</td>
+                            <td style="text-align: right;">${fmtMoney(request.items.reduce((sum, i) => sum + ((i.estimatedUnitPrice || 0) * i.quantity), 0))}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -1691,9 +1696,9 @@ export default function ProcurementPage() {
                                     ${vendorNames.map(vName => {
                                         const vData = Object.values(item.vendorPrices).find(vp => vp.vendorName === vName);
                                         const isLowest = vData && item.lowestPrice === vData.unitPrice;
-                                        return `<td style="text-align: right;" class="${isLowest ? 'lowest' : ''}">₹${vData?.unitPrice?.toLocaleString() || '-'}</td>`;
+                                        return `<td style="text-align: right;" class="${isLowest ? 'lowest' : ''}">${vData?.unitPrice != null ? fmtMoney(vData.unitPrice) : '-'}</td>`;
                                     }).join('')}
-                                    <td style="text-align: right;" class="lowest">₹${item.lowestPrice?.toLocaleString() || '-'}</td>
+                                    <td style="text-align: right;" class="lowest">${item.lowestPrice != null ? fmtMoney(item.lowestPrice) : '-'}</td>
                                     <td class="lowest">${lowestVendor?.vendorName || '-'}</td>
                                 </tr>`;
                             }).join('')}
@@ -1701,9 +1706,9 @@ export default function ProcurementPage() {
                                 <td colspan="3" style="text-align: right;"><strong>Total Base Unit Rates:</strong></td>
                                 ${vendorNames.map(vName => {
                                     const total = comparison.reduce((sum, item) => sum + (Object.values(item.vendorPrices).find(vp => vp.vendorName === vName)?.unitPrice || 0), 0);
-                                    return `<td style="text-align: right;">₹${total.toLocaleString()}</td>`;
+                                    return `<td style="text-align: right;">${fmtMoney(total)}</td>`;
                                 }).join('')}
-                                <td class="lowest" colspan="2" style="text-align: right;">₹${comparison.reduce((sum, item) => sum + (item.lowestPrice || 0), 0).toLocaleString()}</td>
+                                <td class="lowest" colspan="2" style="text-align: right;">${fmtMoney(comparison.reduce((sum, item) => sum + (item.lowestPrice || 0), 0))}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -1739,7 +1744,7 @@ export default function ProcurementPage() {
                             <th>Item Name</th>
                             <th style="width: 220px; text-align: center;">${vendors[0]?.name || 'APPROVED VENDOR'} (WITH GST@18%)</th>
                             <th style="width: 80px; text-align: center;">QUANTITY</th>
-                            <th style="width: 110px; text-align: right;">TOTAL (₹)</th>
+                            <th style="width: 110px; text-align: right;">TOTAL (${currencySymbol})</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1751,28 +1756,28 @@ export default function ProcurementPage() {
                                 <tr>
                                     <td style="text-align: center;">${idx + 1}</td>
                                     <td><strong>${item.itemName}</strong></td>
-                                    <td style="text-align: right; font-family: monospace;">₹${unitPriceWithGst.toLocaleString('en-IN')}</td>
+                                    <td style="text-align: right; font-family: monospace;">${fmtMoney(unitPriceWithGst)}</td>
                                     <td style="text-align: center; font-weight: bold;">${item.quantity}</td>
-                                    <td style="text-align: right; font-family: monospace; font-weight: bold;">₹${lineTotal.toLocaleString('en-IN')}</td>
+                                    <td style="text-align: right; font-family: monospace; font-weight: bold;">${fmtMoney(lineTotal)}</td>
                                 </tr>
                             `;
                         }).join('')}
                         <tr class="total-row">
                             <td colspan="4" style="text-align: right;"><strong>TOTAL:</strong></td>
-                            <td style="text-align: right;"><strong>₹${request.items.reduce((sum, it) => {
+                            <td style="text-align: right;"><strong>${fmtMoney(request.items.reduce((sum, it) => {
                                 const compItem = comparison.find(c => c.itemId === it.id);
                                 const unitPriceWithGst = compItem?.lowestPrice ? Math.round(compItem.lowestPrice * 1.18) : (it.estimatedUnitPrice || 0);
                                 return sum + (unitPriceWithGst * it.quantity);
-                            }, 0).toLocaleString('en-IN')}</strong></td>
+                            }, 0))}</strong></td>
                         </tr>
                     </tbody>
                 </table>
                 <div class="summary-box" style="margin-top: 25px; font-weight: bold; font-size: 13.5px; text-transform: uppercase; line-height: 1.8;">
-                    TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS RS. ${request.items.reduce((sum, it) => {
+                    TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS ${currency} ${fmtNum(request.items.reduce((sum, it) => {
                         const compItem = comparison.find(c => c.itemId === it.id);
                         const unitPriceWithGst = compItem?.lowestPrice ? Math.round(compItem.lowestPrice * 1.18) : (it.estimatedUnitPrice || 0);
                         return sum + (unitPriceWithGst * it.quantity);
-                    }, 0).toLocaleString('en-IN')}<br/>
+                    }, 0))}<br/>
                     (${numberToWords(request.items.reduce((sum, it) => {
                         const compItem = comparison.find(c => c.itemId === it.id);
                         const unitPriceWithGst = compItem?.lowestPrice ? Math.round(compItem.lowestPrice * 1.18) : (it.estimatedUnitPrice || 0);
@@ -2447,9 +2452,9 @@ export default function ProcurementPage() {
                 <tr>
                     <td style="text-align: center; border: 1px solid #000; padding: 7px;">${idx + 1}</td>
                     <td style="border: 1px solid #000; padding: 7px; font-weight: bold; text-transform: uppercase;">${item.itemName}</td>
-                    <td style="text-align: right; border: 1px solid #000; padding: 7px; font-family: monospace;">₹${Math.round(unitWithGst).toLocaleString('en-IN')}</td>
+                    <td style="text-align: right; border: 1px solid #000; padding: 7px; font-family: monospace;">${fmtMoney(Math.round(unitWithGst))}</td>
                     <td style="text-align: center; border: 1px solid #000; padding: 7px; font-weight: bold;">${qty}</td>
-                    <td style="text-align: right; border: 1px solid #000; padding: 7px; font-weight: bold; font-family: monospace;">₹${Math.round(itemTotal).toLocaleString('en-IN')}</td>
+                    <td style="text-align: right; border: 1px solid #000; padding: 7px; font-weight: bold; font-family: monospace;">${fmtMoney(Math.round(itemTotal))}</td>
                 </tr>
             `;
         }).join('');
@@ -2550,19 +2555,19 @@ export default function ProcurementPage() {
                                 <th>Item Name</th>
                                 <th style="width: 220px;">${vendor?.name || 'APPROVED VENDOR'} (WITH GST@${defaultGstRate}%)</th>
                                 <th style="width: 80px;">QUANTITY</th>
-                                <th style="width: 110px;">TOTAL (₹)</th>
+                                <th style="width: 110px;">TOTAL (${currencySymbol})</th>
                             </tr>
                         </thead>
                         <tbody>
                             ${tableRows}
                             <tr>
                                 <td colspan="4" style="text-align: right; border: 1px solid #000; padding: 8px; font-weight: bold;">TOTAL</td>
-                                <td style="text-align: right; border: 1px solid #000; padding: 8px; font-weight: bold; font-size: 14px;">${grandTotal.toLocaleString('en-IN')}</td>
+                                <td style="text-align: right; border: 1px solid #000; padding: 8px; font-weight: bold; font-size: 14px;">${fmtNum(grandTotal)}</td>
                             </tr>
                         </tbody>
                     </table>
                     <div class="summary">
-                        TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS RS. ${grandTotal.toLocaleString('en-IN')}<br/>
+                        TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS ${currency} ${fmtNum(grandTotal)}<br/>
                         (${words} ONLY)
                     </div>
                     <div class="signatures" style="display: flex; justify-content: space-between; align-items: flex-end; margin-top: 60px;">
@@ -3293,7 +3298,7 @@ export default function ProcurementPage() {
                                     <th class="text-center" style="width: 110px;">Warranty Required</th>
                                     <th class="text-center" style="width: 50px;">Qty</th>
                                     <th class="text-center" style="width: 50px;">Unit</th>
-                                    <th class="text-center" style="width: 140px;">Quoted Per-Unit Rate (₹ - with GST & Freight)</th>
+                                    <th class="text-center" style="width: 140px;">Quoted Per-Unit Rate (${currencySymbol} - with GST & Freight)</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -3512,7 +3517,7 @@ export default function ProcurementPage() {
                                     <th class="text-center" style="width: 110px;">Warranty Required</th>
                                     <th class="text-center" style="width: 50px;">Qty</th>
                                     <th class="text-center" style="width: 50px;">Unit</th>
-                                    <th class="text-center" style="width: 140px;">Quoted Per-Unit Rate (₹ - with GST & Freight)</th>
+                                    <th class="text-center" style="width: 140px;">Quoted Per-Unit Rate (${currencySymbol} - with GST & Freight)</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -3723,8 +3728,8 @@ export default function ProcurementPage() {
                             <th class="text-center" style="width: 75px;">Warranty</th>
                             <th class="text-center" style="width: 45px;">Qty</th>
                             <th class="text-center" style="width: 45px;">Unit</th>
-                            <th class="text-right" style="width: 80px;">Rate (₹)</th>
-                            <th class="text-right" style="width: 90px;">Amount (₹)</th>
+                            <th class="text-right" style="width: 80px;">Rate (${currencySymbol})</th>
+                            <th class="text-right" style="width: 90px;">Amount (${currencySymbol})</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -3742,22 +3747,22 @@ export default function ProcurementPage() {
                                 <td class="text-center" style="font-size: 9.5px;">${item.warranty || '1 Year Standard'}</td>
                                 <td class="text-center">${qty}</td>
                                 <td class="text-center">${item.unit || 'pcs'}</td>
-                                <td class="text-right">₹${price.toLocaleString()}</td>
-                                <td class="text-right">₹${amt.toLocaleString()}</td>
+                                <td class="text-right">${fmtMoney(price)}</td>
+                                <td class="text-right">${fmtMoney(amt)}</td>
                             </tr>
                             `;
                         }).join('')}
                         <tr class="total-row">
                             <td colspan="6" class="text-right">Subtotal:</td>
-                            <td class="text-right">₹${grandTotal.toLocaleString()}</td>
+                            <td class="text-right">${fmtMoney(grandTotal)}</td>
                         </tr>
                         <tr class="total-row">
                             <td colspan="6" class="text-right">Applicable Taxes / GST:</td>
-                            <td class="text-right">₹${gstAmount.toLocaleString()}</td>
+                            <td class="text-right">${fmtMoney(gstAmount)}</td>
                         </tr>
                         <tr class="grand-total-row">
                             <td colspan="6" class="text-right">Grand Total (Inclusive of Taxes):</td>
-                            <td class="text-right">₹${Math.round(totalWithGst).toLocaleString()}</td>
+                            <td class="text-right">${fmtMoney(Math.round(totalWithGst))}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -4385,8 +4390,8 @@ export default function ProcurementPage() {
                         <tr>
                             <th class="text-center" style="width: 40px;">S.No</th>
                             <th>Item Description & Specifications</th>
-                            ${vendorNames.map(v => `<th class="text-right">${v} (₹)</th>`).join('')}
-                            <th class="text-right" style="width: 140px;">Lowest Quoted Rate (₹)</th>
+                            ${vendorNames.map(v => `<th class="text-right">${v} (${currencySymbol})</th>`).join('')}
+                            <th class="text-right" style="width: 140px;">Lowest Quoted Rate (${currencySymbol})</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -4397,9 +4402,9 @@ export default function ProcurementPage() {
                                 ${vendorNames.map(vName => {
                                     const vData = Object.values(item.vendorPrices).find(vp => vp.vendorName === vName);
                                     const isLowest = vData && item.lowestPrice === vData.unitPrice;
-                                    return `<td class="text-right ${isLowest ? 'lowest' : ''}">₹${vData?.unitPrice?.toLocaleString() || '-'}</td>`;
+                                    return `<td class="text-right ${isLowest ? 'lowest' : ''}">${vData?.unitPrice != null ? fmtMoney(vData.unitPrice) : '-'}</td>`;
                                 }).join('')}
-                                <td class="text-right lowest">₹${item.lowestPrice?.toLocaleString() || '-'}</td>
+                                <td class="text-right lowest">${item.lowestPrice != null ? fmtMoney(item.lowestPrice) : '-'}</td>
                             </tr>
                         `).join('')}
                         <tr class="total-row">
@@ -4409,9 +4414,9 @@ export default function ProcurementPage() {
                                     const vData = Object.values(item.vendorPrices).find(vp => vp.vendorName === vName);
                                     return sum + (vData?.unitPrice || 0);
                                 }, 0);
-                                return `<td class="text-right">₹${total.toLocaleString()}</td>`;
+                                return `<td class="text-right">${fmtMoney(total)}</td>`;
                             }).join('')}
-                            <td class="text-right lowest">₹${comparison.reduce((sum, item) => sum + (item.lowestPrice || 0), 0).toLocaleString()}</td>
+                            <td class="text-right lowest">${fmtMoney(comparison.reduce((sum, item) => sum + (item.lowestPrice || 0), 0))}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -4801,7 +4806,7 @@ Campus Maintenance Incharge`
                                                     </td>
                                                     <td className="p-3 text-right">
                                                         <div className="font-mono font-bold text-slate-900 dark:text-slate-100 text-sm">
-                                                            {netAmount !== null ? `₹${Math.round(netAmount).toLocaleString('en-IN')}` : '—'}
+                                                            {netAmount !== null ? fmtMoney(Math.round(netAmount)) : '—'}
                                                         </div>
                                                         {hasApprovedNetAmount ? (
                                                             <div className="text-[10px] text-emerald-600 font-medium">Net Total (Step 7)</div>
@@ -4907,7 +4912,7 @@ Campus Maintenance Incharge`
                                                     <span className="text-slate-500 font-medium">Net Amount:</span>
                                                     <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
                                                         {req.approvedTotal && parseFloat(req.approvedTotal) > 0 ? (
-                                                            `₹${Math.round(parseFloat(req.approvedTotal)).toLocaleString('en-IN')}`
+                                                            fmtMoney(Math.round(parseFloat(req.approvedTotal)))
                                                         ) : (
                                                             <span className="text-slate-400 font-normal italic">Pending Step 7</span>
                                                         )}
@@ -4989,7 +4994,7 @@ Campus Maintenance Incharge`
                                         <Receipt className="w-5 h-5 text-indigo-200" />
                                     </div>
                                     <div className="text-2xl font-bold tracking-tight">
-                                        ₹{safeGrandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        {fmtMoney(safeGrandTotal, 2)}
                                     </div>
                                     <p className="text-xs text-indigo-200 mt-1">Total financial cost across all registered vendors</p>
                                 </div>
@@ -5007,7 +5012,7 @@ Campus Maintenance Incharge`
                                         <CreditCard className="w-5 h-5 text-emerald-500" />
                                     </div>
                                     <div className="text-2xl font-bold text-slate-800">
-                                        ₹{(vendors?.length > 0 ? safeGrandTotal / vendors.length : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        {fmtMoney(vendors?.length > 0 ? safeGrandTotal / vendors.length : 0, 2)}
                                     </div>
                                     <p className="text-xs text-slate-400 mt-1">Average procurement spend per supplier</p>
                                 </div>
@@ -5071,7 +5076,7 @@ Campus Maintenance Incharge`
                                             <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
                                                 <span className="text-xs text-slate-500 font-medium">Financial Cost:</span>
                                                 <span className="text-sm font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-100">
-                                                    ₹{(vendor.computedCost || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                    {fmtMoney(vendor.computedCost || 0, 2)}
                                                 </span>
                                             </div>
                                         </div>
@@ -5180,7 +5185,7 @@ Campus Maintenance Incharge`
                                                         value={item.estimatedUnitPrice}
                                                         onChange={(e) => updateItem(idx, 'estimatedUnitPrice', e.target.value)}
                                                         className="input text-sm"
-                                                        placeholder="Est. ₹"
+                                                        placeholder={`Est. ${currencySymbol}`}
                                                     />
                                                     {requestForm.items.length > 1 && (
                                                         <button type="button" onClick={() => removeItem(idx)} className="text-red-500">
@@ -6214,7 +6219,7 @@ Campus Maintenance Incharge`
                                                                     </select>
                                                                 </div>
                                                                 <div>
-                                                                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Est. Rate (₹)</label>
+                                                                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Est. Rate ({currencySymbol})</label>
                                                                     <input
                                                                         type="number"
                                                                         className="input text-xs py-1.5 mt-1"
@@ -6285,7 +6290,7 @@ Campus Maintenance Incharge`
                                                             <div className="text-right text-xs">
                                                                 <div className="font-semibold text-slate-800 dark:text-slate-200">Unit: {item.unit || 'pcs'}</div>
                                                                 {item.estimatedUnitPrice && (
-                                                                    <div className="text-slate-500 text-[11px]">Est: ₹{item.estimatedUnitPrice}</div>
+                                                                    <div className="text-slate-500 text-[11px]">Est: {fmtMoney(item.estimatedUnitPrice)}</div>
                                                                 )}
                                                             </div>
                                                             <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-800">
@@ -6440,7 +6445,7 @@ Campus Maintenance Incharge`
                                                         </select>
                                                     </div>
                                                     <div>
-                                                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Est. Unit Price (₹)</label>
+                                                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Est. Unit Price ({currencySymbol})</label>
                                                         <input
                                                             type="number"
                                                             className="input text-xs py-1.5 mt-1"
@@ -6866,10 +6871,10 @@ Campus Maintenance Incharge`
                                                                     <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400">
                                                                         <th className="border border-slate-200 dark:border-slate-800 p-2 text-left">Item Description</th>
                                                                         <th className="border border-slate-200 dark:border-slate-800 p-2 text-center" style={{ width: '100px' }}>Warranty</th>
-                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '120px' }}>Quoted Unit Rate (₹)</th>
+                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '120px' }}>Quoted Unit Rate ({currencySymbol})</th>
                                                                         <th className="border border-slate-200 dark:border-slate-800 p-2 text-center" style={{ width: '70px' }}>GST %</th>
-                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '90px' }}>GST Amt (₹)</th>
-                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '120px' }}>Rate Incl. GST (₹)</th>
+                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '90px' }}>GST Amt ({currencySymbol})</th>
+                                                                        <th className="border border-slate-200 dark:border-slate-800 p-2 text-right" style={{ width: '120px' }}>Rate Incl. GST ({currencySymbol})</th>
                                                                     </tr>
                                                                 </thead>
                                                                 <tbody>
@@ -6920,10 +6925,10 @@ Campus Maintenance Incharge`
                                                                                     />
                                                                                 </td>
                                                                                 <td className="border border-slate-200 dark:border-slate-800 p-2 text-right text-slate-600 dark:text-slate-400 font-mono">
-                                                                                    ₹{gstAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                                    {fmtMoney(gstAmt, 2)}
                                                                                 </td>
                                                                                 <td className="border border-slate-200 dark:border-slate-800 p-2 text-right font-bold text-slate-900 dark:text-slate-100 font-mono">
-                                                                                    ₹{itemTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                                                                    {fmtMoney(itemTotal, 2)}
                                                                                 </td>
                                                                             </tr>
                                                                         );
@@ -6974,13 +6979,13 @@ Campus Maintenance Incharge`
                                                             </div>
                                                             <div className="text-right flex items-center justify-end gap-4 text-xs">
                                                                 <div>
-                                                                    <span className="text-slate-500">Base Unit Rates:</span> <strong className="font-mono">₹{subtotal.toLocaleString()}</strong>
+                                                                    <span className="text-slate-500">Base Unit Rates:</span> <strong className="font-mono">{fmtMoney(subtotal)}</strong>
                                                                 </div>
                                                                 <div>
-                                                                    <span className="text-slate-500">Total GST:</span> <strong className="font-mono">₹{totalGst.toLocaleString()}</strong>
+                                                                    <span className="text-slate-500">Total GST:</span> <strong className="font-mono">{fmtMoney(totalGst)}</strong>
                                                                 </div>
                                                                 <div className="text-sm font-bold text-orange-900 dark:text-orange-300 bg-orange-100/70 dark:bg-orange-950/50 px-2.5 py-1 rounded-lg">
-                                                                    Grand Total (Unit Rates): ₹{grandTotal.toLocaleString()}
+                                                                    Grand Total (Unit Rates): {fmtMoney(grandTotal)}
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -7097,13 +7102,13 @@ Campus Maintenance Incharge`
                                                                 )}
                                                             </div>
                                                             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                                                                Selected based on lowest total bid: Base ₹{baseTotal.toLocaleString()} + GST ₹{gstTotal.toLocaleString()} = <strong className="text-emerald-700 dark:text-emerald-300">₹{total.toLocaleString()}</strong>
+                                                                Selected based on lowest total bid: Base {fmtMoney(baseTotal)} + GST {fmtMoney(gstTotal)} = <strong className="text-emerald-700 dark:text-emerald-300">{fmtMoney(total)}</strong>
                                                             </p>
                                                         </div>
                                                     </div>
                                                     <div className="text-right">
                                                         <div className="text-xs text-slate-500 font-medium">L1 Grand Total</div>
-                                                        <div className="text-xl font-extrabold text-emerald-700 dark:text-emerald-300">₹{total.toLocaleString()}</div>
+                                                        <div className="text-xl font-extrabold text-emerald-700 dark:text-emerald-300">{fmtMoney(total)}</div>
                                                     </div>
                                                 </div>
                                             );
@@ -7156,7 +7161,7 @@ Campus Maintenance Incharge`
                                                                 return (
                                                                     <td key={vid} className={`p-3 text-right font-mono border-l border-slate-200 dark:border-slate-800 ${isL1 ? 'bg-emerald-50/40 dark:bg-emerald-950/20 font-semibold text-emerald-800 dark:text-emerald-200' : 'text-slate-700 dark:text-slate-300'}`}>
                                                                         {price > 0 ? (
-                                                                            <div className="font-bold">₹{price.toLocaleString()}</div>
+                                                                            <div className="font-bold">{fmtMoney(price)}</div>
                                                                         ) : '-'}
                                                                     </td>
                                                                 );
@@ -7172,7 +7177,7 @@ Campus Maintenance Incharge`
                                                         const { vendorId: lowestId } = getLowestVendor();
                                                         return (
                                                             <td key={vid} className={`p-3 text-right font-mono border-l border-slate-200 dark:border-slate-800 ${vid === lowestId ? 'bg-emerald-100/60 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-200' : ''}`}>
-                                                                ₹{subtotal.toLocaleString()}
+                                                                {fmtMoney(subtotal)}
                                                             </td>
                                                         );
                                                     })}
@@ -7185,7 +7190,7 @@ Campus Maintenance Incharge`
                                                         const { vendorId: lowestId } = getLowestVendor();
                                                         return (
                                                             <td key={vid} className={`p-2.5 text-right font-mono text-[11px] border-l border-slate-200 dark:border-slate-800 ${vid === lowestId ? 'bg-emerald-100/40 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300' : ''}`}>
-                                                                + ₹{gst.toLocaleString()}
+                                                                + {fmtMoney(gst)}
                                                             </td>
                                                         );
                                                     })}
@@ -7199,7 +7204,7 @@ Campus Maintenance Incharge`
                                                         const isL1 = vid === lowestId;
                                                         return (
                                                             <td key={vid} className={`p-3 text-right font-mono text-sm border-l border-slate-200 dark:border-slate-800 ${isL1 ? 'bg-emerald-200/80 dark:bg-emerald-900/50 text-emerald-900 dark:text-emerald-100' : ''}`}>
-                                                                ₹{total.toLocaleString()}
+                                                                {fmtMoney(total)}
                                                             </td>
                                                         );
                                                     })}
@@ -7312,7 +7317,7 @@ Campus Maintenance Incharge`
                                                                         {vendor?.name || 'Approved Vendor'} (with GST@{defaultGstRate}%)
                                                                     </th>
                                                                     <th className="p-2.5 text-center font-bold text-slate-800 dark:text-slate-200 w-28 border-r border-slate-300 dark:border-slate-700">QUANTITY</th>
-                                                                    <th className="p-2.5 text-right font-bold text-slate-800 dark:text-slate-200 w-36">TOTAL (₹)</th>
+                                                                    <th className="p-2.5 text-right font-bold text-slate-800 dark:text-slate-200 w-36">TOTAL ({currencySymbol})</th>
                                                                 </tr>
                                                             </thead>
                                                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -7329,7 +7334,7 @@ Campus Maintenance Incharge`
                                                                         <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
                                                                             <td className="p-2.5 text-center font-semibold text-slate-600 dark:text-slate-400 border-r border-slate-200 dark:border-slate-800">{idx + 1}</td>
                                                                             <td className="p-2.5 font-bold uppercase text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-800">{item.itemName}</td>
-                                                                            <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200 border-r border-slate-200 dark:border-slate-800">₹{unitWithGst.toLocaleString('en-IN')}</td>
+                                                                            <td className="p-2.5 text-right font-mono text-slate-800 dark:text-slate-200 border-r border-slate-200 dark:border-slate-800">{fmtMoney(unitWithGst)}</td>
                                                                             <td className="p-2.5 text-center font-bold border-r border-slate-200 dark:border-slate-800">
                                                                                 <input
                                                                                     type="number"
@@ -7342,7 +7347,7 @@ Campus Maintenance Incharge`
                                                                                     }))}
                                                                                 />
                                                                             </td>
-                                                                            <td className="p-2.5 text-right font-mono font-bold text-slate-900 dark:text-slate-100">₹{lineTotal.toLocaleString('en-IN')}</td>
+                                                                            <td className="p-2.5 text-right font-mono font-bold text-slate-900 dark:text-slate-100">{fmtMoney(lineTotal)}</td>
                                                                         </tr>
                                                                     );
                                                                 })}
@@ -7351,7 +7356,7 @@ Campus Maintenance Incharge`
                                                                     return (
                                                                         <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2 border-slate-300 dark:border-slate-700">
                                                                             <td colSpan={4} className="p-2.5 text-right uppercase text-slate-800 dark:text-slate-200">TOTAL</td>
-                                                                            <td className="p-2.5 text-right font-mono text-sm font-extrabold text-slate-900 dark:text-slate-100">₹{grandTotal.toLocaleString('en-IN')}</td>
+                                                                            <td className="p-2.5 text-right font-mono text-sm font-extrabold text-slate-900 dark:text-slate-100">{fmtMoney(grandTotal)}</td>
                                                                         </tr>
                                                                     );
                                                                 })()}
@@ -7365,7 +7370,7 @@ Campus Maintenance Incharge`
                                                         return (
                                                             <div className="p-3.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-bold uppercase space-y-2 text-slate-800 dark:text-slate-200">
                                                                 <div>
-                                                                    TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS RS. {grandTotal.toLocaleString('en-IN')}<br />
+                                                                    TOTAL AMOUNT REQUIRED FOR HARDWARE PURCHASE IS {currency} {fmtNum(grandTotal)}<br />
                                                                     ({numberToWords(grandTotal).toUpperCase()} ONLY)
                                                                 </div>
                                                             </div>
@@ -8054,7 +8059,7 @@ Campus Maintenance Incharge`
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">Bill Amount (₹)</label>
+                                                    <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 block mb-1">Bill Amount ({currencySymbol})</label>
                                                     <input
                                                         type="number"
                                                         className="input text-xs w-full"
@@ -9206,7 +9211,7 @@ Campus Maintenance Incharge`
                                                             setQuotationForm({ ...quotationForm, items: newItems });
                                                         }}
                                                         className="input text-sm"
-                                                        placeholder="Unit ₹"
+                                                        placeholder={`Unit ${currencySymbol}`}
                                                         step="0.01"
                                                     />
                                                 </div>

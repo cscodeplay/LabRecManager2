@@ -11,6 +11,8 @@ const cors = require('cors');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
+const jwt = require('jsonwebtoken');
+const { jwt: jwtConfig } = require('./config/constants');
 
 // Import routes
 const authRoutes = require('./routes/auth.routes');
@@ -60,13 +62,17 @@ const quizRoutes = require('./routes/quiz.routes');
 const browserRoutes = require('./routes/browser.routes');
 const mathSolverRoutes = require('./routes/mathSolver.routes');
 const defaulterEscalationRoutes = require('./routes/defaulterEscalation.routes');
+const translationRoutes = require('./routes/translation.routes');
 const { registerCompilerSocket } = require('./sockets/compiler.socket');
+const { registerSheetCollabSocket } = require('./sockets/sheetCollab.socket');
 const initQuizTables = require('./scripts/init-quiz-tables');
 const initBackupCodeTables = require('./scripts/init-backup-code-tables');
+const initOfficeTables = require('./scripts/init-office-tables');
 
 // Import middleware
 const { errorHandler } = require('./middleware/errorHandler');
 const { requestLogger } = require('./middleware/requestLogger');
+const { localeMiddleware } = require('./middleware/locale');
 
 // Initialize Express app
 const app = express();
@@ -111,6 +117,10 @@ const corsOptions = {
     'Authorization',
     'x-academic-session',
     'x-custom-header',
+    'Accept-Language',
+    'X-Locale',
+    'X-Timezone',
+    'X-Currency',
     'Cache-Control',
     'Pragma',
     'Expires',
@@ -147,6 +157,7 @@ app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 app.use(requestLogger);
+app.use(localeMiddleware);
 
 // Normalize academic session header / queries so 'all' displays data across all sessions safely
 app.use((req, res, next) => {
@@ -255,10 +266,12 @@ app.use('/api/browser', browserRoutes);
 app.use('/api/whiteboard/math-solver', mathSolverRoutes);
 app.use('/api/defaulter-escalation', defaulterEscalationRoutes);
 app.use('/api/attendance', require('./routes/attendance.routes'));
+app.use('/api/translations', translationRoutes);
 
-// Initialize quiz & backup code tables
+// Initialize quiz, backup code & office suite tables
 initQuizTables().catch(err => console.warn('[App] Quiz tables init warning:', err.message));
 initBackupCodeTables().catch(err => console.warn('[App] Backup code tables init warning:', err.message));
+initOfficeTables().catch(err => console.warn('[App] Office tables init warning:', err.message));
 
 const prisma = require('./config/database');
 
@@ -344,12 +357,74 @@ function getWaitingRoom(roomId) {
   return waitingRooms.get(roomId);
 }
 
+// Verify JWT token during Socket.IO handshake when supplied
+io.use(async (socket, next) => {
+  try {
+    const authHeader = socket.handshake.headers?.authorization || '';
+    const token =
+      socket.handshake.auth?.token ||
+      (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null);
+
+    if (token) {
+      const decoded = jwt.verify(token, jwtConfig.secret);
+      const targetUserId = decoded.userId || decoded.id || decoded.sub;
+      if (targetUserId) {
+        const user = await prisma.user.findUnique({
+          where: { id: targetUserId },
+          select: { id: true, schoolId: true, role: true, firstName: true, lastName: true, isActive: true }
+        });
+        if (user && user.isActive) {
+          socket.authenticatedUser = user;
+          socket.userId = user.id;
+          socket.userRole = user.role;
+          socket.schoolId = user.schoolId;
+        }
+      }
+    }
+  } catch (err) {
+    // Allow connection to proceed unauthenticated cleanly; privileged whiteboard handlers check socket.authenticatedUser
+  }
+  next();
+});
+
+const STAFF_WHITEBOARD_ROLES = new Set(['instructor', 'admin', 'principal', 'lab_assistant']);
+
+function isWhiteboardHost(socket, sessionId) {
+  if (!sessionId || !socket?.authenticatedUser) return false;
+  const authUser = socket.authenticatedUser;
+  if (!STAFF_WHITEBOARD_ROLES.has(authUser.role)) return false;
+  const share = activeWhiteboardShares.get(sessionId);
+  if (!share) return true;
+  if (share.instructorId && share.instructorId === authUser.id) return true;
+  if (['admin', 'principal'].includes(authUser.role) && (!share.schoolId || share.schoolId === authUser.schoolId)) {
+    return true;
+  }
+  return false;
+}
+
+function canSocketWriteWhiteboard(socket, sessionId, permKey = 'canDraw') {
+  if (!sessionId) return false;
+  if (isWhiteboardHost(socket, sessionId)) return true;
+  const share = activeWhiteboardShares.get(sessionId);
+  if (!share) return false;
+  if (!socket.rooms?.has(`whiteboard-${sessionId}`)) return false;
+  if (share.schoolId && socket.schoolId && share.schoolId !== socket.schoolId) return false;
+  const session = whiteboardSessions.get(sessionId);
+  const participant = session?.participants?.get(socket.id);
+  if (!participant || participant.status === 'waiting') return false;
+  const userId = socket.authenticatedUser?.id || participant.id;
+  const perms = share.participantPermissions?.[userId] || participant.permissions || share.permissions || {};
+  return Boolean(perms[permKey]);
+}
+
 // Socket.io connection handling for meeting sessions
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
 
   // Register interactive compiler streaming & step-by-step input handlers
   registerCompilerSocket(io, socket);
+  // Register real-time LabSheets collaboration handlers
+  registerSheetCollabSocket(io, socket);
 
   // ===========================================
   // MULTI-DEVICE MEETING MESH SIGNALING & WAITING ROOM
@@ -641,7 +716,11 @@ io.on('connection', (socket) => {
 
   // Notifications & User Room Join
   socket.on('join-user', async (userId) => {
-    socket.join(`user-${userId}`);
+    if (!socket.authenticatedUser || !userId || socket.authenticatedUser.id !== userId) {
+      return;
+    }
+    socket.userId = socket.authenticatedUser.id;
+    socket.join(`user-${socket.userId}`);
 
     // Auto-join class and group rooms for students so they receive whiteboard notifications & shares
     try {
@@ -650,7 +729,7 @@ io.on('connection', (socket) => {
           where: { studentId: userId, status: 'active' },
           select: { classId: true }
         }).catch(() => []),
-        prisma.studentGroupMember.findMany({
+        prisma.groupMember.findMany({
           where: { studentId: userId },
           select: { groupId: true }
         }).catch(() => [])
@@ -679,15 +758,34 @@ io.on('connection', (socket) => {
   // Instructor starts sharing whiteboard
   
   socket.on('whiteboard:join-session', (data) => {
-    const { sessionId, userId, userName, role } = data;
+    const { sessionId, userId, userName } = data || {};
+    if (!sessionId) return;
+    const share = activeWhiteboardShares.get(sessionId);
+    if (share && share.schoolId && socket.schoolId && share.schoolId !== socket.schoolId) {
+      return;
+    }
+
+    const authUser = socket.authenticatedUser;
+    const verifiedRole = authUser && STAFF_WHITEBOARD_ROLES.has(authUser.role) ? authUser.role : 'student';
+    const verifiedUserId = authUser?.id || userId || socket.id;
+    const verifiedName = authUser
+      ? `${authUser.firstName || ''} ${authUser.lastName || ''}`.trim() || userName || 'Participant'
+      : (userName || 'Participant');
+
     const session = getSession(sessionId);
     socket.join(`whiteboard-${sessionId}`);
-    
+    socket.currentWhiteboardRoom = `whiteboard-${sessionId}`;
+
+    const isStaffMember = STAFF_WHITEBOARD_ROLES.has(verifiedRole);
+    const defaultPerms = isStaffMember
+      ? { canDraw: true, canClearBoard: true, canManagePages: true, canChat: true, canShareAudio: true, canShareVideo: true }
+      : (share?.participantPermissions?.[verifiedUserId] || share?.permissions || { canDraw: false, canClearBoard: false, canShareAudio: false, canShareVideo: false, canChat: true });
+
     session.participants.set(socket.id, {
-      id: userId || socket.id,
-      name: userName || 'Unknown',
-      role: role || 'student',
-      permissions: { canDraw: role === 'instructor' || role === 'admin' || role === 'principal' ? true : false, canShareAudio: false, canShareVideo: false },
+      id: verifiedUserId,
+      name: verifiedName,
+      role: verifiedRole,
+      permissions: defaultPerms,
       joinedAt: Date.now(),
       isMicOn: false,
       isCameraOn: false,
@@ -701,7 +799,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:get-participants', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!sessionId) return;
     const session = getSession(sessionId);
     socket.emit('whiteboard:participants-list', {
       participants: Array.from(session.participants.values())
@@ -709,7 +808,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:update-permissions', (data) => {
-    const { sessionId, targetUserId, permissions } = data;
+    const { sessionId, targetUserId, permissions } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
     const session = getSession(sessionId);
     const share = activeWhiteboardShares.get(sessionId);
 
@@ -781,7 +881,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:remove-participant', (data) => {
-    const { sessionId, targetUserId } = data;
+    const { sessionId, targetUserId } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
     const session = getSession(sessionId);
     
     let targetSocketId = null;
@@ -797,6 +898,8 @@ io.on('connection', (socket) => {
       
       // Notify the removed participant to disconnect
       io.to(targetSocketId).emit('whiteboard:kicked', { sessionId });
+      const targetSocket = io.sockets.sockets.get(targetSocketId);
+      targetSocket?.leave(`whiteboard-${sessionId}`);
       
       // Notify others
       io.to(`whiteboard-${sessionId}`).emit('whiteboard:participants-update', {
@@ -807,7 +910,8 @@ io.on('connection', (socket) => {
 
   
   socket.on('whiteboard:move-to-waiting-room', (data) => {
-    const { sessionId, targetUserId } = data;
+    const { sessionId, targetUserId } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
     const session = getSession(sessionId);
     
     let targetSocketId = null;
@@ -834,7 +938,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:admit-from-waiting-room', (data) => {
-    const { sessionId, targetUserId } = data;
+    const { sessionId, targetUserId } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
     const session = getSession(sessionId);
     
     let targetSocketId = null;
@@ -861,17 +966,29 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:start-share', async (data) => {
-    const { sessionId, whiteboardId, instructorId, instructorName, targetType, targets, classId, schoolId, permissions } = data;
+    const { sessionId, whiteboardId, instructorName, targetType, targets, classId, permissions } = data || {};
+    if (!sessionId || !socket.authenticatedUser || !STAFF_WHITEBOARD_ROLES.has(socket.authenticatedUser.role)) {
+      return;
+    }
+
+    const verifiedInstructorId = socket.authenticatedUser.id;
+    const verifiedInstructorName =
+      `${socket.authenticatedUser.firstName || ''} ${socket.authenticatedUser.lastName || ''}`.trim() ||
+      instructorName ||
+      'Instructor';
+    const verifiedSchoolId = socket.authenticatedUser.schoolId || null;
 
     const sessionRecord = {
       sessionId,
       whiteboardId: whiteboardId || null,
-      instructorId,
-      instructorName,
+      instructorId: verifiedInstructorId,
+      instructorName: verifiedInstructorName,
+      hostSocketId: socket.id,
+      hostActive: true,
       targetType,
       targets: Array.isArray(targets) ? targets : (targets ? [targets] : []),
       classId: classId || null,
-      schoolId: schoolId || socket.schoolId || null,
+      schoolId: verifiedSchoolId,
       permissions: permissions || {
         canDraw: true,
         canClearBoard: false,
@@ -931,7 +1048,7 @@ io.on('connection', (socket) => {
 
       // Also look up group members directly
       try {
-        const groupMembers = await prisma.studentGroupMember.findMany({
+        const groupMembers = await prisma.groupMember.findMany({
           where: { groupId: { in: groupList } },
           select: { studentId: true }
         });
@@ -951,7 +1068,8 @@ io.on('connection', (socket) => {
 
   // Instructor stops sharing whiteboard
   socket.on('whiteboard:stop-share', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
 
     console.log(`[Whiteboard] Session ${sessionId} stopped sharing`);
     
@@ -974,7 +1092,8 @@ io.on('connection', (socket) => {
 
   // Instructor re-connects after page refresh or network blip
   socket.on('whiteboard:reconnect-host', (data) => {
-    const { sessionId, whiteboardId } = data;
+    const { sessionId } = data || {};
+    if (!isWhiteboardHost(socket, sessionId)) return;
     const share = activeWhiteboardShares.get(sessionId);
     if (share) {
       if (pendingHostDisconnectTimeouts.has(sessionId)) {
@@ -993,6 +1112,8 @@ io.on('connection', (socket) => {
         permissions: share.permissions,
         latestState: share.latestState || null
       });
+    } else if (sessionId) {
+      socket.emit('whiteboard:ended', { sessionId, expired: true });
     }
   });
 
@@ -1047,9 +1168,10 @@ io.on('connection', (socket) => {
     socket.to(`whiteboard-${data.sessionId}`).emit('whiteboard:webrtc-join', { ...data, fromSocketId: socket.id });
   });
 
-  // Drawing event from instructor - broadcast to viewers
+  // Drawing event from host or permitted participant - broadcast to viewers
   socket.on('whiteboard:draw', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!canSocketWriteWhiteboard(socket, sessionId, 'canDraw')) return;
 
     // Broadcast to all viewers except sender
     socket.to(`whiteboard-${sessionId}`).emit('whiteboard:draw', data);
@@ -1057,15 +1179,13 @@ io.on('connection', (socket) => {
 
   // Clear canvas event
   socket.on('whiteboard:clear', (data) => {
-    const { sessionId, userRole } = data;
-    const share = activeWhiteboardShares.get(sessionId);
-
-    // Zoom-grade protection: prevent students from wiping instructor whiteboard unless permitted
-    if (userRole === 'student' && !share?.permissions?.canClearBoard) {
-      console.warn(`[Whiteboard] Unauthorized clear attempt rejected for student on session ${sessionId}`);
+    const { sessionId } = data || {};
+    if (!canSocketWriteWhiteboard(socket, sessionId, 'canClearBoard')) {
+      console.warn(`[Whiteboard] Unauthorized clear attempt rejected for socket ${socket.id} on session ${sessionId}`);
       return;
     }
 
+    const share = activeWhiteboardShares.get(sessionId);
     if (share && share.latestState) {
       share.latestState.imageObjects = [];
       share.latestState.textObjects = [];
@@ -1076,6 +1196,8 @@ io.on('connection', (socket) => {
       share.latestState.graphObjects = [];
       share.latestState.quizObjects = [];
       share.latestState.aiPanels = [];
+      share.latestState.tableObjects = [];
+      share.latestState.documentObjects = [];
     }
 
     socket.to(`whiteboard-${sessionId}`).emit('whiteboard:clear', data);
@@ -1083,18 +1205,28 @@ io.on('connection', (socket) => {
 
   // Background change event
   socket.on('whiteboard:background-change', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!canSocketWriteWhiteboard(socket, sessionId, 'canDraw')) return;
+    const nextColor = data.bgColor ?? data.color;
+    const nextPattern = data.bgPattern ?? data.pattern;
     const share = activeWhiteboardShares.get(sessionId);
     if (share) {
       if (!share.latestState) share.latestState = {};
-      share.latestState.bgColor = data.color;
-      share.latestState.bgPattern = data.pattern;
+      if (nextColor !== undefined) share.latestState.bgColor = nextColor;
+      if (nextPattern !== undefined) share.latestState.bgPattern = nextPattern;
     }
-    socket.to(`whiteboard-${sessionId}`).emit('whiteboard:background-change', data);
+    socket.to(`whiteboard-${sessionId}`).emit('whiteboard:background-change', {
+      ...data,
+      bgColor: nextColor,
+      bgPattern: nextPattern,
+      color: nextColor,
+      pattern: nextPattern
+    });
   });
 
-  // Instructor broadcasts canvas state to all viewers
+  // Host/editor broadcasts canvas state to all viewers
   socket.on('whiteboard:canvas-state', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canDraw')) return;
     const share = activeWhiteboardShares.get(data.sessionId);
     if (share) {
       share.latestState = { ...(share.latestState || {}), ...data };
@@ -1104,6 +1236,7 @@ io.on('connection', (socket) => {
 
   // Granular update for HTML overlay objects (shapes, text, images, media, 3D, graphs, PDFs, quizzes)
   socket.on('whiteboard:objects-update', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canDraw')) return;
     const share = activeWhiteboardShares.get(data.sessionId);
     if (share) {
       share.latestState = { ...(share.latestState || {}), ...data };
@@ -1112,18 +1245,22 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whiteboard:shape-add', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canDraw')) return;
     socket.to(`whiteboard-${data.sessionId}`).emit('whiteboard:shape-add', { ...data, socketId: socket.id });
   });
 
   socket.on('whiteboard:shape-delete', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canDraw')) return;
     socket.to(`whiteboard-${data.sessionId}`).emit('whiteboard:shape-delete', { ...data, socketId: socket.id });
   });
 
   socket.on('whiteboard:shape-update', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canDraw')) return;
     socket.to(`whiteboard-${data.sessionId}`).emit('whiteboard:shape-update', { ...data, socketId: socket.id });
   });
 
   socket.on('whiteboard:page-change', (data) => {
+    if (!canSocketWriteWhiteboard(socket, data?.sessionId, 'canManagePages')) return;
     const share = activeWhiteboardShares.get(data.sessionId);
     if (share) {
       if (!share.latestState) share.latestState = {};
@@ -1157,7 +1294,12 @@ io.on('connection', (socket) => {
 
   // Student requests current canvas state when joining (Enforces 1 active classroom session lock per student)
   socket.on('whiteboard:request-state', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!sessionId) return;
+    const share = activeWhiteboardShares.get(sessionId);
+    if (share && share.schoolId && socket.schoolId && share.schoolId !== socket.schoolId) {
+      return;
+    }
 
     // Leave any previous whiteboard session room to prevent attending multiple classrooms simultaneously
     if (socket.currentWhiteboardRoom && socket.currentWhiteboardRoom !== `whiteboard-${sessionId}`) {
@@ -1168,7 +1310,6 @@ io.on('connection', (socket) => {
     socket.currentWhiteboardRoom = `whiteboard-${sessionId}`;
     socket.join(`whiteboard-${sessionId}`);
 
-    const share = activeWhiteboardShares.get(sessionId);
     // If server has cached canvas state, immediately fulfill student request to eliminate blank screen on refresh
     if (share && share.latestState) {
       socket.emit('whiteboard:canvas-state', {
@@ -1187,23 +1328,31 @@ io.on('connection', (socket) => {
 
   // Whiteboard live chat message relay
   socket.on('whiteboard:chat-message', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!canSocketWriteWhiteboard(socket, sessionId, 'canChat')) return;
     if (!whiteboardChatHistory.has(sessionId)) {
       whiteboardChatHistory.set(sessionId, []);
     }
-    whiteboardChatHistory.get(sessionId).push(data);
+    const history = whiteboardChatHistory.get(sessionId);
+    history.push(data);
+    if (history.length > 200) {
+      history.shift();
+    }
     socket.to(`whiteboard-${sessionId}`).emit('whiteboard:chat-message', data);
   });
   
   // Whiteboard chat history request
   socket.on('whiteboard:request-chat-history', (data) => {
-    const { sessionId } = data;
+    const { sessionId } = data || {};
+    if (!sessionId) return;
+    if (!socket.rooms?.has(`whiteboard-${sessionId}`) && !isWhiteboardHost(socket, sessionId)) return;
     const history = whiteboardChatHistory.get(sessionId) || [];
     socket.emit('whiteboard:chat-history', history);
   });
 
   // Instructor sends canvas state to new viewer
   socket.on('whiteboard:send-state', (data) => {
+    if (!isWhiteboardHost(socket, data?.sessionId)) return;
     const share = activeWhiteboardShares.get(data.sessionId);
     if (share) {
       share.latestState = { ...(share.latestState || {}), ...data };

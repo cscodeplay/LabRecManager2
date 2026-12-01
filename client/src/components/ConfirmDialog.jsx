@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Trash2, Info, X, Loader2 } from 'lucide-react';
 
 const ConfirmContext = createContext(null);
@@ -133,20 +134,21 @@ export default function ConfirmDialog({
  * Global Confirm Provider & Programmatic `useConfirm` Hook
  */
 export function ConfirmProvider({ children }) {
+    const { t } = useTranslation('common');
     const [confirmState, setConfirmState] = useState(null);
 
     const confirm = useCallback((options) => {
         return new Promise((resolve) => {
             setConfirmState({
-                title: options?.title || 'Confirm Action',
+                title: options?.title || t('common.confirm', { defaultValue: 'Confirm Action' }),
                 message: options?.message || 'Are you sure you want to proceed?',
-                confirmText: options?.confirmText || 'Confirm',
-                cancelText: options?.cancelText || 'Cancel',
+                confirmText: options?.confirmText || t('common.confirm', { defaultValue: 'Confirm' }),
+                cancelText: options?.cancelText || t('common.cancel', { defaultValue: 'Cancel' }),
                 type: options?.type || 'danger',
                 resolve,
             });
         });
-    }, []);
+    }, [t]);
 
     const handleConfirm = () => {
         if (confirmState?.resolve) {

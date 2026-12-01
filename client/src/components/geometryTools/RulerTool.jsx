@@ -38,6 +38,12 @@ export default function RulerTool({
     const lengthPx = lengthCm * PX_PER_CM;
     const heightPx = 48; // Physical acrylic ruler visual height
 
+    React.useEffect(() => {
+        if (typeof customDrawLengthCm === 'number' && customDrawLengthCm > lengthCm) {
+            setCustomDrawLengthCm(lengthCm);
+        }
+    }, [lengthCm, customDrawLengthCm]);
+
     // Notify parent of physical bounds for outer edge pen barrier
     React.useEffect(() => {
         if (onStateChange) {

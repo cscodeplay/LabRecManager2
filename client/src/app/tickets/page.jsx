@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { ticketsAPI, labsAPI, dashboardAPI } from '@/lib/api';
 import { useAuthStore } from '@/lib/store';
 import { toast } from 'react-hot-toast';
+import { useTranslation } from 'react-i18next';
 import { formatDate, formatDateTime, formatRelativeTime } from '@/lib/dateUtils';
 import {
     Ticket, Plus, Filter, Search, Clock, CheckCircle2, AlertCircle,
@@ -115,6 +116,7 @@ const categoryLabels = {
 };
 
 export default function TicketsPage() {
+    const { t } = useTranslation(['admin', 'common']);
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated, selectedSessionId, selectedSession, isReadOnlyMode } = useAuthStore();
     const [tickets, setTickets] = useState([]);
@@ -461,7 +463,7 @@ export default function TicketsPage() {
                             <Ticket className="w-5 h-5 text-primary-600" />
                         </div>
                         <div>
-                            <h1 className="text-lg font-semibold text-slate-900">Support Tickets</h1>
+                            <h1 className="text-lg font-semibold text-slate-900">{t('tickets.title', { defaultValue: 'Support Tickets' })}</h1>
                             <p className="text-sm text-slate-500">Report issues, request maintenance, or submit complaints</p>
                         </div>
                     </div>

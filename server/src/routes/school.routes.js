@@ -3,6 +3,7 @@ const router = express.Router();
 const prisma = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
+const { getSchoolLocalePrefs, upsertSchoolLocalePrefs } = require('../utils/localePrefs');
 
 /**
  * @route   GET /api/schools/academic-years
@@ -103,6 +104,9 @@ router.get('/branding', asyncHandler(async (req, res) => {
             id: true,
             name: true,
             nameHindi: true,
+            nameRegional: true,
+            primaryLanguage: true,
+            secondaryLanguages: true,
             logoUrl: true,
             address: true,
             boardAffiliation: true
@@ -116,6 +120,9 @@ router.get('/branding', asyncHandler(async (req, res) => {
                 id: true,
                 name: true,
                 nameHindi: true,
+                nameRegional: true,
+                primaryLanguage: true,
+                secondaryLanguages: true,
                 logoUrl: true,
                 address: true,
                 boardAffiliation: true
@@ -123,9 +130,11 @@ router.get('/branding', asyncHandler(async (req, res) => {
         });
     }
 
+    const localePrefs = school?.id ? await getSchoolLocalePrefs(school.id) : null;
+
     res.json({
         success: true,
-        data: { school: school || null }
+        data: { school: school ? { ...school, localePrefs } : null }
     });
 }));
 
@@ -213,10 +222,11 @@ router.get('/profile', authenticate, authorize('admin', 'principal'), asyncHandl
             });
         }
 
+        const localePrefs = await getSchoolLocalePrefs(school.id);
         console.log('[SCHOOL-PROFILE] Success! Returning school:', school.name);
         res.json({
             success: true,
-            data: school
+            data: { ...school, localePrefs }
         });
     } catch (error) {
         console.error('[SCHOOL-PROFILE][CRITICAL] Database error!');
@@ -236,7 +246,8 @@ router.get('/profile', authenticate, authorize('admin', 'principal'), asyncHandl
 router.put('/profile', authenticate, authorize('admin', 'principal'), asyncHandler(async (req, res) => {
     const {
         name, nameHindi, nameRegional, address, state, district, pinCode,
-        email, phone1, phone2, logoUrl, letterheadUrl, boardAffiliation
+        email, phone1, phone2, logoUrl, letterheadUrl, boardAffiliation,
+        primaryLanguage, secondaryLanguages, academicYearStart, localePrefs
     } = req.body;
 
     const updateData = {};
@@ -253,6 +264,9 @@ router.put('/profile', authenticate, authorize('admin', 'principal'), asyncHandl
     if (logoUrl !== undefined) updateData.logoUrl = logoUrl;
     if (letterheadUrl !== undefined) updateData.letterheadUrl = letterheadUrl;
     if (boardAffiliation !== undefined) updateData.boardAffiliation = boardAffiliation;
+    if (primaryLanguage !== undefined) updateData.primaryLanguage = primaryLanguage;
+    if (Array.isArray(secondaryLanguages)) updateData.secondaryLanguages = secondaryLanguages;
+    if (academicYearStart !== undefined) updateData.academicYearStart = Number(academicYearStart) || 4;
     updateData.updatedAt = new Date();
 
     let targetSchoolId = req.user.schoolId;
@@ -270,10 +284,15 @@ router.put('/profile', authenticate, authorize('admin', 'principal'), asyncHandl
         data: updateData
     });
 
+    let savedLocalePrefs = await getSchoolLocalePrefs(targetSchoolId);
+    if (localePrefs && typeof localePrefs === 'object') {
+        savedLocalePrefs = await upsertSchoolLocalePrefs(targetSchoolId, localePrefs);
+    }
+
     res.json({
         success: true,
         message: 'School profile updated successfully',
-        data: school
+        data: { ...school, localePrefs: savedLocalePrefs }
     });
 }));
 

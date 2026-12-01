@@ -35,15 +35,7 @@ export default function OfficeThemeToggle({ className = '' }) {
     const CurrentIconComponent = currentIcon;
 
     const handleSelectTheme = (themeId) => {
-        if (themeId === 'contrast') {
-            document.documentElement.classList.remove('light');
-            document.documentElement.classList.add('dark');
-            document.documentElement.setAttribute('data-contrast', 'true');
-            setTheme('dark');
-        } else {
-            document.documentElement.removeAttribute('data-contrast');
-            setTheme(themeId);
-        }
+        setTheme(themeId);
         setIsOpen(false);
     };
 
@@ -52,17 +44,17 @@ export default function OfficeThemeToggle({ className = '' }) {
             <button
                 type="button"
                 onClick={() => setIsOpen(!isOpen)}
-                className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 bg-slate-800/80 hover:bg-slate-700/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/80 text-xs font-medium transition shadow-xs"
+                className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white border border-slate-200 dark:border-slate-700 text-xs font-medium transition shadow-xs"
                 title={`Theme: ${theme.charAt(0).toUpperCase() + theme.slice(1)} (Click to switch)`}
             >
-                <CurrentIconComponent size={14} className="text-amber-400 dark:text-sky-400" />
+                <CurrentIconComponent size={14} className="text-amber-500 dark:text-sky-400" />
                 <span className="hidden md:inline capitalize">{theme === 'system' ? 'System' : theme}</span>
             </button>
 
             {isOpen && (
-                <div className="absolute right-0 mt-1.5 w-52 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-50 animate-fade-in backdrop-blur-md">
-                    <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
-                        Appearance & Theme
+                <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl py-1.5 z-50 animate-fade-in backdrop-blur-md">
+                    <div className="px-3 py-1.5 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
+                        Appearance &amp; Theme
                     </div>
                     {themes.map((t) => {
                         const Icon = t.icon;
@@ -72,18 +64,20 @@ export default function OfficeThemeToggle({ className = '' }) {
                                 key={t.id}
                                 type="button"
                                 onClick={() => handleSelectTheme(t.id)}
-                                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-800 transition ${
-                                    isSelected ? 'text-indigo-400 font-semibold bg-indigo-500/10' : 'text-slate-300'
+                                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-100 dark:hover:bg-slate-800 transition ${
+                                    isSelected
+                                        ? 'text-indigo-600 dark:text-indigo-400 font-semibold bg-indigo-50 dark:bg-indigo-500/10'
+                                        : 'text-slate-700 dark:text-slate-300'
                                 }`}
                             >
                                 <div className="flex items-center gap-2">
-                                    <Icon size={14} className={isSelected ? 'text-indigo-400' : 'text-slate-400'} />
+                                    <Icon size={14} className={isSelected ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'} />
                                     <div>
                                         <div>{t.label}</div>
-                                        <div className="text-[10px] text-slate-500 leading-tight">{t.desc}</div>
+                                        <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">{t.desc}</div>
                                     </div>
                                 </div>
-                                {isSelected && <Check size={14} className="text-indigo-400 shrink-0 ml-1" />}
+                                {isSelected && <Check size={14} className="text-indigo-600 dark:text-indigo-400 shrink-0 ml-1" />}
                             </button>
                         );
                     })}

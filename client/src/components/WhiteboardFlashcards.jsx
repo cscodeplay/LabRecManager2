@@ -288,21 +288,32 @@ export default function WhiteboardFlashcards({
         }, 220);
     };
 
-    // Safe KaTeX rendering for formulas in text
+    // Safe KaTeX rendering for formulas in text (escapes HTML outside math & disables untrusted HTML)
     const renderContentWithKatex = (text) => {
         if (!text) return '';
-        // Replace $...$ or $$...$$ with KaTeX HTML
-        return text.replace(/\$\$([\s\S]*?)\$\$|\$([^\$]+)\$/g, (match, displayMath, inlineMath) => {
+        const mathTokens = [];
+        const tokenized = String(text).replace(/\$\$([\s\S]*?)\$\$|\$([^$\n]+)\$/g, (match, displayMath, inlineMath) => {
             const math = displayMath || inlineMath;
             try {
-                return katex.renderToString(math, {
+                const html = katex.renderToString(math, {
                     displayMode: !!displayMath,
-                    throwOnError: false
+                    throwOnError: false,
+                    strict: false,
+                    trust: false
                 });
+                const idx = mathTokens.length;
+                mathTokens.push(html);
+                return `@@MATH_TOKEN_${idx}@@`;
             } catch {
-                return math;
+                return match;
             }
         });
+        const escaped = tokenized
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        return escaped.replace(/@@MATH_TOKEN_(\d+)@@/g, (_, idxStr) => mathTokens[Number(idxStr)] || '');
     };
 
     // Text to Speech

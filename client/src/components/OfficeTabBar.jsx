@@ -41,6 +41,8 @@ export default function OfficeTabBar({
     onSelectTab,
     onAddTab,
     onCloseTab,
+    leadingSlot = null,
+    trailingSlot = null,
     className = ''
 }) {
     const theme = APP_THEMES[appType] || APP_THEMES.word;
@@ -49,15 +51,24 @@ export default function OfficeTabBar({
     if (!tabs || tabs.length === 0) return null;
 
     return (
-        <div className={`w-full bg-slate-100 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 px-2 pt-1 flex items-center gap-1 select-none overflow-x-auto no-scrollbar ${className}`}>
-            <div className="flex items-center gap-1 min-w-0 flex-1">
+        <div
+            role="navigation"
+            aria-label="Open documents"
+            className={`w-full bg-slate-100 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 px-2 pt-1 flex items-center gap-1.5 select-none ${className}`}
+        >
+            {leadingSlot && (
+                <div className="flex items-center gap-1 pb-1 shrink-0">
+                    {leadingSlot}
+                </div>
+            )}
+            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
                 {tabs.map((tab) => {
                     const isActive = tab.id === activeTabId;
                     return (
                         <div
                             key={tab.id}
                             onClick={() => onSelectTab(tab.id)}
-                            className={`group relative flex items-center gap-2 px-3 py-1.5 rounded-t-lg border-t-2 transition-all cursor-pointer text-xs font-medium max-w-[200px] shrink-0 ${
+                            className={`group relative flex items-center gap-2 px-3 py-1.5 rounded-t-lg border-t-2 transition-all cursor-pointer text-xs font-medium max-w-[210px] shrink-0 ${
                                 isActive
                                     ? `bg-white dark:bg-slate-950 ${theme.accentBorder} ${theme.activeText} shadow-xs font-semibold border-x border-slate-200 dark:border-slate-800`
                                     : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
@@ -102,6 +113,11 @@ export default function OfficeTabBar({
                     </button>
                 )}
             </div>
+            {trailingSlot && (
+                <div className="flex items-center gap-1 pb-1 shrink-0">
+                    {trailingSlot}
+                </div>
+            )}
         </div>
     );
 }

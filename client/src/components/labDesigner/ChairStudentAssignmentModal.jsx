@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
     X, User, Users, Check, Search, Trash2, Sparkles,
     ShieldCheck, AlertCircle, ArrowRight, RefreshCw, Monitor, CheckCircle
 } from 'lucide-react';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { useAuthStore } from '@/lib/store';
 
 export default function ChairStudentAssignmentModal({
     isOpen,
@@ -16,9 +17,12 @@ export default function ChairStudentAssignmentModal({
     className = 'Active Class',
     chair,
     matchedComputer = null,
-    sessionId = '2026-2027',
+    sessionId: propSessionId,
     onAllocationUpdated
 }) {
+    const { selectedSession } = useAuthStore();
+    const sessionId = propSessionId || selectedSession?.yearLabel || '2026-2027';
+
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [classStudents, setClassStudents] = useState([]);
@@ -31,37 +35,17 @@ export default function ChairStudentAssignmentModal({
 
     const chairIdent = chair?.chairIdentifier || chair?.itemNumber || chair?.label || chair?.invId || '';
 
-    useEffect(() => {
-        if (!isOpen || !labId || !classId) return;
-        loadData();
-    }, [isOpen, labId, classId, chairIdent]);
-
-    useEffect(() => {
-        if (matchedComputer) {
-            setSelectedComputerIdent(matchedComputer.itemNumber || matchedComputer.label || '');
-        }
-    }, [matchedComputer]);
-
-    const loadData = async () => {
+    const loadData = useCallback(async () => {
+        if (!labId || !classId) return;
         setLoading(true);
         try {
-            // Fetch class details (enrolled students) and allocations for this class
-            const [classRes, allocRes] = await Promise.all([
-                api.get(`/classes/${classId}`),
+            // Fetch enrolled students from /classes/:id/students and chair allocations
+            const [studentsRes, allocRes] = await Promise.all([
+                api.get(`/classes/${classId}/students`),
                 api.get(`/labs/${labId}/chair-allocations`, { params: { classId } })
             ]);
 
-            const cls = classRes.data?.data?.class || classRes.data?.data;
-            // Students can come from enrollments or students array
-            let students = cls?.students || [];
-            if (students.length === 0 && cls?.enrollments) {
-                students = cls.enrollments
-                    .filter(e => e.status === 'active' && e.student)
-                    .map(e => ({
-                        ...e.student,
-                        rollNumber: e.rollNumber ?? e.student.rollNumber
-                    }));
-            }
+            const students = studentsRes.data?.data?.students || studentsRes.data?.students || [];
             setClassStudents(students);
 
             const allAllocations = allocRes.data?.data?.allocations || allocRes.data?.allocations || [];
@@ -77,7 +61,12 @@ export default function ChairStudentAssignmentModal({
         } finally {
             setLoading(false);
         }
-    };
+    }, [labId, classId, chairIdent]);
+
+    useEffect(() => {
+        if (!isOpen || !labId || !classId) return;
+        loadData();
+    }, [isOpen, labId, classId, loadData]);
 
     // Filter students by search term
     const filteredStudents = useMemo(() => {

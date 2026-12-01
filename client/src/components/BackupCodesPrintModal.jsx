@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { formatDate } from '@/lib/dateUtils';
 import { Printer, X, Scissors, KeyRound, AlertCircle, CheckSquare } from 'lucide-react';
 
 /**
@@ -279,7 +280,7 @@ export default function BackupCodesPrintModal({ isOpen, onClose, chips = [], def
                                     <div className="flex items-center justify-between text-[8px] text-slate-600">
                                         <span>✓ Tick box after each use. Valid for phone-free lab reset.</span>
                                         <span className="font-mono text-slate-400">
-                                            {chip.generatedAt ? new Date(chip.generatedAt).toLocaleDateString() : ''}
+                                            {chip.generatedAt ? formatDate(chip.generatedAt) : ''}
                                         </span>
                                     </div>
                                     <div className="text-[7.5px] text-slate-500 mt-0.5 text-center font-sans">

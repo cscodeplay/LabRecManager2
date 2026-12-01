@@ -134,7 +134,7 @@ export default function LabIntelSidebar({
                     <div>
                         <div className="flex items-center gap-1.5">
                             <span className="font-bold text-xs tracking-tight">LabIntel AI</span>
-                            <span className="text-[10px] px-1.5 py-0.2 rounded font-mono font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded font-mono font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
                                 Gemini Pro
                             </span>
                         </div>

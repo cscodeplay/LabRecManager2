@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "Office & Media Suite",
+    "docsTitle": "LabDocs Word",
+    "sheetsTitle": "LabSheets Excel",
+    "slidesTitle": "LabSlides",
+    "pdfTitle": "PDF Studio",
+    "converterTitle": "Universal Converter"
+  },
+  "menu": {
+    "file": "File",
+    "edit": "Edit",
+    "view": "View",
+    "insert": "Insert",
+    "format": "Format",
+    "formulas": "Formulas",
+    "review": "Review",
+    "tools": "Tools"
+  },
+  "actions": {
+    "newDoc": "New Document",
+    "save": "Save",
+    "saving": "Saving...",
+    "savedCloud": "Saved to Cloud",
+    "printPreview": "Print Preview",
+    "headerFooter": "Header & Footer",
+    "export": "Export",
+    "share": "Share",
+    "untitledDocument": "Untitled Document",
+    "untitledWorkbook": "Untitled Workbook",
+    "untitledPresentation": "Untitled Presentation"
+  },
+  "language": {
+    "docLanguage": "Document Language",
+    "writingDirection": "Writing Direction",
+    "ltr": "Left to Right (LTR)",
+    "rtl": "Right to Left (RTL)"
+  },
+  "sheets": {
+    "ready": "Ready",
+    "addSheet": "Add Sheet"
+  },
+  "docs": {
+    "wordCount": "{{count}} words"
+  },
+  "slides": {
+    "newSlide": "New Slide",
+    "startSlideshow": "Start Slideshow"
+  }
+}

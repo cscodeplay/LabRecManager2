@@ -15,13 +15,20 @@ import {
     Loader2
 } from 'lucide-react';
 import { useVoiceInput } from '../hooks/useVoiceInput';
+import { useLanguageStore } from '../lib/store';
+import { SUPPORTED_LANGUAGES } from '../lib/i18n';
+import { getSpeechLocale } from '../lib/localeUtils';
 import { aiAPI } from '../lib/api';
 import toast from 'react-hot-toast';
 
 export default function VoiceHUD({ isOpen, onClose }) {
     const router = useRouter();
     const pathname = usePathname();
-    const [selectedLang, setSelectedLang] = useState('en-IN');
+    const { language, locale } = useLanguageStore();
+    const [selectedLang, setSelectedLang] = useState(() => getSpeechLocale(language, locale));
+    useEffect(() => {
+        setSelectedLang(getSpeechLocale(language, locale));
+    }, [language, locale]);
     const [status, setStatus] = useState('idle'); // idle | listening | processing | executed
     const [recognizedCommand, setRecognizedCommand] = useState(null);
     const [processing, setProcessing] = useState(false);
@@ -182,8 +189,12 @@ export default function VoiceHUD({ isOpen, onClose }) {
                                     className="bg-transparent text-slate-300 text-xs border-0 focus:outline-none focus:ring-0 cursor-pointer"
                                 >
                                     <option value="en-IN" className="bg-slate-900 text-white">English (IN)</option>
-                                    <option value="hi-IN" className="bg-slate-900 text-white">हिन्दी (Hindi)</option>
                                     <option value="en-US" className="bg-slate-900 text-white">English (US)</option>
+                                    {SUPPORTED_LANGUAGES.filter(l => l.code !== 'en').map(l => (
+                                        <option key={l.code} value={getSpeechLocale(l.code, locale)} className="bg-slate-900 text-white">
+                                            {l.nativeName} ({l.name})
+                                        </option>
+                                    ))}
                                 </select>
                             </div>
 

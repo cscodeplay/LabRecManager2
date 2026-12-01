@@ -594,8 +594,8 @@ export default function AdminNotesPage() {
 
             const isChecked = target.checked;
             const now = new Date();
-            const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-            const dateStr = now.toLocaleDateString([], { day: 'numeric', month: 'short' });
+            const timeStr = formatTime(now);
+            const dateStr = formatDate(now, { day: 'numeric', month: 'short' });
             const timeBadge = `✓ ${timeStr}, ${dateStr}`;
 
             const container = e.currentTarget;

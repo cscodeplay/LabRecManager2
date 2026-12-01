@@ -87,6 +87,7 @@ import MultiSourcePdfPickerModal from '@/components/MultiSourcePdfPickerModal';
 import { saveStudioSession, loadStudioSession, clearStudioSession } from '@/lib/pdfStudioStorage';
 import { useThemeStore } from '@/lib/store';
 import { getPdfJs } from '@/lib/pdfjsLoader';
+import { formatDateLocale } from '@/lib/localeUtils';
 
 const WATERMARK_PALETTE = [
     { name: 'Crimson Red', hex: '#dc2626' },
@@ -3102,7 +3103,7 @@ export default function PdfStudioPage() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     signatureDataUrl: sigUrl,
-                    title: `Signature ${new Date().toLocaleDateString('en-GB')}`
+                    title: `Signature ${formatDateLocale(new Date())}`
                 })
             });
         } catch (e) {
@@ -5213,7 +5214,7 @@ export default function PdfStudioPage() {
                 toast.success('Text field placed! Type your text.');
             }
         } else if (activeTool === 'stamp') {
-            const dateStr = stampIncludeDate ? ` • ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}` : '';
+            const dateStr = stampIncludeDate ? ` • ${formatDateLocale(new Date(), { dateFormat: 'DD MMM YYYY' }).toUpperCase()}` : '';
             const stampFinalText = `${stampType}${dateStr}`;
             const stampColor = stampType.includes('REJECT') ? '#dc2626' : (stampType.includes('GRADED') || stampType.includes('VERIFIED') || stampType.includes('APPROVED')) ? '#059669' : '#2563eb';
             const stampW = stampIncludeDate ? 175 : 140;
@@ -6748,7 +6749,7 @@ export default function PdfStudioPage() {
                                             </div>
                                             <div className="space-y-0.5 max-h-36 overflow-y-auto">
                                                 {savedStamps.map(s => {
-                                                    const dateStr = stampIncludeDate ? ` • ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}` : '';
+                                                    const dateStr = stampIncludeDate ? ` • ${formatDateLocale(new Date(), { dateFormat: 'DD MMM YYYY' }).toUpperCase()}` : '';
                                                     const fullLabel = `${s.text || s.name}${dateStr}`;
                                                     return (
                                                         <div
@@ -6856,7 +6857,7 @@ export default function PdfStudioPage() {
                                             </div>
                                             <div className="space-y-0.5">
                                                 {group.stamps.map(s => {
-                                                    const dateStr = stampIncludeDate ? ` • ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase()}` : '';
+                                                    const dateStr = stampIncludeDate ? ` • ${formatDateLocale(new Date(), { dateFormat: 'DD MMM YYYY' }).toUpperCase()}` : '';
                                                     const fullLabel = `${s.label}${dateStr}`;
                                                     return (
                                                         <button

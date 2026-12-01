@@ -12,6 +12,7 @@ import {
 import { saveAs } from 'file-saver';
 import { googleDriveAPI, foldersAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDate } from '@/lib/dateUtils';
 import MediaPreviewModal from './MediaPreviewModal';
 import { useDriveImport } from '@/context/DriveImportContext';
 
@@ -1382,7 +1383,7 @@ export default function GoogleDriveBrowser({ onImportSuccess, availableFolders =
                                 </div>
                                 <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400 mt-2">
                                     <span>{formatBytes(file.size)}</span>
-                                    <span>{file.modifiedTime ? new Date(file.modifiedTime).toLocaleDateString() : ''}</span>
+                                    <span>{file.modifiedTime ? formatDate(file.modifiedTime) : ''}</span>
                                 </div>
                             </div>
                         );
@@ -1435,7 +1436,7 @@ export default function GoogleDriveBrowser({ onImportSuccess, availableFolders =
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-400">—</td>
                                             <td className="py-2.5 px-3 text-slate-400">
-                                                {file.modifiedTime ? new Date(file.modifiedTime).toLocaleDateString() : '—'}
+                                                {file.modifiedTime ? formatDate(file.modifiedTime) : '—'}
                                             </td>
                                             <td className="py-2.5 px-4 text-right">
                                                 <ChevronRight className="w-4 h-4 text-slate-400 inline" />
@@ -1483,7 +1484,7 @@ export default function GoogleDriveBrowser({ onImportSuccess, availableFolders =
                                             {formatBytes(file.size)}
                                         </td>
                                         <td className="py-2.5 px-3 text-slate-400">
-                                            {file.modifiedTime ? new Date(file.modifiedTime).toLocaleDateString() : '—'}
+                                            {file.modifiedTime ? formatDate(file.modifiedTime) : '—'}
                                         </td>
                                         <td className="py-2.5 px-4 text-right">
                                             {/* Icon-Only Action Buttons */}

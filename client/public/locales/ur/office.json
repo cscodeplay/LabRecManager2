@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "آفس اور میڈیا سوٹ",
+    "docsTitle": "لیب ڈوکس ورڈ",
+    "sheetsTitle": "لیب شیٹس ایکسل",
+    "slidesTitle": "لیب سلائیڈز",
+    "pdfTitle": "PDF اسٹوڈیو",
+    "converterTitle": "یونیورسل کنورٹر"
+  },
+  "menu": {
+    "file": "فائل",
+    "edit": "ترمیم",
+    "view": "منظر",
+    "insert": "داخل کریں",
+    "format": "فارمیٹ",
+    "formulas": "فارمولے",
+    "review": "جائزہ",
+    "tools": "ٹولز"
+  },
+  "actions": {
+    "newDoc": "نئی دستاویز",
+    "save": "محفوظ کریں",
+    "saving": "محفوظ ہو رہا ہے...",
+    "savedCloud": "کلاؤڈ میں محفوظ",
+    "printPreview": "پرنٹ پیش نظارہ",
+    "headerFooter": "ہیڈر اور فٹر",
+    "export": "برآمد",
+    "share": "شیئر",
+    "untitledDocument": "بلا عنوان دستاویز",
+    "untitledWorkbook": "بلا عنوان ورک بک",
+    "untitledPresentation": "بلا عنوان پریزنٹیشن"
+  },
+  "language": {
+    "docLanguage": "دستاویز کی زبان",
+    "writingDirection": "تحریر کی سمت",
+    "ltr": "بائیں سے دائیں (LTR)",
+    "rtl": "دائیں سے بائیں (RTL)"
+  },
+  "sheets": {
+    "ready": "تیار",
+    "addSheet": "شیٹ شامل کریں"
+  },
+  "docs": {
+    "wordCount": "{{count}} الفاظ"
+  },
+  "slides": {
+    "newSlide": "نئی سلائیڈ",
+    "startSlideshow": "سلائیڈ شو شروع کریں"
+  }
+}

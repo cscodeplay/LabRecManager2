@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useVoiceStore } from '@/lib/store';
+import { useVoiceStore, useLanguageStore } from '@/lib/store';
+import { getSpeechLocale } from '@/lib/localeUtils';
 
 /**
  * Text cleaner for Speech Synthesis (removes heavy markdown and LaTeX syntax
@@ -103,6 +104,8 @@ export function useSpeechSynthesis({
         setVoiceName,
         setVoiceProfile
     } = useVoiceStore();
+    const { language: appLanguage, locale: appLocale } = useLanguageStore();
+    const targetSpeechLocale = getSpeechLocale(appLanguage, appLocale);
 
     const [isSupported, setIsSupported] = useState(false);
     const [isSpeaking, setIsSpeaking] = useState(false);
@@ -139,9 +142,19 @@ export function useSpeechSynthesis({
     const lastCharIndexRef = useRef(0);
     const currentCleanedTextRef = useRef('');
 
-    // Helper to find best matching voice
+    // Helper to find best matching voice (prioritizes non-English active app language before English profiles)
     const resolveVoice = useCallback((availableVoices, profile, explicitName) => {
         if (!availableVoices || availableVoices.length === 0) return null;
+
+        // 0. If active language is non-English and user hasn't locked an unrelated voice, match active speech locale first
+        if (appLanguage && appLanguage !== 'en') {
+            const langBase = appLanguage.toLowerCase();
+            const exactLocaleVoice = availableVoices.find(v => v.lang.toLowerCase() === targetSpeechLocale.toLowerCase() && (v.name.includes('Natural') || v.name.includes('Google')))
+                || availableVoices.find(v => v.lang.toLowerCase().startsWith(langBase));
+            if (exactLocaleVoice && (!explicitName || profile !== 'custom')) {
+                return exactLocaleVoice;
+            }
+        }
 
         // 1. Explicit name match
         if (explicitName) {
@@ -185,7 +198,7 @@ export function useSpeechSynthesis({
             availableVoices.find(v => v.lang.startsWith('en')) ||
             availableVoices[0]
         );
-    }, []);
+    }, [appLanguage, targetSpeechLocale]);
 
     // Check browser support and load voices
     useEffect(() => {
@@ -373,6 +386,7 @@ export function useSpeechSynthesis({
                 if (voiceToUse) {
                     utterance.voice = voiceToUse;
                 }
+                utterance.lang = mergedOpts.lang || voiceToUse?.lang || targetSpeechLocale;
 
                 utterance.rate = mergedOpts.rate !== undefined ? mergedOpts.rate : rate;
                 utterance.pitch = mergedOpts.pitch !== undefined ? mergedOpts.pitch : pitch;
@@ -456,7 +470,7 @@ export function useSpeechSynthesis({
                 setIsPaused(false);
             }
         }, 40);
-    }, [isEnabled, selectedVoice, rate, pitch, volume, cancelActiveUtterance]);
+    }, [isEnabled, selectedVoice, rate, pitch, volume, cancelActiveUtterance, targetSpeechLocale]);
 
     // Start step-synchronized narration from an array of parsed solution blocks/steps
     const speakSteps = useCallback((steps = [], options = {}) => {
@@ -602,6 +616,7 @@ export function useSpeechSynthesis({
                 if (voiceToUse) {
                     utterance.voice = voiceToUse;
                 }
+                utterance.lang = options.lang || voiceToUse?.lang || targetSpeechLocale;
 
                 utterance.rate = options.rate !== undefined ? options.rate : rate;
                 utterance.pitch = options.pitch !== undefined ? options.pitch : pitch;
@@ -676,7 +691,7 @@ export function useSpeechSynthesis({
                 window.__activeSpeechUtterance = null;
             }
         }, 45);
-    }, [isEnabled, selectedVoice, rate, pitch, volume, cancelActiveUtterance]);
+    }, [isEnabled, selectedVoice, rate, pitch, volume, cancelActiveUtterance, targetSpeechLocale]);
 
     return {
         isSupported,

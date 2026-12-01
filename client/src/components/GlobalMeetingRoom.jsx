@@ -1080,7 +1080,8 @@ export default function GlobalMeetingRoom() {
         const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:5001' : (typeof window !== 'undefined' ? window.location.origin : ''));
         const socket = io(socketUrl, {
             path: '/socket.io',
-            transports: ['websocket', 'polling']
+            transports: ['websocket', 'polling'],
+            auth: (cb) => cb({ token: useAuthStore.getState().accessToken || null })
         });
         socketRef.current = socket;
 
@@ -2881,7 +2882,7 @@ Link: ${getInviteUrl()}`;
                     {/* Clock & Timer */}
                     <div className="flex flex-col md:flex-row items-center md:gap-3 text-slate-300">
                         <div className="flex items-center gap-1 text-[11px] md:text-xs font-medium" title="Current Time">
-                            <span>{currentTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                            <span>{formatTime(currentTime)}</span>
                         </div>
                         <div className="hidden md:block h-3 w-[1px] bg-slate-700" />
                         <div className="flex items-center gap-1 font-mono text-[11px] md:text-xs" title="Meeting Duration">

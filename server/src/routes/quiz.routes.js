@@ -2145,6 +2145,12 @@ router.get('/:id', authenticate, asyncHandler(async (req, res) => {
         return res.status(404).json({ success: false, message: 'Quiz not found' });
     }
 
+    const isCreatorOrStaff = quiz.createdById === req.user.id || ['admin', 'principal', 'instructor'].includes(req.user.role);
+    const sameSchool = !quiz.schoolId || !req.user.schoolId || quiz.schoolId === req.user.schoolId;
+    if (!isCreatorOrStaff || !sameSchool) {
+        return res.status(403).json({ success: false, message: 'Not authorized to view quiz answer key' });
+    }
+
     res.json({
         success: true,
         data: quiz
@@ -2319,6 +2325,12 @@ router.get('/:id/results', authenticate, asyncHandler(async (req, res) => {
 
     if (!quiz) {
         return res.status(404).json({ success: false, message: 'Quiz not found' });
+    }
+
+    const isCreatorOrStaff = quiz.createdById === req.user.id || ['admin', 'principal', 'instructor'].includes(req.user.role);
+    const sameSchool = !quiz.schoolId || !req.user.schoolId || quiz.schoolId === req.user.schoolId;
+    if (!isCreatorOrStaff || !sameSchool) {
+        return res.status(403).json({ success: false, message: 'Not authorized to view quiz results' });
     }
 
     const submissions = await prisma.quizSubmission.findMany({

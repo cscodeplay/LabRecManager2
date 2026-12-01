@@ -285,7 +285,6 @@ export default function CreateLecturePlan() {
                                         <label className="label">Title (English) <span className="text-red-500">*</span></label>
                                         <VoiceInputButton
                                             onTranscript={(text) => setFormData(p => ({ ...p, title: (p.title ? `${p.title} ${text}` : text).trim() }))}
-                                            lang="en-IN"
                                         />
                                     </div>
                                     <input 
@@ -324,7 +323,6 @@ export default function CreateLecturePlan() {
                                     <label className="label">Overview / Description</label>
                                     <VoiceInputButton
                                         onTranscript={(text) => setFormData(p => ({ ...p, description: (p.description ? `${p.description} ${text}` : text).trim() }))}
-                                        lang="en-IN"
                                     />
                                 </div>
                                 <textarea 

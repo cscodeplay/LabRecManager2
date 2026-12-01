@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { subjectsAPI, aiAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDateTime } from '@/lib/dateUtils';
 
 export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
     const [step, setStep] = useState(1); // 1: Upload & Input, 2: Loading, 3: Draft Review, 4: Success
@@ -421,7 +422,7 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                         <Users className="w-3 h-3" /> Target Groups: {targetGroupIds.length > 0 ? `${targetGroupIds.length} Group(s) Matched` : 'None'}
                                     </span>
                                     <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 font-medium flex items-center gap-1">
-                                        <Calendar className="w-3 h-3" /> Due Date: {new Date(dueDate).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                        <Calendar className="w-3 h-3" /> Due Date: {formatDateTime(dueDate)}
                                     </span>
                                 </div>
                             </div>

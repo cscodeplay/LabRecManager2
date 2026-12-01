@@ -319,16 +319,26 @@ export default function GraphCanvas({
                         });
                     }
                 } else {
-                    // Standard Cartesian & Inequalities
-                    segments = sampleFunctionCurve({
-                        fn: eq.compiled,
-                        xMin, xMax, yMin, yMax,
-                        width, height,
-                        params: parameters,
-                        minSamples: Math.min(600, Math.round(width * 1.2)),
-                        maxSamples: 1600,
-                        domainRestriction: eq.domainRestriction || eq.parsed.domainRestriction
-                    });
+                    // Standard Cartesian & Inequalities (respect x-relations for x < f(y) / x > f(y))
+                    if (eq.parsed.type === 'inequality' && eq.parsed.ineqVariable === 'x') {
+                        segments = sampleXRelationCurve({
+                            fn: eq.compiled,
+                            xMin, xMax, yMin, yMax,
+                            width, height,
+                            params: parameters,
+                            samples: 800
+                        });
+                    } else {
+                        segments = sampleFunctionCurve({
+                            fn: eq.compiled,
+                            xMin, xMax, yMin, yMax,
+                            width, height,
+                            params: parameters,
+                            minSamples: Math.min(600, Math.round(width * 1.2)),
+                            maxSamples: 1600,
+                            domainRestriction: eq.domainRestriction || eq.parsed.domainRestriction
+                        });
+                    }
 
                     if (eq.parsed.type === 'inequality') {
                         fillPath = buildInequalityFillPath({
@@ -552,7 +562,10 @@ export default function GraphCanvas({
                             return eq2.compiled({ x: vars.x, y: yVal, z: 0 }, p);
                         };
                         const roots = findRoots(diffFn, xMin, xMax, parameters, 280);
-                        roots.forEach(r => addPt(r.x, eq1.compiled({ x: r.x }, parameters), eq1, eq2));
+                        roots.forEach(r => {
+                            const rx = typeof r === 'number' ? r : r?.x;
+                            if (rx !== undefined) addPt(rx, eq1.compiled({ x: rx }, parameters), eq1, eq2);
+                        });
                     } else if ((t1 === 'implicit' || t1 === 'quadric3d') && t2 === 'cartesian') {
                         const diffFn = (vars, p) => {
                             const yVal = eq2.compiled({ x: vars.x }, p);
@@ -560,8 +573,11 @@ export default function GraphCanvas({
                             return eq1.compiled({ x: vars.x, y: yVal, z: 0 }, p);
                         };
                         const roots = findRoots(diffFn, xMin, xMax, parameters, 280);
-                        roots.forEach(r => addPt(r.x, eq2.compiled({ x: r.x }, parameters), eq1, eq2));
-                    } else if (t1 === 'x-relation' && (t2 === 'implicit' || t2 === 'quadric3d')) {
+                        roots.forEach(r => {
+                            const rx = typeof r === 'number' ? r : r?.x;
+                            if (rx !== undefined) addPt(rx, eq2.compiled({ x: rx }, parameters), eq1, eq2);
+                        });
+                    } else if (t1 === 'x_relation' && (t2 === 'implicit' || t2 === 'quadric3d')) {
                         const diffFn = (vars, p) => {
                             const yVal = vars.x;
                             const xVal = eq1.compiled({ y: yVal }, p);
@@ -569,8 +585,11 @@ export default function GraphCanvas({
                             return eq2.compiled({ x: xVal, y: yVal, z: 0 }, p);
                         };
                         const roots = findRoots(diffFn, yMin, yMax, parameters, 280);
-                        roots.forEach(r => addPt(eq1.compiled({ y: r.x }, parameters), r.x, eq1, eq2));
-                    } else if ((t1 === 'implicit' || t1 === 'quadric3d') && t2 === 'x-relation') {
+                        roots.forEach(r => {
+                            const ry = typeof r === 'number' ? r : r?.x;
+                            if (ry !== undefined) addPt(eq1.compiled({ y: ry }, parameters), ry, eq1, eq2);
+                        });
+                    } else if ((t1 === 'implicit' || t1 === 'quadric3d') && t2 === 'x_relation') {
                         const diffFn = (vars, p) => {
                             const yVal = vars.x;
                             const xVal = eq2.compiled({ y: yVal }, p);
@@ -578,7 +597,10 @@ export default function GraphCanvas({
                             return eq1.compiled({ x: xVal, y: yVal, z: 0 }, p);
                         };
                         const roots = findRoots(diffFn, yMin, yMax, parameters, 280);
-                        roots.forEach(r => addPt(eq2.compiled({ y: r.x }, parameters), r.x, eq1, eq2));
+                        roots.forEach(r => {
+                            const ry = typeof r === 'number' ? r : r?.x;
+                            if (ry !== undefined) addPt(eq2.compiled({ y: ry }, parameters), ry, eq1, eq2);
+                        });
                     }
                 } catch (err) {
                     console.warn('Intersection calc error:', err);

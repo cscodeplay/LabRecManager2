@@ -11,6 +11,7 @@ import {
 } from '@/components/FluentAppIcons';
 import { useAuthStore } from '@/lib/store';
 import { assignmentsAPI, trainingAPI } from '@/lib/api';
+import { formatTimeLocale } from '@/lib/localeUtils';
 import toast from 'react-hot-toast';
 import axios from 'axios';
 import PageHeader from '@/components/PageHeader';
@@ -66,7 +67,7 @@ export default function CreateAssignmentPage() {
                 const values = watch();
                 if (values.title) {
                     localStorage.setItem('assignment_creator_draft', JSON.stringify(values));
-                    setDraftSavedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+                    setDraftSavedAt(formatTimeLocale(new Date(), { second: '2-digit' }));
                 }
             } catch (e) {}
         }, 5000);

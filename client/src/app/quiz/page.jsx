@@ -16,6 +16,7 @@ import QRCode from 'qrcode';
 import PageHeader from '@/components/PageHeader';
 import { useAuthStore } from '@/lib/store';
 import { quizAPI, classesAPI } from '@/lib/api';
+import { formatDate } from '@/lib/dateUtils';
 import MathRenderer from '@/components/MathRenderer';
 import QuizReviewModal from '@/components/QuizReviewModal';
 import QuestionDiagram, { DIAGRAM_PRESETS } from '@/components/QuestionDiagram';
@@ -1972,7 +1973,7 @@ export default function QuizDashboardPage() {
                                                         </span>
                                                     </div>
                                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                                        Completed: {new Date(res.submittedAt).toLocaleDateString()} • Time Taken: {Math.floor(res.timeTakenSeconds / 60)}m {res.timeTakenSeconds % 60}s
+                                                        Completed: {formatDate(res.submittedAt)} • Time Taken: {Math.floor(res.timeTakenSeconds / 60)}m {res.timeTakenSeconds % 60}s
                                                     </p>
                                                 </div>
 
@@ -4064,7 +4065,7 @@ export default function QuizDashboardPage() {
                                                                 {sub.userName}
                                                             </div>
                                                             <div className="text-[10px] text-slate-400">
-                                                                {new Date(sub.submittedAt).toLocaleDateString()} • {Math.floor(sub.timeTakenSeconds / 60)}m {sub.timeTakenSeconds % 60}s
+                                                                {formatDate(sub.submittedAt)} • {Math.floor(sub.timeTakenSeconds / 60)}m {sub.timeTakenSeconds % 60}s
                                                             </div>
                                                         </div>
 

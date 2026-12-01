@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "कार्यालय-माध्यमसङ्ग्रहः",
+    "docsTitle": "लैबडॉक्स शब्दलेखः",
+    "sheetsTitle": "लैबशीट्स सारणी",
+    "slidesTitle": "लैबस्लाइड्स प्रस्तुतिः",
+    "pdfTitle": "PDF कार्यशाला",
+    "converterTitle": "सर्वपरिवर्तकः"
+  },
+  "menu": {
+    "file": "सञ्चिका",
+    "edit": "सम्पादनम्",
+    "view": "दर्शनम्",
+    "insert": "प्रवेशयतु",
+    "format": "प्रारूपम्",
+    "formulas": "सूत्राणि",
+    "review": "समीक्षा",
+    "tools": "उपकरणानि"
+  },
+  "actions": {
+    "newDoc": "नूतनप्रलेखः",
+    "save": "रक्षतु",
+    "saving": "रक्ष्यते...",
+    "savedCloud": "मेघे रक्षितम्",
+    "printPreview": "मुद्रणपूर्वावलोकनम्",
+    "headerFooter": "शीर्षं च पादलेखः",
+    "export": "निर्यातः",
+    "share": "विभजतु",
+    "untitledDocument": "अनामकप्रलेखः",
+    "untitledWorkbook": "अनामकपुस्तिका",
+    "untitledPresentation": "अनामकप्रस्तुतिः"
+  },
+  "language": {
+    "docLanguage": "प्रलेखभाषा",
+    "writingDirection": "लेखनदिशा",
+    "ltr": "वामतः दक्षिणम् (LTR)",
+    "rtl": "दक्षिणतः वामम् (RTL)"
+  },
+  "sheets": {
+    "ready": "सज्जम्",
+    "addSheet": "पृष्ठं योजयतु"
+  },
+  "docs": {
+    "wordCount": "{{count}} शब्दाः"
+  },
+  "slides": {
+    "newSlide": "नूतनफलकम्",
+    "startSlideshow": "प्रदर्शनम् आरभताम्"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "Attendance",
+    "present": "Present",
+    "absent": "Absent",
+    "late": "Late"
+  },
+  "timetable": {
+    "title": "Timetable"
+  },
+  "quiz": {
+    "title": "Quizzes & Assessments"
+  },
+  "practice": {
+    "title": "Coding Practice IDE",
+    "runCode": "Run Code"
+  },
+  "notifications": {
+    "title": "Notifications",
+    "markAllRead": "Mark all as read"
+  }
+}

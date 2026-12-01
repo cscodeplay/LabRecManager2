@@ -10,6 +10,7 @@ import CameraOverlay from '@/components/CameraOverlay';
 import CollaborationSuiteTabs from '@/components/CollaborationSuiteTabs';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 import io from 'socket.io-client';
+import toast from 'react-hot-toast';
 import api from '@/lib/api';
 
 export default function LiveBoardPage() {
@@ -71,7 +72,8 @@ export default function LiveBoardPage() {
         const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5001');
         const newSocket = io(socketUrl, {
             path: '/socket.io',
-            transports: ['websocket', 'polling']
+            transports: ['websocket', 'polling'],
+            auth: (cb) => cb({ token: useAuthStore.getState().accessToken || null })
         });
 
         newSocket.on('connect', () => {
@@ -108,6 +110,21 @@ export default function LiveBoardPage() {
                     return updated;
                 });
             }
+        });
+
+        newSocket.on('whiteboard:waiting-room', (data) => {
+            if (data?.message) toast(data.message, { icon: '⏳' });
+        });
+
+        newSocket.on('whiteboard:kicked', (data) => {
+            setSharedSession(prev => {
+                if (!data?.sessionId || prev?.sessionId === data.sessionId) {
+                    localStorage.removeItem('active_whiteboard_session');
+                    return null;
+                }
+                return prev;
+            });
+            toast.error('You were removed from the live whiteboard session.');
         });
 
         newSocket.on('whiteboard:ended', (data) => {

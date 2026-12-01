@@ -1,0 +1,26 @@
+{
+  "school": {
+    "title": "Perfil de la escuela",
+    "subtitle": "Gestionar identidad institucional, formatos regionales y terminología"
+  },
+  "labs": {
+    "title": "Gestión de laboratorios y hardware",
+    "addLab": "Agregar laboratorio"
+  },
+  "procurement": {
+    "title": "Adquisiciones y comparación GeM",
+    "estimatedCost": "Costo estimado"
+  },
+  "users": {
+    "title": "Gestionar usuarios"
+  },
+  "reports": {
+    "title": "Informes institucionales"
+  },
+  "tickets": {
+    "title": "Mesa de soporte TI"
+  },
+  "storage": {
+    "title": "Almacenamiento y cuotas"
+  }
+}

@@ -17,6 +17,8 @@ export default function WhiteboardNotificationListener() {
 
     // Notification state
     const [sharedSession, setSharedSession] = useState(null);
+    const sharedSessionRef = useRef(null);
+    sharedSessionRef.current = sharedSession;
     const [showBadge, setShowBadge] = useState(false);
 
     const isStudent = user?.role === 'student';
@@ -59,7 +61,8 @@ export default function WhiteboardNotificationListener() {
         const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5001');
         socketRef.current = io(socketUrl, {
             path: '/socket.io',
-            transports: ['websocket', 'polling']
+            transports: ['websocket', 'polling'],
+            auth: (cb) => cb({ token: useAuthStore.getState().accessToken || null })
         });
 
         socketRef.current.on('connect', () => {
@@ -127,11 +130,12 @@ export default function WhiteboardNotificationListener() {
 
         // Listen for whiteboard end
         socketRef.current.on('whiteboard:ended', (data) => {
-            if (sharedSession?.sessionId === data.sessionId) {
+            const currentSession = sharedSessionRef.current;
+            if (!currentSession || currentSession.sessionId === data?.sessionId) {
                 setSharedSession(null);
                 setShowBadge(false);
                 localStorage.removeItem(STORAGE_KEY);
-                if (!pathname?.includes('/live-board')) {
+                if (currentSession && !pathname?.includes('/live-board')) {
                     toast('Whiteboard session ended', { icon: '📋' });
                 }
             }

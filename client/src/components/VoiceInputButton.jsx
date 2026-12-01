@@ -3,16 +3,20 @@
 import React, { useState } from 'react';
 import { Mic, MicOff, Loader2 } from 'lucide-react';
 import { useVoiceInput } from '../hooks/useVoiceInput';
+import { useLanguageStore } from '../lib/store';
+import { getSpeechLocale } from '../lib/localeUtils';
 
 export default function VoiceInputButton({
     onTranscript,
-    lang = 'en-IN',
+    lang,
     className = '',
     title = 'Dictate with Voice',
     size = 'sm'
 }) {
+    const { language, locale } = useLanguageStore();
+    const resolvedLang = lang || getSpeechLocale(language, locale);
     const [listening, setListening] = useState(false);
-    const { isListening, audioLevel, startListening, stopListening } = useVoiceInput({ lang });
+    const { isListening, audioLevel, startListening, stopListening } = useVoiceInput({ lang: resolvedLang });
 
     const handleToggle = (e) => {
         e.preventDefault();

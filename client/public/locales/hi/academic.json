@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "उपस्थिति",
+    "present": "उपस्थित",
+    "absent": "अनुपस्थित",
+    "late": "विलंबित"
+  },
+  "timetable": {
+    "title": "समय सारणी"
+  },
+  "quiz": {
+    "title": "प्रश्नोत्तरी एवं मूल्यांकन"
+  },
+  "practice": {
+    "title": "कोडिंग अभ्यास IDE",
+    "runCode": "कोड चलाएं"
+  },
+  "notifications": {
+    "title": "सूचनाएं",
+    "markAllRead": "सभी को पढ़ा हुआ चिह्नित करें"
+  }
+}

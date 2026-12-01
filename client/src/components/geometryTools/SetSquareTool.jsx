@@ -142,11 +142,11 @@ export default function SetSquareTool({
     // ─── 3. Stamping Perpendicular / Triangle Actions ───
     const handleDrawPerpendicular = useCallback(() => {
         if (!onDrawPerpendicular) return;
-        const rad = degToRad(angle);
-        const perpRad = degToRad(angle + (isFlipped ? -90 : 90));
+        const baseRad = degToRad(angle + (isFlipped ? 180 : 0));
+        const perpRad = degToRad(angle + 90);
 
-        const baseEndX = pos.x + basePx * Math.cos(rad);
-        const baseEndY = pos.y + basePx * Math.sin(rad);
+        const baseEndX = pos.x + basePx * Math.cos(baseRad);
+        const baseEndY = pos.y + basePx * Math.sin(baseRad);
 
         const perpEndX = pos.x + heightPx * Math.cos(perpRad);
         const perpEndY = pos.y + heightPx * Math.sin(perpRad);
@@ -173,13 +173,13 @@ export default function SetSquareTool({
 
     const handleDrawFullTriangle = useCallback(() => {
         if (!onDrawTriangle) return;
-        const rad = degToRad(angle);
-        const perpRad = degToRad(angle + (isFlipped ? -90 : 90));
+        const baseRad = degToRad(angle + (isFlipped ? 180 : 0));
+        const perpRad = degToRad(angle + 90);
 
         const p1 = { x: Math.round(pos.x), y: Math.round(pos.y) };
         const p2 = {
-            x: Math.round(pos.x + basePx * Math.cos(rad)),
-            y: Math.round(pos.y + basePx * Math.sin(rad))
+            x: Math.round(pos.x + basePx * Math.cos(baseRad)),
+            y: Math.round(pos.y + basePx * Math.sin(baseRad))
         };
         const p3 = {
             x: Math.round(pos.x + heightPx * Math.cos(perpRad)),

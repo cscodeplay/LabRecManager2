@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import { defaulterEscalationAPI, classesAPI } from '@/lib/api';
+import { formatDateTime } from '@/lib/dateUtils';
 import toast from 'react-hot-toast';
 
 export default function DefaultersAdminPage() {
@@ -429,7 +430,7 @@ export default function DefaultersAdminPage() {
                                         )}
                                     </div>
                                     <div className="text-gray-400 text-[11px]">
-                                        {new Date(log.timestamp).toLocaleString('en-IN')}
+                                        {formatDateTime(log.timestamp)}
                                     </div>
                                 </div>
                             ))}

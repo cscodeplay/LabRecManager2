@@ -8,9 +8,11 @@ import {
     ChevronLeft, ChevronRight, Mail, Send, X, Layers
 } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
+import { useTranslation } from 'react-i18next';
 import api, { classesAPI, reportsAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import PageHeader from '@/components/PageHeader';
+import { formatDate } from '@/lib/dateUtils';
 import * as XLSX from 'xlsx';
 
 const ENTITY_CONFIG = {
@@ -101,6 +103,7 @@ const ENTITY_CONFIG = {
 };
 
 export default function ReportsPage() {
+    const { t } = useTranslation(['admin', 'common']);
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated, selectedSessionId } = useAuthStore();
     const [activeTab, setActiveTab] = useState('builder'); // 'builder' or 'overview'
@@ -260,7 +263,7 @@ export default function ReportsPage() {
             const reportTitle = (selectedEntities || ['Institutional']).map(e => ENTITY_CONFIG[e]?.label || e).join(' & ') + ' Report';
             await reportsAPI.sendEmail({
                 to: emailForm.to.trim(),
-                subject: emailForm.subject.trim() || `[LabRecManager] ${reportTitle} - ${new Date().toLocaleDateString()}`,
+                subject: emailForm.subject.trim() || `[LabRecManager] ${reportTitle} - ${formatDate(new Date())}`,
                 message: emailForm.message.trim(),
                 reportTitle,
                 reportResults: generatedReport?.reportResults,
@@ -426,7 +429,7 @@ export default function ReportsPage() {
 
     return (
         <div className="min-h-screen bg-slate-50 pb-12">
-            <PageHeader title="Reports & Analytics" titleHindi="रिपोर्ट और विश्लेषण">
+            <PageHeader title={t('reports.title', { defaultValue: 'Reports & Analytics' })} titleHindi="रिपोर्ट और विश्लेषण">
                 <div className="flex items-center gap-2">
                     <button
                         onClick={() => setActiveTab('builder')}
@@ -649,7 +652,7 @@ export default function ReportsPage() {
                                     <div className="flex flex-wrap items-center gap-2">
                                         <button
                                             onClick={() => {
-                                                const defaultSubject = `[LabRecManager] ${(selectedEntities || ['Institutional']).map(e => ENTITY_CONFIG[e]?.label || e).join(' & ')} Report - ${new Date().toLocaleDateString()}`;
+                                                const defaultSubject = `[LabRecManager] ${(selectedEntities || ['Institutional']).map(e => ENTITY_CONFIG[e]?.label || e).join(' & ')} Report - ${formatDate(new Date())}`;
                                                 setEmailForm(prev => ({
                                                     ...prev,
                                                     to: prev.to || user?.email || 'charan881130@gmail.com',

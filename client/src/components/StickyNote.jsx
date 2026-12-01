@@ -202,7 +202,7 @@ export default function StickyNoteRenderer({
                         </span>
                     </div>
 
-                    <div className="flex items-center gap-0.5">
+                    <div className="flex items-center gap-0.5" onPointerDown={(e) => e.stopPropagation()}>
                         {/* Color picker trigger */}
                         {isSelected && canEdit && (
                             <button

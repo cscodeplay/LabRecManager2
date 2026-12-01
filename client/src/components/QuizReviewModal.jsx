@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import MathRenderer from './MathRenderer';
 import QuestionDiagram from './QuestionDiagram';
+import { formatDate } from '@/lib/dateUtils';
 
 export default function QuizReviewModal({
     isOpen,
@@ -158,7 +159,7 @@ export default function QuizReviewModal({
                             <div className="flex items-center gap-3 text-xs text-slate-500 mt-0.5">
                                 <span>Candidate: <strong className="text-slate-700 dark:text-slate-300">{submission.userName || submission.user?.name || 'Student'}</strong></span>
                                 {submission.submittedAt && (
-                                    <span>• {new Date(submission.submittedAt).toLocaleDateString()}</span>
+                                    <span>• {formatDate(submission.submittedAt)}</span>
                                 )}
                                 {submission.timeTakenSeconds !== undefined && (
                                     <span>• Time: <strong className="text-slate-700 dark:text-slate-300 font-mono">{Math.floor(submission.timeTakenSeconds / 60)}m {submission.timeTakenSeconds % 60}s</strong></span>

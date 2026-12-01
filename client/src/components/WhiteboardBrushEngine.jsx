@@ -131,30 +131,47 @@ export function renderCalligraphy(ctx, points, options = {}) {
 
 // ─── Crayon / Pencil Brush ──────────────────────────────────────────────────
 
+const CRAYON_PATTERN_CACHE = new Map();
+
 function getCrayonPattern(ctx, color) {
-    const size = 32;
-    const offscreen = document.createElement('canvas');
-    offscreen.width = size;
-    offscreen.height = size;
-    const offCtx = offscreen.getContext('2d');
+    const key = String(color || '#000000').toLowerCase();
+    let tileCanvas = CRAYON_PATTERN_CACHE.get(key);
+    if (!tileCanvas) {
+        const size = 32;
+        const offscreen = document.createElement('canvas');
+        offscreen.width = size;
+        offscreen.height = size;
+        const offCtx = offscreen.getContext('2d');
 
-    offCtx.fillStyle = color;
-    offCtx.fillRect(0, 0, 1, 1);
-    const pixel = offCtx.getImageData(0, 0, 1, 1).data;
-    const [r, g, b] = pixel;
+        offCtx.fillStyle = color;
+        offCtx.fillRect(0, 0, 1, 1);
+        const pixel = offCtx.getImageData(0, 0, 1, 1).data;
+        const [r, g, b] = pixel;
 
-    const imageData = offCtx.createImageData(size, size);
-    for (let i = 0; i < imageData.data.length; i += 4) {
-        const noise = Math.random();
-        const alpha = noise > 0.35 ? Math.floor(noise * 180) : 0;
-        imageData.data[i] = r;
-        imageData.data[i + 1] = g;
-        imageData.data[i + 2] = b;
-        imageData.data[i + 3] = alpha;
+        const imageData = offCtx.createImageData(size, size);
+        // Deterministic pseudo-random grain so cached tile doesn't shimmer across frames
+        let seed = 1337;
+        const nextRand = () => {
+            seed = (seed * 16807) % 2147483647;
+            return (seed - 1) / 2147483646;
+        };
+        for (let i = 0; i < imageData.data.length; i += 4) {
+            const noise = nextRand();
+            const alpha = noise > 0.35 ? Math.floor(noise * 180) : 0;
+            imageData.data[i] = r;
+            imageData.data[i + 1] = g;
+            imageData.data[i + 2] = b;
+            imageData.data[i + 3] = alpha;
+        }
+        offCtx.putImageData(imageData, 0, 0);
+        if (CRAYON_PATTERN_CACHE.size > 32) {
+            const firstKey = CRAYON_PATTERN_CACHE.keys().next().value;
+            CRAYON_PATTERN_CACHE.delete(firstKey);
+        }
+        CRAYON_PATTERN_CACHE.set(key, offscreen);
+        tileCanvas = offscreen;
     }
-    offCtx.putImageData(imageData, 0, 0);
-
-    return ctx.createPattern(offscreen, 'repeat');
+    return ctx.createPattern(tileCanvas, 'repeat');
 }
 
 export function renderCrayon(ctx, points, options = {}) {
@@ -165,28 +182,22 @@ export function renderCrayon(ctx, points, options = {}) {
 
     const pattern = getCrayonPattern(ctx, color);
     ctx.strokeStyle = pattern;
-    ctx.lineWidth = strokeWidth * 2.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    ctx.beginPath();
-    ctx.moveTo(points[0].x, points[0].y);
     for (let i = 1; i < points.length; i++) {
         const prev = points[i - 1];
         const curr = points[i];
-        const mx = (prev.x + curr.x) / 2;
-        const my = (prev.y + curr.y) / 2;
-
         const pressure = curr.pressure || 0.5;
-        ctx.globalAlpha = Math.max(0.3, Math.min(opacity, pressure * 0.9));
+        ctx.globalAlpha = Math.max(0.25, Math.min(opacity, opacity * (0.45 + pressure * 0.55)));
         ctx.lineWidth = strokeWidth * (1.5 + pressure * 1.5);
-
-        ctx.quadraticCurveTo(prev.x, prev.y, mx, my);
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(curr.x, curr.y);
+        ctx.stroke();
     }
-    ctx.stroke();
 
     // Scatter grain dots for texture
-    ctx.globalAlpha = opacity * 0.4;
     for (let i = 0; i < points.length; i += 2) {
         const pt = points[i];
         const pressure = pt.pressure || 0.5;
@@ -196,7 +207,7 @@ export function renderCrayon(ctx, points, options = {}) {
             const oy = (Math.random() - 0.5) * scatter;
             const dotSize = Math.random() * 1.5 + 0.5;
             ctx.fillStyle = color;
-            ctx.globalAlpha = Math.random() * 0.3 * pressure;
+            ctx.globalAlpha = Math.random() * 0.3 * pressure * opacity;
             ctx.beginPath();
             ctx.arc(pt.x + ox, pt.y + oy, dotSize, 0, Math.PI * 2);
             ctx.fill();
@@ -210,10 +221,12 @@ export function renderCrayon(ctx, points, options = {}) {
 // ─── Watercolor / Spray Brush ───────────────────────────────────────────────
 
 export function renderWatercolor(ctx, points, options = {}) {
-    const { color = '#3b82f6', strokeWidth = 8, opacity = 0.12 } = options;
+    const { color = '#3b82f6', strokeWidth = 8, opacity = 1 } = options;
     if (points.length < 2) return;
 
     ctx.save();
+    // Scale incoming pen opacity (0..1) into soft watercolor wash opacity per dab
+    const washAlpha = Math.min(0.32, Math.max(0.02, (opacity ?? 1) * 0.16));
 
     const tempCanvas = document.createElement('canvas');
     tempCanvas.width = 1;
@@ -235,8 +248,8 @@ export function renderWatercolor(ctx, points, options = {}) {
             pt.x, pt.y, 0,
             pt.x, pt.y, currentRadius
         );
-        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${opacity * pressure})`);
-        gradient.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${opacity * pressure * 0.5})`);
+        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${washAlpha * pressure})`);
+        gradient.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${washAlpha * pressure * 0.5})`);
         gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
 
         ctx.fillStyle = gradient;
@@ -251,7 +264,7 @@ export function renderWatercolor(ctx, points, options = {}) {
             const sr = currentRadius * (0.2 + Math.random() * 0.3);
 
             const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
-            sg.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${opacity * 0.6})`);
+            sg.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${washAlpha * 0.6})`);
             sg.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
 
             ctx.fillStyle = sg;

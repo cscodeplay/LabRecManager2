@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "அலுவலக & ஊடகத் தொகுப்பு",
+    "docsTitle": "லேப்டாக்ஸ் வேர்ட்",
+    "sheetsTitle": "லேப்ஷீட்ஸ் எக்செல்",
+    "slidesTitle": "லேப்ஸ்லைட்ஸ்",
+    "pdfTitle": "PDF ஸ்டுடியோ",
+    "converterTitle": "பொது மாற்றி"
+  },
+  "menu": {
+    "file": "கோப்பு",
+    "edit": "திருத்து",
+    "view": "பார்வை",
+    "insert": "செருகு",
+    "format": "வடிவமைப்பு",
+    "formulas": "சூத்திரங்கள்",
+    "review": "மதிப்பாய்வு",
+    "tools": "கருவிகள்"
+  },
+  "actions": {
+    "newDoc": "புதிய ஆவணம்",
+    "save": "சேமி",
+    "saving": "சேமிக்கிறது...",
+    "savedCloud": "கிளவுடில் சேமிக்கப்பட்டது",
+    "printPreview": "அச்சு முன்னோட்டம்",
+    "headerFooter": "தலைப்பு & அடிக்குறிப்பு",
+    "export": "ஏற்றுமதி",
+    "share": "பகிர்",
+    "untitledDocument": "தலைப்பில்லா ஆவணம்",
+    "untitledWorkbook": "தலைப்பில்லா பணிப்புத்தகம்",
+    "untitledPresentation": "தலைப்பில்லா விளக்கக்காட்சி"
+  },
+  "language": {
+    "docLanguage": "ஆவண மொழி",
+    "writingDirection": "எழுதும் திசை",
+    "ltr": "இடமிருந்து வலம் (LTR)",
+    "rtl": "வலமிருந்து இடம் (RTL)"
+  },
+  "sheets": {
+    "ready": "தயார்",
+    "addSheet": "தாள் சேர்"
+  },
+  "docs": {
+    "wordCount": "{{count}} சொற்கள்"
+  },
+  "slides": {
+    "newSlide": "புதிய ஸ்லைடு",
+    "startSlideshow": "ஸ்லைடுஷோ தொடங்கு"
+  }
+}

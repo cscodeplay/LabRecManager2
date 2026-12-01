@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "उपस्थिती",
+    "present": "हजर",
+    "absent": "गैरहजर",
+    "late": "उशिरा"
+  },
+  "timetable": {
+    "title": "वेळापत्रक"
+  },
+  "quiz": {
+    "title": "प्रश्नमंजुषा आणि मूल्यमापन"
+  },
+  "practice": {
+    "title": "कोडिंग सराव IDE",
+    "runCode": "कोड चालवा"
+  },
+  "notifications": {
+    "title": "सूचना",
+    "markAllRead": "सर्व वाचलेले म्हणून खूण करा"
+  }
+}

@@ -3,8 +3,11 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
-// Import all translation files
+// Import English fallback namespaces statically + common for instant UI hydration
 import enCommon from '../../public/locales/en/common.json';
+import enOffice from '../../public/locales/en/office.json';
+import enAcademic from '../../public/locales/en/academic.json';
+import enAdmin from '../../public/locales/en/admin.json';
 import hiCommon from '../../public/locales/hi/common.json';
 import bnCommon from '../../public/locales/bn/common.json';
 import teCommon from '../../public/locales/te/common.json';
@@ -21,6 +24,8 @@ import urCommon from '../../public/locales/ur/common.json';
 import neCommon from '../../public/locales/ne/common.json';
 import frCommon from '../../public/locales/fr/common.json';
 import esCommon from '../../public/locales/es/common.json';
+
+export const I18N_NAMESPACES = ['common', 'office', 'academic', 'admin'];
 
 // List of all supported languages with metadata
 export const SUPPORTED_LANGUAGES = [
@@ -44,7 +49,7 @@ export const SUPPORTED_LANGUAGES = [
 ];
 
 const resources = {
-    en: { common: enCommon },
+    en: { common: enCommon, office: enOffice, academic: enAcademic, admin: enAdmin },
     hi: { common: hiCommon },
     bn: { common: bnCommon },
     te: { common: teCommon },
@@ -62,6 +67,52 @@ const resources = {
     fr: { common: frCommon },
     es: { common: esCommon },
 };
+
+const loadedExtraNamespaces = new Set(['en']);
+const loadedServerOverrides = new Set();
+
+export async function loadLanguageBundle(langCode) {
+    const lang = SUPPORTED_LANGUAGES.some(l => l.code === langCode) ? langCode : 'en';
+
+    if (!loadedExtraNamespaces.has(lang)) {
+        const extraNs = ['office', 'academic', 'admin'];
+        await Promise.all(extraNs.map(async (ns) => {
+            try {
+                const mod = await import(`../../public/locales/${lang}/${ns}.json`);
+                i18n.addResourceBundle(lang, ns, mod?.default || mod, true, true);
+            } catch {
+                // fallback to en bundle
+            }
+        }));
+        loadedExtraNamespaces.add(lang);
+    }
+
+    if (typeof window !== 'undefined' && !loadedServerOverrides.has(lang)) {
+        loadedServerOverrides.add(lang);
+        try {
+            const apiBase = (process.env.NEXT_PUBLIC_API_URL || '/api').replace(/\/$/, '');
+            const resp = await fetch(`${apiBase}/translations?lang=${encodeURIComponent(lang)}`);
+            if (resp.ok) {
+                const payload = await resp.json();
+                const items = payload?.data?.translations || [];
+                items.forEach((row) => {
+                    if (!row?.key || !row?.translatedText) return;
+                    if (row.key.includes(':')) {
+                        const [ns, ...rest] = row.key.split(':');
+                        i18n.addResource(lang, I18N_NAMESPACES.includes(ns) ? ns : 'common', rest.join(':'), row.translatedText);
+                    } else {
+                        const firstSeg = row.key.split('.')[0];
+                        const targetNs = I18N_NAMESPACES.includes(firstSeg) && firstSeg !== 'common' ? firstSeg : 'common';
+                        const cleanedKey = targetNs !== 'common' ? row.key.slice(targetNs.length + 1) : row.key;
+                        i18n.addResource(lang, targetNs, cleanedKey || row.key, row.translatedText);
+                    }
+                });
+            }
+        } catch {
+            // Optional server terminology override fetch is best-effort
+        }
+    }
+}
 
 // Get initial language from localStorage or default to English
 const getInitialLanguage = () => {
@@ -81,14 +132,17 @@ const getInitialLanguage = () => {
     return 'en';
 };
 
+const initialLang = getInitialLanguage();
+
 i18n
     .use(initReactI18next)
     .init({
         resources,
-        lng: getInitialLanguage(),
+        lng: initialLang,
         fallbackLng: 'en',
         defaultNS: 'common',
-        ns: ['common'],
+        fallbackNS: 'common',
+        ns: I18N_NAMESPACES,
         interpolation: {
             escapeValue: false,
         },
@@ -96,5 +150,9 @@ i18n
             useSuspense: false,
         },
     });
+
+if (typeof window !== 'undefined' && initialLang !== 'en') {
+    loadLanguageBundle(initialLang).catch(() => {});
+}
 
 export default i18n;

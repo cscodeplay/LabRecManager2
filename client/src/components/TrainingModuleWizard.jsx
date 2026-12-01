@@ -13,6 +13,8 @@ import api, { trainingAPI, classesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import MathRenderer from '@/components/MathRenderer';
 import { formatAndStyleDocumentText, getTextStats } from '@/lib/textUtils';
+import { formatTime } from '@/lib/dateUtils';
+import { formatTimeLocale } from '@/lib/localeUtils';
 
 const STEP_TITLES = [
     { step: 1, title: 'Blueprint & Meta', desc: 'Title, Language & Board' },
@@ -257,7 +259,7 @@ export default function TrainingModuleWizard({
                         targetClasses,
                         timestamp: Date.now()
                     }));
-                    setLastSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+                    setLastSavedTime(formatTimeLocale(new Date(), { second: '2-digit' }));
                 }
             } catch (e) {
                 console.warn('Auto-save failed:', e);
@@ -1517,7 +1519,7 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                                             Found an auto-saved draft!
                                         </div>
                                         <p className="text-slate-600 dark:text-slate-300 text-xs">
-                                            You have unsaved changes from {new Date(parsed.timestamp).toLocaleTimeString()}. Do you want to restore them?
+                                            You have unsaved changes from {formatTime(parsed.timestamp)}. Do you want to restore them?
                                         </p>
                                         <div className="flex justify-end gap-2 mt-1">
                                             <button 

@@ -69,6 +69,7 @@ export default function PhysicsSpacePanel({
     });
 
     const [activeSimInstance, setActiveSimInstance] = useState(null);
+    const canvasContainerRef = React.useRef(null);
 
     // Filtered chapters for current Class tab
     const filteredChapters = useMemo(() => {
@@ -102,10 +103,37 @@ export default function PhysicsSpacePanel({
     }, [aiPhysicsAction]);
 
     const handleParamChange = (key, val) => {
+        const num = Number(val);
+        const parsed = (val !== '' && val !== null && val !== undefined && !Number.isNaN(num)) ? num : val;
         setParams(prev => ({
             ...prev,
-            [key]: Number(val) || val
+            [key]: parsed
         }));
+    };
+
+    const handleSelectClassTab = (cls) => {
+        setSelectedClassTab(cls);
+        const firstChapter = PHYSICS_CHAPTERS.find(ch => ch.class === cls);
+        if (firstChapter) {
+            setSelectedChapterId(firstChapter.id);
+        }
+    };
+
+    const handleStampClick = () => {
+        if (!onStampToWhiteboard) return;
+        const canvasEl = canvasContainerRef.current?.querySelector('canvas');
+        if (!canvasEl) return;
+        try {
+            const dataUrl = canvasEl.toDataURL('image/png');
+            onStampToWhiteboard({
+                dataUrl,
+                width: canvasEl.width || 640,
+                height: canvasEl.height || 420,
+                title: activeChapter?.title || 'Physics Simulation'
+            });
+        } catch (err) {
+            console.warn('[PhysicsSpacePanel] Failed to snapshot physics canvas:', err);
+        }
     };
 
     if (!isOpen) return null;
@@ -139,7 +167,7 @@ export default function PhysicsSpacePanel({
                     {onStampToWhiteboard && (
                         <button
                             type="button"
-                            onClick={() => onStampToWhiteboard(activeChapter, activeSimInstance)}
+                            onClick={handleStampClick}
                             className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center shadow-sm transition"
                             title="Stamp current simulation diagram directly onto whiteboard"
                             aria-label="Stamp diagram to whiteboard"
@@ -164,7 +192,7 @@ export default function PhysicsSpacePanel({
                 <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
                     <button
                         type="button"
-                        onClick={() => setSelectedClassTab(11)}
+                        onClick={() => handleSelectClassTab(11)}
                         className={`px-3 py-1 rounded-lg font-bold transition text-xs ${
                             selectedClassTab === 11
                                 ? 'bg-indigo-600 text-white shadow-xs'
@@ -175,7 +203,7 @@ export default function PhysicsSpacePanel({
                     </button>
                     <button
                         type="button"
-                        onClick={() => setSelectedClassTab(12)}
+                        onClick={() => handleSelectClassTab(12)}
                         className={`px-3 py-1 rounded-lg font-bold transition text-xs ${
                             selectedClassTab === 12
                                 ? 'bg-indigo-600 text-white shadow-xs'
@@ -203,7 +231,7 @@ export default function PhysicsSpacePanel({
             </div>
 
             {/* Simulation Canvas Body */}
-            <div className="p-3 bg-slate-950 flex flex-col items-center">
+            <div ref={canvasContainerRef} className="p-3 bg-slate-950 flex flex-col items-center">
                 <PhysicsCanvas
                     simType={currentSimType}
                     simParams={params}
@@ -393,6 +421,22 @@ export default function PhysicsSpacePanel({
 
                 {/* 4. Ray Optics parameters */}
                 {currentSimType === 'ray_optics' && (
+                    <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>Lens Type:</span>
+                        <div className="flex items-center gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                            {['convex', 'concave'].map(lt => (
+                                <button
+                                    key={lt}
+                                    type="button"
+                                    onClick={() => handleParamChange('lensType', lt)}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold capitalize transition ${params.lensType === lt ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    {lt}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
                     <div className="grid grid-cols-3 gap-2">
                         <div>
                             <div className="flex justify-between text-[10px] text-slate-400">
@@ -439,6 +483,7 @@ export default function PhysicsSpacePanel({
                                 className="w-full accent-indigo-500 cursor-pointer"
                             />
                         </div>
+                    </div>
                     </div>
                 )}
 

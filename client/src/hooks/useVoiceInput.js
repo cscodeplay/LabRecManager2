@@ -2,8 +2,12 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import toast from 'react-hot-toast';
+import { useLanguageStore } from '@/lib/store';
+import { getSpeechLocale } from '@/lib/localeUtils';
 
-export function useVoiceInput({ lang = 'en-IN', continuous = false } = {}) {
+export function useVoiceInput({ lang, continuous = false } = {}) {
+    const { language, locale } = useLanguageStore();
+    const effectiveLang = lang || getSpeechLocale(language, locale);
     const [isListening, setIsListening] = useState(false);
     const [transcript, setTranscript] = useState('');
     const [interimTranscript, setInterimTranscript] = useState('');
@@ -16,14 +20,14 @@ export function useVoiceInput({ lang = 'en-IN', continuous = false } = {}) {
     const analyserRef = useRef(null);
     const micStreamRef = useRef(null);
     const animFrameRef = useRef(null);
-    const currentLangRef = useRef(lang);
+    const currentLangRef = useRef(effectiveLang);
 
     useEffect(() => {
-        currentLangRef.current = lang;
+        currentLangRef.current = effectiveLang;
         if (recognitionRef.current) {
-            recognitionRef.current.lang = lang;
+            recognitionRef.current.lang = effectiveLang;
         }
-    }, [lang]);
+    }, [effectiveLang]);
 
     // Check browser support
     useEffect(() => {

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Database, Play, Trash2, Download, AlertTriangle, CheckCircle, Key, Terminal, Table2, Sparkles } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import api from '@/lib/api';
+import { formatTime } from '@/lib/dateUtils';
 import toast from 'react-hot-toast';
 import PageHeader from '@/components/PageHeader';
 
@@ -403,7 +404,7 @@ export default function SQLConsolePage() {
                                                 <AlertTriangle className="w-4 h-4 text-red-500" />
                                             )}
                                             <span className="text-xs text-slate-400">
-                                                {new Date(item.timestamp).toLocaleTimeString()}
+                                                {formatTime(item.timestamp)}
                                             </span>
                                         </div>
                                     </div>

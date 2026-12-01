@@ -568,16 +568,23 @@ function generateSingleSurfaceMesh(surface) {
         for (let i = 0; i <= gridSteps; i++) {
             const x = xMin + i * dx;
             let z = 0;
+            let valid = true;
             try {
                 z = surface.fn ? surface.fn(x, y) : 0;
-                if (!isFinite(z) || isNaN(z)) z = 0;
+                if (!isFinite(z) || isNaN(z)) {
+                    valid = false;
+                    z = 0;
+                }
             } catch {
+                valid = false;
                 z = 0;
             }
             z = Math.max(-50, Math.min(50, z));
-            if (z < minZ) minZ = z;
-            if (z > maxZ) maxZ = z;
-            row.push({ x, y, rawZ: z });
+            if (valid) {
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
+            }
+            row.push({ x, y, rawZ: z, valid });
         }
         rawGrid.push(row);
     }
@@ -604,7 +611,8 @@ function generateSingleSurfaceMesh(surface) {
                 x: pt.x,
                 y: pt.y,
                 z: scaledZ,
-                rawZ: pt.rawZ
+                rawZ: pt.rawZ,
+                valid: pt.valid
             });
         }
     }
@@ -618,6 +626,10 @@ function generateSingleSurfaceMesh(surface) {
             const i1 = row1 + i + 1;
             const i2 = row2 + i + 1;
             const i3 = row2 + i;
+
+            if (!vertices[i0].valid || !vertices[i1].valid || !vertices[i2].valid || !vertices[i3].valid) {
+                continue;
+            }
 
             const avgRawZ = (vertices[i0].rawZ + vertices[i1].rawZ + vertices[i2].rawZ + vertices[i3].rawZ) / 4;
             const normZ = Math.max(0, Math.min(1, (avgRawZ - minZ) / (zSpan || 1)));
@@ -1289,7 +1301,7 @@ export default function Graph3DCanvas({
         const dy = e.clientY - lastMousePos.current.y;
         lastMousePos.current = { x: e.clientX, y: e.clientY };
 
-        setRotY(prev => (prev + dx * 0.6) % 360);
+        setRotY(prev => ((prev + dx * 0.6) % 360 + 360) % 360);
         setRotX(prev => Math.max(-85, Math.min(85, prev - dy * 0.6)));
     };
 

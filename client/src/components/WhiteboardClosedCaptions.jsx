@@ -48,6 +48,7 @@ import katex from 'katex';
 import toast from 'react-hot-toast';
 import MermaidRenderer from './MermaidRenderer';
 import { aiAPI, browserAPI } from '@/lib/api';
+import { formatTime } from '@/lib/dateUtils';
 
 function transformOutsideMath(input, transformFn) {
     if (!input) return '';
@@ -124,6 +125,16 @@ function normalizeScientificLatex(rawText) {
     return s;
 }
 
+function sanitizeSvgMarkup(rawSvg = '') {
+    if (!rawSvg || typeof rawSvg !== 'string') return '';
+    return rawSvg
+        .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+        .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+        .replace(/<\/?(iframe|object|embed|link|meta)[^>]*>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/((?:xlink:)?href|src)\s*=\s*(["'])\s*(?:javascript:|vbscript:|data:text\/html)[^"']*\2/gi, '$1="#"');
+}
+
 function renderFormattedText(rawText) {
     if (!rawText) return '';
     const normalized = normalizeScientificLatex(rawText);
@@ -133,7 +144,7 @@ function renderFormattedText(rawText) {
         const cleanMath = (math || '').trim();
         if (!cleanMath) return '';
         try {
-            const rendered = `<div class="my-1.5 py-2 px-3 bg-slate-950 rounded-lg border border-slate-700 overflow-x-auto text-center shadow-inner" style="background-color:#020617">${katex.renderToString(cleanMath, { displayMode: true, throwOnError: false, strict: false, trust: true })}</div>`;
+            const rendered = `<div class="my-1.5 py-2 px-3 bg-slate-950 rounded-lg border border-slate-700 overflow-x-auto text-center shadow-inner" style="background-color:#020617">${katex.renderToString(cleanMath, { displayMode: true, throwOnError: false, strict: false, trust: false })}</div>`;
             const idx = mathTokens.length;
             mathTokens.push(rendered);
             return `@@MATH_TOKEN_${idx}@@`;
@@ -146,7 +157,7 @@ function renderFormattedText(rawText) {
         const cleanMath = (math || '').trim();
         if (!cleanMath) return match;
         try {
-            const rendered = `<span class="inline-block px-0.5 text-amber-100">${katex.renderToString(cleanMath, { displayMode: false, throwOnError: false, strict: false, trust: true })}</span>`;
+            const rendered = `<span class="inline-block px-0.5 text-amber-100">${katex.renderToString(cleanMath, { displayMode: false, throwOnError: false, strict: false, trust: false })}</span>`;
             const idx = mathTokens.length;
             mathTokens.push(rendered);
             return `@@MATH_TOKEN_${idx}@@`;
@@ -793,7 +804,7 @@ export default function WhiteboardClosedCaptions({
                         role: 'user',
                         mode: 'stem',
                         content: qText,
-                        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        timestamp: formatTime(new Date())
                     });
                 }
                 const nextTitle = (thr.title === 'New Whiteboard Chat' && qText)
@@ -816,7 +827,7 @@ export default function WhiteboardClosedCaptions({
                     modelUsed: aiSolution.modelUsed || null,
                     providerUsed: aiSolution.providerUsed || null,
                     isError: Boolean(aiSolution.isError),
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
                 return {
                     ...thr,
@@ -919,7 +930,6 @@ export default function WhiteboardClosedCaptions({
                 onToggleListening();
             }
             setIsLocalGenerating(false);
-            setIsAiPaused(false);
             toast('⏹️ AI Stopped', { icon: '⏹️' });
         } catch (err) {
             console.error('Stop error:', err);
@@ -1168,7 +1178,7 @@ export default function WhiteboardClosedCaptions({
             content: displayUserPrompt,
             attachmentName: scannedFile?.name || attachedDocFile?.name || null,
             previewUrl: scannedPreviewUrl || effectiveDataUrl || null,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            timestamp: formatTime(new Date())
         };
         appendMessageToThread(targetThreadId, userMsg, displayUserPrompt);
 
@@ -1207,7 +1217,7 @@ export default function WhiteboardClosedCaptions({
                         prompt: displayUserPrompt
                     },
                     modelUsed: imgData?.model || 'Gemini Image Gen',
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } catch (err) {
                 appendMessageToThread(targetThreadId, {
@@ -1217,7 +1227,7 @@ export default function WhiteboardClosedCaptions({
                     question: displayUserPrompt,
                     isError: true,
                     content: `Image generation failed: ${err?.response?.data?.message || err?.message || 'Check your AI API keys in Settings.'}`,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } finally {
                 setIsLocalGenerating(false);
@@ -1240,10 +1250,14 @@ export default function WhiteboardClosedCaptions({
                 const iData = imgRes.status === 'fulfilled' ? (imgRes.value?.data || {}) : {};
                 const yData = ytRes.status === 'fulfilled' ? (ytRes.value?.data || {}) : {};
 
-                const citations = (sData.results || sData.articles || []).slice(0, 6);
-                const images = (iData.images || iData.data?.images || []).slice(0, 8);
-                const videos = (yData.videos || yData.results || []).slice(0, 4);
-                const aiSummary = sData.aiSummary || sData.summary || sData.answer || (citations[0]?.snippet) || `Web results found for "${displayUserPrompt}".`;
+                const sPayload = sData.data || sData;
+                const iPayload = iData.data || iData;
+                const yPayload = yData.data || yData;
+
+                const citations = (sPayload.results || sPayload.articles || sData.results || []).slice(0, 6);
+                const images = (iPayload.images || iData.images || []).slice(0, 8);
+                const videos = (yPayload.videos || yPayload.results || yData.videos || []).slice(0, 4);
+                const aiSummary = sPayload.aiSummary || sPayload.summary || sPayload.answer || sData.aiSummary || sData.summary || sData.answer || (citations[0]?.snippet) || `Web results found for "${displayUserPrompt}".`;
 
                 appendMessageToThread(targetThreadId, {
                     id: `a_web_${Date.now()}`,
@@ -1260,7 +1274,7 @@ export default function WhiteboardClosedCaptions({
                         videos
                     },
                     modelUsed: 'Web Search + AI',
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } catch (err) {
                 appendMessageToThread(targetThreadId, {
@@ -1270,7 +1284,7 @@ export default function WhiteboardClosedCaptions({
                     question: displayUserPrompt,
                     isError: true,
                     content: `Web search failed: ${err?.message || 'Unable to reach search endpoint.'}`,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } finally {
                 setIsLocalGenerating(false);
@@ -1318,7 +1332,7 @@ export default function WhiteboardClosedCaptions({
                     content: musicData.teachingNotes,
                     musicData,
                     modelUsed: res?.data?.data?.modelUsed || 'Music Studio AI',
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } catch (err) {
                 appendMessageToThread(targetThreadId, {
@@ -1328,7 +1342,7 @@ export default function WhiteboardClosedCaptions({
                     question: displayUserPrompt,
                     isError: true,
                     content: `Music Studio failed: ${err?.response?.data?.message || err?.message}`,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 });
             } finally {
                 setIsLocalGenerating(false);
@@ -1939,7 +1953,7 @@ export default function WhiteboardClosedCaptions({
                                                         ) : (
                                                             <div
                                                                 className="w-full p-2 bg-white flex items-center justify-center max-h-64 overflow-hidden [&_svg]:max-w-full [&_svg]:h-auto"
-                                                                dangerouslySetInnerHTML={{ __html: msg.generatedImage.svg }}
+                                                                dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(msg.generatedImage.svg) }}
                                                             />
                                                         )}
                                                         <div className="px-3 py-2 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-2 flex-wrap">
@@ -2010,7 +2024,7 @@ export default function WhiteboardClosedCaptions({
                                                         {msg.musicData.svg && (
                                                             <div
                                                                 className="w-full overflow-x-auto bg-white rounded-lg p-1.5 [&_svg]:max-w-full [&_svg]:h-auto"
-                                                                dangerouslySetInnerHTML={{ __html: msg.musicData.svg }}
+                                                                dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(msg.musicData.svg) }}
                                                             />
                                                         )}
                                                         {msg.musicData.abcNotation && (
@@ -2083,7 +2097,7 @@ export default function WhiteboardClosedCaptions({
                                                                     <button
                                                                         key={vIdx}
                                                                         type="button"
-                                                                        onClick={() => onInsertMedia?.({ mediaType: 'youtube', url: vid.url || vid.link, title: vid.title })}
+                                                                        onClick={() => onInsertMedia?.({ mediaType: 'youtube', url: vid.url || vid.link || (vid.videoId ? `https://www.youtube.com/watch?v=${vid.videoId}` : ''), title: vid.title })}
                                                                         className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[10.5px] font-medium flex items-center gap-1 truncate max-w-[230px] cursor-pointer transition"
                                                                     >
                                                                         <Play className="w-3 h-3 shrink-0" />
@@ -2219,7 +2233,7 @@ export default function WhiteboardClosedCaptions({
                                                                     ➕ Add Diagram to Board
                                                                 </button>
                                                             </div>
-                                                            <div className="bg-white p-2 flex items-center justify-center max-h-56 overflow-auto [&_svg]:max-w-full [&_svg]:h-auto" dangerouslySetInnerHTML={{ __html: diagSvg }} />
+                                                            <div className="bg-white p-2 flex items-center justify-center max-h-56 overflow-auto [&_svg]:max-w-full [&_svg]:h-auto" dangerouslySetInnerHTML={{ __html: sanitizeSvgMarkup(diagSvg) }} />
                                                             {diagCode && (
                                                                 <details className="border-t border-slate-800">
                                                                     <summary className="px-3 py-1.5 text-[10px] font-mono text-emerald-400 cursor-pointer bg-slate-950">🐍 SchemDraw Python Code</summary>

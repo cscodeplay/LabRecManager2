@@ -3,7 +3,7 @@
     "dashboard": "डैशबोर्ड",
     "assignedWork": "सौंपा गया कार्य",
     "review": "समीक्षा",
-    "documents": "दस्तावेज़",
+    "documents": "ऑफ़िस सुइट",
     "sharedDocs": "साझा दस्तावेज़",
     "grades": "ग्रेड",
     "whiteboard": "व्हाइटबोर्ड",
@@ -21,16 +21,31 @@
     "myGrades": "मेरे ग्रेड्स",
     "reportIssue": "समस्या की रिपोर्ट करें",
     "reports": "रिपोर्टों",
-    "viva": "सलाम",
+    "viva": "मौखिक परीक्षा (वाइवा)",
     "assignments": "कार्य",
     "labsPCs": "प्रयोगशालाएँ और पीसी",
     "recordings": "रिकॉर्डिंग",
     "reviewSubmissions": "प्रस्तुतियाँ समीक्षा करें",
     "timetable": "समय सारणी",
     "calendar": "कैलेंडर",
-    "myTimetable": "मेरा समय सारणी",
+    "myTimetable": "मेरी समय सारणी",
     "teachingDashboard": "शिक्षण",
-    "lecturePlans": "व्याख्यान योजनाएं"
+    "lecturePlans": "व्याख्यान योजनाएं",
+    "attendance": "उपस्थिति",
+    "users": "उपयोगकर्ता",
+    "practiceIde": "अभ्यास IDE",
+    "labs": "प्रयोगशालाएं एवं हार्डवेयर",
+    "training": "प्रशिक्षण",
+    "meetings": "बैठकें एवं सहयोग",
+    "quizzes": "प्रश्नोत्तरी",
+    "studentProgress": "छात्र प्रगति",
+    "operationsAudit": "संचालन एवं ऑडिट",
+    "notes": "नोट्स",
+    "rolesAccess": "भूमिकाएं एवं पहुंच",
+    "plans": "योजनाएं",
+    "teaching": "शिक्षण",
+    "submissions": "प्रस्तुतियाँ",
+    "storage": "संग्रहण"
   },
   "common": {
     "filter": "फ़िल्टर",
@@ -68,7 +83,25 @@
     "viewAll": "सभी को देखें",
     "yes": "हाँ",
     "createTicket": "टिकट बनाएं",
-    "actions": "कार्रवाई"
+    "actions": "कार्रवाई",
+    "export": "निर्यात",
+    "import": "आयात",
+    "print": "प्रिंट",
+    "share": "साझा करें",
+    "refresh": "रीफ़्रेश करें",
+    "reset": "रीसेट करें",
+    "saveChanges": "परिवर्तन सहेजें",
+    "create": "बनाएं",
+    "update": "अपडेट करें",
+    "preview": "पूर्वावलोकन",
+    "clear": "साफ़ करें",
+    "apply": "लागू करें",
+    "default": "डिफ़ॉल्ट",
+    "none": "कोई नहीं",
+    "currency": "मुद्रा",
+    "timezone": "समय क्षेत्र",
+    "language": "भाषा",
+    "paperSize": "कागज़ का आकार"
   },
   "auth": {
     "logout": "लॉग आउट",
@@ -169,12 +202,12 @@
     "class": "कक्षा",
     "completed": "पुरा होना।",
     "createAssignment": "असाइनमेंट बनाएं",
-    "daysLeft": "शेष दिन और घंटे",
+    "daysLeft": "{{days}} दिन {{hours}} घंटे शेष",
     "dueSoon": "जल्द ही आने वाला है!",
     "gradeSubmissions": "ग्रेड सबमिशन",
     "graded": "ग्रेड दिया गया",
     "group": "समूह",
-    "hoursLeft": "{{घंटे}} घंटे शेष हैं",
+    "hoursLeft": "{{hours}} घंटे शेष",
     "importStudents": "आयात छात्र",
     "labActivities": "आपकी प्रयोगशाला की गतिविधियों में क्या हो रहा है, यह यहाँ बताया गया है।",
     "lastUpdated": "आखरी अपडेट",
@@ -203,7 +236,7 @@
     "viewAssignments": "असाइनमेंट देखें",
     "viewGrades": "ग्रेड देखें",
     "viewStudents": "छात्रों को देखें",
-    "welcomeBack": "{{name}}, आपका वापस स्वागत है!"
+    "welcomeBack": "वापस स्वागत है, {{name}}!"
   },
   "grades": {
     "after": "बाद",
@@ -291,5 +324,31 @@
   },
   "sidebar": {
     "unifiedLabRecords": "एकीकृत प्रयोगशाला अभिलेख"
+  },
+  "settings": {
+    "title": "सेटिंग्स",
+    "profile": "प्रोफ़ाइल",
+    "devices": "उपकरण",
+    "voice": "AI शिक्षक आवाज़",
+    "notifications": "सूचनाएं",
+    "appearance": "दिखावट",
+    "security": "सुरक्षा",
+    "regional": "क्षेत्र",
+    "displayLanguage": "प्रदर्शन भाषा",
+    "regionalPreset": "क्षेत्रीय प्रारूप प्रीसेट",
+    "livePreview": "लाइव प्रारूप पूर्वावलोकन",
+    "preferencesSaved": "भाषा और क्षेत्रीय प्राथमिकताएं सहेजी गईं!",
+    "theme": "थीम",
+    "light": "लाइट",
+    "dark": "डार्क",
+    "system": "सिस्टम"
+  },
+  "validation": {
+    "required": "यह फ़ील्ड आवश्यक है",
+    "invalidEmail": "कृपया एक मान्य ईमेल पता दर्ज करें"
+  },
+  "chrome": {
+    "searchPlaceholder": "लैब, दस्तावेज़, असाइनमेंट, उपयोगकर्ता खोजें...",
+    "readOnlyBanner": "ऐतिहासिक सत्र (केवल पढ़ने योग्य)"
   }
 }

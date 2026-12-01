@@ -7,6 +7,7 @@ const prisma = require('../config/database');
 const { jwt: jwtConfig } = require('../config/constants');
 const { authenticate } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
+const { getUserLocalePrefs, upsertUserLocalePrefs, getSchoolLocalePrefs } = require('../utils/localePrefs');
 
 // Validation rules
 const loginValidation = [
@@ -51,7 +52,9 @@ router.post('/login', loginValidation, asyncHandler(async (req, res) => {
                     id: true,
                     name: true,
                     nameHindi: true,
+                    nameRegional: true,
                     primaryLanguage: true,
+                    secondaryLanguages: true,
                     logoUrl: true
                 }
             }
@@ -173,6 +176,14 @@ router.post('/login', loginValidation, asyncHandler(async (req, res) => {
         console.warn('Failed to log activity:', logError.message);
     }
 
+    const [userLocalePrefs, schoolLocalePrefs] = await Promise.all([
+        getUserLocalePrefs(user.id),
+        user.school?.id ? getSchoolLocalePrefs(user.school.id) : Promise.resolve(null)
+    ]);
+    const schoolWithPrefs = user.school
+        ? { ...user.school, ...(schoolLocalePrefs ? { localePrefs: schoolLocalePrefs } : {}) }
+        : user.school;
+
     res.json({
         success: true,
         message: 'Login successful',
@@ -183,15 +194,18 @@ router.post('/login', loginValidation, asyncHandler(async (req, res) => {
                 email: user.email,
                 firstName: user.firstName,
                 firstNameHindi: user.firstNameHindi,
+                firstNameRegional: user.firstNameRegional,
                 lastName: user.lastName,
                 lastNameHindi: user.lastNameHindi,
+                lastNameRegional: user.lastNameRegional,
                 role: user.role,
                 studentId: user.studentId,
                 admissionNumber: user.admissionNumber,
                 employeeId: user.employeeId,
                 preferredLanguage: user.preferredLanguage,
+                localePrefs: userLocalePrefs,
                 profileImageUrl: user.profileImageUrl,
-                school: user.school
+                school: schoolWithPrefs
             },
             accessToken,
             refreshToken
@@ -309,6 +323,14 @@ router.post('/admin-login', [
         console.warn('Failed to log admin login activity:', logError.message);
     }
 
+    const [userLocalePrefs, schoolLocalePrefs] = await Promise.all([
+        getUserLocalePrefs(user.id),
+        user.school?.id ? getSchoolLocalePrefs(user.school.id) : Promise.resolve(null)
+    ]);
+    const schoolWithPrefs = user.school
+        ? { ...user.school, ...(schoolLocalePrefs ? { localePrefs: schoolLocalePrefs } : {}) }
+        : user.school;
+
     res.json({
         success: true,
         message: 'Administrator login successful',
@@ -319,15 +341,18 @@ router.post('/admin-login', [
                 email: user.email,
                 firstName: user.firstName,
                 firstNameHindi: user.firstNameHindi,
+                firstNameRegional: user.firstNameRegional,
                 lastName: user.lastName,
                 lastNameHindi: user.lastNameHindi,
+                lastNameRegional: user.lastNameRegional,
                 role: user.role,
                 studentId: user.studentId,
                 admissionNumber: user.admissionNumber,
                 employeeId: user.employeeId,
                 preferredLanguage: user.preferredLanguage,
+                localePrefs: userLocalePrefs,
                 profileImageUrl: user.profileImageUrl,
-                school: user.school,
+                school: schoolWithPrefs,
                 mustChangePassword: false
             },
             accessToken,
@@ -517,8 +542,10 @@ router.get('/me', authenticate, asyncHandler(async (req, res) => {
             phone: true,
             firstName: true,
             firstNameHindi: true,
+            firstNameRegional: true,
             lastName: true,
             lastNameHindi: true,
+            lastNameRegional: true,
             role: true,
             studentId: true,
             admissionNumber: true,
@@ -532,6 +559,7 @@ router.get('/me', authenticate, asyncHandler(async (req, res) => {
                     id: true,
                     name: true,
                     nameHindi: true,
+                    nameRegional: true,
                     primaryLanguage: true,
                     secondaryLanguages: true,
                     logoUrl: true
@@ -540,9 +568,26 @@ router.get('/me', authenticate, asyncHandler(async (req, res) => {
         }
     });
 
+    const [userLocalePrefs, schoolLocalePrefs] = user
+        ? await Promise.all([
+            getUserLocalePrefs(user.id),
+            user.school?.id ? getSchoolLocalePrefs(user.school.id) : Promise.resolve(null)
+        ])
+        : [null, null];
+
+    const enrichedUser = user
+        ? {
+            ...user,
+            localePrefs: userLocalePrefs,
+            school: user.school
+                ? { ...user.school, ...(schoolLocalePrefs ? { localePrefs: schoolLocalePrefs } : {}) }
+                : user.school
+        }
+        : null;
+
     res.json({
         success: true,
-        data: { user }
+        data: { user: enrichedUser }
     });
 }));
 
@@ -636,15 +681,24 @@ router.put('/profile', authenticate, [
         });
     }
 
-    const { firstName, lastName, phone, firstNameHindi, lastNameHindi, profileImageUrl } = req.body;
+    const {
+        firstName, lastName, phone,
+        firstNameHindi, lastNameHindi,
+        firstNameRegional, lastNameRegional,
+        preferredLanguage, profileImageUrl,
+        localePrefs
+    } = req.body;
 
     // Build update data
     const updateData = {};
     if (firstName) updateData.firstName = firstName;
     if (lastName) updateData.lastName = lastName;
     if (phone !== undefined) updateData.phone = phone;
-    if (firstNameHindi) updateData.firstNameHindi = firstNameHindi;
-    if (lastNameHindi) updateData.lastNameHindi = lastNameHindi;
+    if (firstNameHindi !== undefined) updateData.firstNameHindi = firstNameHindi;
+    if (lastNameHindi !== undefined) updateData.lastNameHindi = lastNameHindi;
+    if (firstNameRegional !== undefined) updateData.firstNameRegional = firstNameRegional;
+    if (lastNameRegional !== undefined) updateData.lastNameRegional = lastNameRegional;
+    if (preferredLanguage !== undefined) updateData.preferredLanguage = preferredLanguage;
     if (profileImageUrl !== undefined) updateData.profileImageUrl = profileImageUrl;
 
     const updatedUser = await prisma.user.update({
@@ -655,19 +709,27 @@ router.put('/profile', authenticate, [
             email: true,
             firstName: true,
             firstNameHindi: true,
+            firstNameRegional: true,
             lastName: true,
             lastNameHindi: true,
+            lastNameRegional: true,
             phone: true,
             role: true,
+            preferredLanguage: true,
             profileImageUrl: true
         }
     });
+
+    let savedLocalePrefs = await getUserLocalePrefs(req.user.id);
+    if (localePrefs && typeof localePrefs === 'object') {
+        savedLocalePrefs = await upsertUserLocalePrefs(req.user.id, localePrefs);
+    }
 
     res.json({
         success: true,
         message: 'Profile updated successfully',
         messageHindi: 'प्रोफ़ाइल सफलतापूर्वक अपडेट की गई',
-        data: { user: updatedUser }
+        data: { user: { ...updatedUser, localePrefs: savedLocalePrefs } }
     });
 }));
 

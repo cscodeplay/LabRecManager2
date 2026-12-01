@@ -1,3 +1,5 @@
+import { getActiveLocaleState, formatDateLocale, formatDateTimeLocale } from './localeUtils';
+
 /**
  * excelFormulaEngine.js
  * 
@@ -118,6 +120,36 @@ export const EXCEL_FUNCTIONS = {
     PRODUCT: (...args) => {
         const nums = args.flat(Infinity).map(v => parseFloat(v)).filter(n => !isNaN(n));
         return nums.length ? nums.reduce((a, b) => a * b, 1) : 0;
+    },
+    SUMPRODUCT: (...arrays) => {
+        const flatArrays = arrays.map(arr => (Array.isArray(arr) ? arr.flat(Infinity) : [arr]));
+        if (flatArrays.length === 0) return 0;
+        const maxLen = Math.max(...flatArrays.map(a => a.length));
+        let total = 0;
+        for (let i = 0; i < maxLen; i++) {
+            let prod = 1;
+            for (const arr of flatArrays) {
+                const n = Number(arr[i] ?? 0);
+                if (isNaN(n)) { prod = 0; break; }
+                prod *= n;
+            }
+            total += prod;
+        }
+        return Number(total.toFixed(6));
+    },
+    'VAR.S': (...args) => {
+        const nums = args.flat(Infinity).map(v => parseFloat(v)).filter(n => !isNaN(n));
+        if (nums.length <= 1) return 0;
+        const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+        const variance = nums.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / (nums.length - 1);
+        return Number(variance.toFixed(4));
+    },
+    'VAR.P': (...args) => {
+        const nums = args.flat(Infinity).map(v => parseFloat(v)).filter(n => !isNaN(n));
+        if (!nums.length) return 0;
+        const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+        const variance = nums.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / nums.length;
+        return Number(variance.toFixed(4));
     },
     MEDIAN: (...args) => {
         const nums = args.flat(Infinity).map(v => parseFloat(v)).filter(n => !isNaN(n)).sort((a, b) => a - b);
@@ -255,6 +287,30 @@ export const EXCEL_FUNCTIONS = {
         }
         return count;
     },
+    AVERAGEIFS: (avgRange, ...criteriaPairs) => {
+        const aVals = Array.isArray(avgRange) ? avgRange.flat(Infinity) : [avgRange];
+        const pairs = [];
+        for (let i = 0; i < criteriaPairs.length; i += 2) {
+            if (i + 1 < criteriaPairs.length) {
+                pairs.push({
+                    range: Array.isArray(criteriaPairs[i]) ? criteriaPairs[i].flat(Infinity) : [criteriaPairs[i]],
+                    crit: criteriaPairs[i + 1]
+                });
+            }
+        }
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < aVals.length; i++) {
+            if (pairs.every(p => matchesCriteria(p.range[i], p.crit))) {
+                const n = parseFloat(aVals[i]);
+                if (!isNaN(n)) {
+                    sum += n;
+                    count++;
+                }
+            }
+        }
+        return count ? Number((sum / count).toFixed(4)) : '#DIV/0!';
+    },
 
     // Logical
     IF: (cond, trueVal, falseVal = '') => (Boolean(cond) ? trueVal : falseVal),
@@ -343,10 +399,142 @@ export const EXCEL_FUNCTIONS = {
         return str.substring(Math.max(0, str.length - len));
     },
     MID: (s, start, len) => String(s ?? '').substring((parseInt(start, 10) || 1) - 1, ((parseInt(start, 10) || 1) - 1) + (parseInt(len, 10) || 0)),
+    PROPER: (s) => String(s ?? '').replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()),
+    SUBSTITUTE: (text, oldText, newText, instanceNum) => {
+        const src = String(text ?? '');
+        const needle = String(oldText ?? '');
+        const repl = String(newText ?? '');
+        if (!needle) return src;
+        if (!instanceNum) return src.split(needle).join(repl);
+        let count = 0;
+        const idxTarget = parseInt(instanceNum, 10);
+        return src.replace(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), (m) => {
+            count += 1;
+            return count === idxTarget ? repl : m;
+        });
+    },
+    TEXTJOIN: (delim = ',', ignoreEmpty = true, ...args) => {
+        const flat = args.flat(Infinity);
+        const filtered = ignoreEmpty ? flat.filter(v => v !== null && v !== undefined && String(v) !== '') : flat;
+        return filtered.map(v => String(v ?? '')).join(String(delim ?? ''));
+    },
+    FIND: (needle, haystack, startNum = 1) => {
+        const pos = String(haystack ?? '').indexOf(String(needle ?? ''), Math.max(0, (parseInt(startNum, 10) || 1) - 1));
+        return pos >= 0 ? pos + 1 : '#VALUE!';
+    },
+    SEARCH: (needle, haystack, startNum = 1) => {
+        const pos = String(haystack ?? '').toLowerCase().indexOf(String(needle ?? '').toLowerCase(), Math.max(0, (parseInt(startNum, 10) || 1) - 1));
+        return pos >= 0 ? pos + 1 : '#VALUE!';
+    },
+    TEXT: (val, fmt = '0') => {
+        const f = String(fmt || '');
+        const num = Number(val);
+        if (!isNaN(num) && val !== '' && val !== null && val !== undefined) {
+            if (f.includes('%')) {
+                const decMatch = f.match(/\.([0#]+)/);
+                const dec = decMatch ? decMatch[1].length : 0;
+                return `${(num * 100).toFixed(dec)}%`;
+            }
+            const decMatch = f.match(/\.([0#]+)/);
+            const dec = decMatch ? decMatch[1].length : 0;
+            if (f.includes(',')) {
+                const loc = getActiveLocaleState().numberSystem || getActiveLocaleState().locale || 'en-IN';
+                return num.toLocaleString(loc, { minimumFractionDigits: dec, maximumFractionDigits: dec });
+            }
+            if (/[0#]/.test(f)) {
+                return num.toFixed(dec);
+            }
+        }
+        const d = new Date(val);
+        if (!isNaN(d.getTime()) && /y|m|d/i.test(f)) {
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            return f.replace(/yyyy/gi, yyyy).replace(/mm/gi, mm).replace(/dd/gi, dd);
+        }
+        return String(val ?? '');
+    },
 
     // Date & Time
-    TODAY: () => new Date().toLocaleDateString('en-IN'),
-    NOW: () => new Date().toLocaleString('en-IN'),
+    TODAY: () => formatDateLocale(new Date()),
+    NOW: () => formatDateTimeLocale(new Date()),
+    DATE: (y, m, d) => {
+        const dt = new Date(Date.UTC(Number(y) || 2026, (Number(m) || 1) - 1, Number(d) || 1));
+        return isNaN(dt.getTime()) ? '#VALUE!' : dt.toISOString().slice(0, 10);
+    },
+    YEAR: (val) => {
+        const dt = new Date(val);
+        return isNaN(dt.getTime()) ? '#VALUE!' : (/^\d{4}-\d{2}-\d{2}$/.test(String(val).trim()) ? dt.getUTCFullYear() : dt.getFullYear());
+    },
+    MONTH: (val) => {
+        const dt = new Date(val);
+        return isNaN(dt.getTime()) ? '#VALUE!' : (/^\d{4}-\d{2}-\d{2}$/.test(String(val).trim()) ? dt.getUTCMonth() + 1 : dt.getMonth() + 1);
+    },
+    DAY: (val) => {
+        const dt = new Date(val);
+        return isNaN(dt.getTime()) ? '#VALUE!' : (/^\d{4}-\d{2}-\d{2}$/.test(String(val).trim()) ? dt.getUTCDate() : dt.getDate());
+    },
+    DATEDIF: (start, end, unit = 'D') => {
+        const s = new Date(start);
+        const e = new Date(end);
+        if (isNaN(s.getTime()) || isNaN(e.getTime())) return '#VALUE!';
+        const u = String(unit || 'D').toUpperCase();
+        if (u === 'D') return Math.round((e.getTime() - s.getTime()) / 86400000);
+        if (u === 'M') return (e.getUTCFullYear() - s.getUTCFullYear()) * 12 + (e.getUTCMonth() - s.getUTCMonth());
+        if (u === 'Y') return e.getUTCFullYear() - s.getUTCFullYear() - ((e.getUTCMonth() < s.getUTCMonth() || (e.getUTCMonth() === s.getUTCMonth() && e.getUTCDate() < s.getUTCDate())) ? 1 : 0);
+        return '#NUM!';
+    },
+    EOMONTH: (start, months = 0) => {
+        const s = new Date(start);
+        if (isNaN(s.getTime())) return '#VALUE!';
+        const yr = /^\d{4}-\d{2}-\d{2}$/.test(String(start).trim()) ? s.getUTCFullYear() : s.getFullYear();
+        const mo = /^\d{4}-\d{2}-\d{2}$/.test(String(start).trim()) ? s.getUTCMonth() : s.getMonth();
+        const dt = new Date(Date.UTC(yr, mo + Number(months) + 1, 0));
+        return dt.toISOString().slice(0, 10);
+    },
+
+    // Financial
+    PMT: (rate, nper, pv) => {
+        const r = Number(rate) || 0;
+        const n = Number(nper) || 1;
+        const p = Number(pv) || 0;
+        if (n <= 0) return '#NUM!';
+        if (r === 0) return Number((-p / n).toFixed(2));
+        return Number((-(p * r) / (1 - Math.pow(1 + r, -n))).toFixed(2));
+    },
+    FV: (rate, nper, pmt, pv = 0) => {
+        const r = Number(rate) || 0;
+        const n = Number(nper) || 0;
+        const pm = Number(pmt) || 0;
+        const p = Number(pv) || 0;
+        if (r === 0) return Number((-p - pm * n).toFixed(2));
+        const factor = Math.pow(1 + r, n);
+        return Number((-p * factor - pm * ((factor - 1) / r)).toFixed(2));
+    },
+    PV: (rate, nper, pmt, fv = 0) => {
+        const r = Number(rate) || 0;
+        const n = Number(nper) || 0;
+        const pm = Number(pmt) || 0;
+        const f = Number(fv) || 0;
+        if (r === 0) return Number((-f - pm * n).toFixed(2));
+        const factor = Math.pow(1 + r, -n);
+        return Number(((-pm * (1 - factor) / r) - f * factor).toFixed(2));
+    },
+
+    // Trigonometry & Advanced Math
+    PI: () => Math.PI,
+    LOG: (n, base = 10) => {
+        const v = Number(n);
+        const b = Number(base) || 10;
+        return v > 0 && b > 0 && b !== 1 ? Number((Math.log(v) / Math.log(b)).toFixed(6)) : '#NUM!';
+    },
+    LN: (n) => (Number(n) > 0 ? Number(Math.log(Number(n)).toFixed(6)) : '#NUM!'),
+    EXP: (n) => Number(Math.exp(Number(n) || 0).toFixed(6)),
+    SIN: (r) => Number(Math.sin(Number(r) || 0).toFixed(6)),
+    COS: (r) => Number(Math.cos(Number(r) || 0).toFixed(6)),
+    TAN: (r) => Number(Math.tan(Number(r) || 0).toFixed(6)),
+    DEGREES: (r) => Number((((Number(r) || 0) * 180) / Math.PI).toFixed(4)),
+    RADIANS: (d) => Number((((Number(d) || 0) * Math.PI) / 180).toFixed(6)),
 
     // Scientific / Lab Calculations
     SLOPE: (knownYs, knownXs) => {
@@ -411,7 +599,7 @@ export class FormulaTokenizer {
                 continue;
             }
 
-            // String literal
+            // Quoted sheet reference ('Sheet Name'!A1 or 'Sheet Name'!A1:B10) OR String literal
             if (ch === '"' || ch === "'") {
                 const quote = ch;
                 this.cursor++;
@@ -427,6 +615,35 @@ export class FormulaTokenizer {
                 }
                 if (this.cursor < this.input.length && this.input[this.cursor] === quote) {
                     this.cursor++;
+                }
+                if (quote === "'" && this.cursor < this.input.length && this.input[this.cursor] === '!') {
+                    this.cursor++; // consume '!'
+                    let refStart = '';
+                    while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
+                        refStart += this.input[this.cursor];
+                        this.cursor++;
+                    }
+                    if (this.cursor < this.input.length && this.input[this.cursor] === ':') {
+                        this.cursor++;
+                        let refEnd = '';
+                        while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
+                            refEnd += this.input[this.cursor];
+                            this.cursor++;
+                        }
+                        tokens.push({
+                            type: 'SHEET_RANGE',
+                            sheetName: str,
+                            start: refStart.replace(/\$/g, '').toUpperCase(),
+                            end: refEnd.replace(/\$/g, '').toUpperCase()
+                        });
+                    } else {
+                        tokens.push({
+                            type: 'SHEET_CELL',
+                            sheetName: str,
+                            key: refStart.replace(/\$/g, '').toUpperCase()
+                        });
+                    }
+                    continue;
                 }
                 tokens.push({ type: 'STRING', value: str });
                 continue;
@@ -456,12 +673,43 @@ export class FormulaTokenizer {
                 continue;
             }
 
-            // Cell Coordinate, Range, or Function Identifier
+            // Cell Coordinate, Range, Sheet Reference, or Function Identifier
             if (/[A-Za-z$]/.test(ch)) {
                 let idStr = '';
                 while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
                     idStr += this.input[this.cursor];
                     this.cursor++;
+                }
+
+                // Cross-sheet reference e.g. Sheet2!B2 or Sheet2!B2:D10
+                if (this.cursor < this.input.length && this.input[this.cursor] === '!') {
+                    this.cursor++; // consume '!'
+                    let refStart = '';
+                    while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
+                        refStart += this.input[this.cursor];
+                        this.cursor++;
+                    }
+                    if (this.cursor < this.input.length && this.input[this.cursor] === ':') {
+                        this.cursor++;
+                        let refEnd = '';
+                        while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
+                            refEnd += this.input[this.cursor];
+                            this.cursor++;
+                        }
+                        tokens.push({
+                            type: 'SHEET_RANGE',
+                            sheetName: idStr,
+                            start: refStart.replace(/\$/g, '').toUpperCase(),
+                            end: refEnd.replace(/\$/g, '').toUpperCase()
+                        });
+                    } else {
+                        tokens.push({
+                            type: 'SHEET_CELL',
+                            sheetName: idStr,
+                            key: refStart.replace(/\$/g, '').toUpperCase()
+                        });
+                    }
+                    continue;
                 }
 
                 // Check if followed by ':' for a range e.g. A1:B10
@@ -499,8 +747,8 @@ export class FormulaTokenizer {
                     continue;
                 }
 
-                // Fallback identifier as string
-                tokens.push({ type: 'STRING', value: idStr });
+                // Identifier (could be a Named Range or plain string)
+                tokens.push({ type: 'IDENT', value: idStr });
                 continue;
             }
 
@@ -525,24 +773,35 @@ export class FormulaTokenizer {
     }
 }
 
-// 5. Recursive Descent Evaluator with Cascading Value Resolution
+// 5. Recursive Descent Evaluator with Cascading & Cross-Sheet Value Resolution
 export class FormulaEvaluator {
-    constructor(cells = {}, visited = new Set()) {
+    constructor(cells = {}, visited = new Set(), allSheets = [], namedRanges = {}) {
         this.cells = cells;
         this.visited = visited;
+        this.allSheets = Array.isArray(allSheets) ? allSheets : [];
+        this.namedRanges = namedRanges && typeof namedRanges === 'object' ? namedRanges : {};
+    }
+
+    resolveSheetCells(sheetName) {
+        if (!sheetName) return this.cells;
+        const targetName = String(sheetName).trim().toLowerCase();
+        const found = this.allSheets.find(s => String(s?.name || '').trim().toLowerCase() === targetName);
+        return found ? (found.cells || {}) : null;
     }
 
     /**
-     * Resolves the evaluated output value of a cell.
+     * Resolves the evaluated output value of a cell (supports current sheet or cross-sheet lookup).
      * If the cell contains another formula, recursively resolves its value.
      */
-    getCellValue(coordKey) {
+    getCellValue(coordKey, targetCells = this.cells, sheetTag = '') {
+        if (!targetCells) return '#REF!';
         const key = normalizeKey(coordKey);
-        const cell = this.cells[key];
+        const visitKey = sheetTag ? `${sheetTag}!${key}` : key;
+        const cell = targetCells[key];
         if (!cell) return 0;
 
         // Circular dependency detection
-        if (this.visited.has(key)) {
+        if (this.visited.has(visitKey)) {
             return '#CIRCULAR!';
         }
 
@@ -553,17 +812,18 @@ export class FormulaEvaluator {
         }
 
         // Cell has a formula -> evaluate recursively
-        this.visited.add(key);
-        const result = evaluateCellFormula(cell.formula, this.cells, new Set(this.visited));
-        this.visited.delete(key);
+        this.visited.add(visitKey);
+        const result = evaluateCellFormula(cell.formula, targetCells, new Set(this.visited), this.allSheets, this.namedRanges);
+        this.visited.delete(visitKey);
 
         return typeof result === 'number' && isNaN(result) ? '#NUM!' : result;
     }
 
     /**
-     * Expands range e.g. A1:B3 into 2D matrix or 1D array of resolved output values
+     * Expands range e.g. A1:B3 or Sheet2!A1:B3 into 2D matrix or 1D array of resolved output values
      */
-    getRangeValues(startKey, endKey) {
+    getRangeValues(startKey, endKey, targetCells = this.cells, sheetTag = '') {
+        if (!targetCells) return [];
         const p1 = parseCoord(startKey);
         const p2 = parseCoord(endKey);
         if (!p1 || !p2) return [];
@@ -579,7 +839,7 @@ export class FormulaEvaluator {
             for (let r = minRow; r <= maxRow; r++) {
                 for (let c = minCol; c <= maxCol; c++) {
                     const key = `${indexToColLetter(c)}${r}`;
-                    values.push(this.getCellValue(key));
+                    values.push(this.getCellValue(key, targetCells, sheetTag));
                 }
             }
             return values;
@@ -591,7 +851,7 @@ export class FormulaEvaluator {
             const row = [];
             for (let c = minCol; c <= maxCol; c++) {
                 const key = `${indexToColLetter(c)}${r}`;
-                row.push(this.getCellValue(key));
+                row.push(this.getCellValue(key, targetCells, sheetTag));
             }
             matrix.push(row);
         }
@@ -752,6 +1012,30 @@ export class FormulaEvaluator {
                 return tok.value;
             }
 
+            if (tok.type === 'IDENT') {
+                consume();
+                const nrKey = String(tok.value || '').trim().toUpperCase();
+                const namedSpec = this.namedRanges[nrKey] || this.namedRanges[tok.value];
+                if (namedSpec) {
+                    const specSheet = typeof namedSpec === 'object' ? namedSpec.sheetName : '';
+                    let rawRef = typeof namedSpec === 'string' ? namedSpec : String(namedSpec.range || '');
+                    let targetSheetName = specSheet;
+                    if (rawRef.includes('!')) {
+                        const bangIdx = rawRef.indexOf('!');
+                        targetSheetName = rawRef.slice(0, bangIdx).replace(/^'|'$/g, '');
+                        rawRef = rawRef.slice(bangIdx + 1);
+                    }
+                    const targetCells = targetSheetName ? this.resolveSheetCells(targetSheetName) : this.cells;
+                    const ref = rawRef.trim().toUpperCase().replace(/\$/g, '');
+                    if (ref.includes(':')) {
+                        const [s, e] = ref.split(':');
+                        return this.getRangeValues(s, e, targetCells, targetSheetName || '');
+                    }
+                    return this.getCellValue(ref, targetCells, targetSheetName || '');
+                }
+                return tok.value;
+            }
+
             if (tok.type === 'CELL') {
                 consume();
                 return this.getCellValue(tok.key);
@@ -760,6 +1044,18 @@ export class FormulaEvaluator {
             if (tok.type === 'RANGE') {
                 consume();
                 return this.getRangeValues(tok.start, tok.end);
+            }
+
+            if (tok.type === 'SHEET_CELL') {
+                consume();
+                const sheetCells = this.resolveSheetCells(tok.sheetName);
+                return this.getCellValue(tok.key, sheetCells, tok.sheetName);
+            }
+
+            if (tok.type === 'SHEET_RANGE') {
+                consume();
+                const sheetCells = this.resolveSheetCells(tok.sheetName);
+                return this.getRangeValues(tok.start, tok.end, sheetCells, tok.sheetName);
             }
 
             // Function invocation
@@ -822,9 +1118,9 @@ export class FormulaEvaluator {
 }
 
 /**
- * Public evaluation entry point
+ * Public evaluation entry point (supports single-sheet, cross-sheet & named-range references)
  */
-export function evaluateCellFormula(formulaStr, cells = {}, visited = new Set()) {
+export function evaluateCellFormula(formulaStr, cells = {}, visited = new Set(), allSheets = [], namedRanges = {}) {
     if (!formulaStr || !String(formulaStr).startsWith('=')) {
         return formulaStr;
     }
@@ -832,34 +1128,41 @@ export function evaluateCellFormula(formulaStr, cells = {}, visited = new Set())
         const tokenizer = new FormulaTokenizer(String(formulaStr));
         const tokens = tokenizer.tokenize();
         if (!tokens.length) return '';
-        const evaluator = new FormulaEvaluator(cells, visited);
+        const evaluator = new FormulaEvaluator(cells, visited, allSheets, namedRanges);
         return evaluator.evaluateTokens(tokens);
     } catch {
         return '#ERROR!';
     }
 }
 
-// 6. Reactive Dependency Graph (DAG) for Cascading Updates
+// 6. Reactive Dependency Graph (DAG) for Single-Sheet & Cross-Sheet Cascading Updates
 export class SheetDependencyGraph {
     constructor() {
-        // Map: cellKey -> Set of cellKeys that this cell references
+        // Map: cellKey (or sheet!cellKey) -> Set of referenced keys
         this.dependencies = new Map();
-        // Map: cellKey -> Set of cellKeys that depend on this cell (dependents)
+        // Map: cellKey (or sheet!cellKey) -> Set of dependent keys
         this.dependents = new Map();
+        // Cross-sheet workbook DAG maps ('SheetName!A1')
+        this.wbDependencies = new Map();
+        this.wbDependents = new Map();
     }
 
     /**
      * Extracts all referenced cell keys and range cell keys from a formula
      */
-    extractReferences(formula) {
+    extractReferences(formula, defaultSheetPrefix = '') {
         if (!formula || typeof formula !== 'string' || !formula.startsWith('=')) return [];
         const refs = new Set();
         const tokenizer = new FormulaTokenizer(formula);
         const tokens = tokenizer.tokenize();
 
+        const addKey = (prefix, key) => {
+            refs.add(prefix ? `${prefix}!${key}` : key);
+        };
+
         tokens.forEach(tok => {
             if (tok.type === 'CELL') {
-                refs.add(normalizeKey(tok.key));
+                addKey(defaultSheetPrefix, normalizeKey(tok.key));
             } else if (tok.type === 'RANGE') {
                 const p1 = parseCoord(tok.start);
                 const p2 = parseCoord(tok.end);
@@ -870,13 +1173,93 @@ export class SheetDependencyGraph {
                     const maxC = Math.max(p1.col, p2.col);
                     for (let r = minR; r <= maxR; r++) {
                         for (let c = minC; c <= maxC; c++) {
-                            refs.add(`${indexToColLetter(c)}${r}`);
+                            addKey(defaultSheetPrefix, `${indexToColLetter(c)}${r}`);
+                        }
+                    }
+                }
+            } else if (tok.type === 'SHEET_CELL') {
+                addKey(String(tok.sheetName).trim().toLowerCase(), normalizeKey(tok.key));
+            } else if (tok.type === 'SHEET_RANGE') {
+                const sPrefix = String(tok.sheetName).trim().toLowerCase();
+                const p1 = parseCoord(tok.start);
+                const p2 = parseCoord(tok.end);
+                if (p1 && p2) {
+                    const minR = Math.min(p1.row, p2.row);
+                    const maxR = Math.max(p1.row, p2.row);
+                    const minC = Math.min(p1.col, p2.col);
+                    const maxC = Math.max(p1.col, p2.col);
+                    for (let r = minR; r <= maxR; r++) {
+                        for (let c = minC; c <= maxC; c++) {
+                            addKey(sPrefix, `${indexToColLetter(c)}${r}`);
                         }
                     }
                 }
             }
         });
         return Array.from(refs);
+    }
+
+    updateWorkbookCellFormula(sheetName, cellKey, formula) {
+        const normSheet = String(sheetName || 'Sheet1').trim().toLowerCase();
+        const fullKey = `${normSheet}!${normalizeKey(cellKey)}`;
+        const oldDeps = this.wbDependencies.get(fullKey) || new Set();
+        oldDeps.forEach(depKey => {
+            this.wbDependents.get(depKey)?.delete(fullKey);
+        });
+
+        if (!formula || !formula.startsWith('=')) {
+            this.wbDependencies.delete(fullKey);
+            return;
+        }
+
+        const newDeps = new Set(this.extractReferences(formula, normSheet));
+        this.wbDependencies.set(fullKey, newDeps);
+        newDeps.forEach(depKey => {
+            if (!this.wbDependents.has(depKey)) {
+                this.wbDependents.set(depKey, new Set());
+            }
+            this.wbDependents.get(depKey).add(fullKey);
+        });
+    }
+
+    rebuildWorkbook(sheets = []) {
+        this.wbDependencies.clear();
+        this.wbDependents.clear();
+        (sheets || []).forEach(sh => {
+            const sName = sh?.name || 'Sheet1';
+            Object.entries(sh?.cells || {}).forEach(([key, cell]) => {
+                if (cell?.formula) {
+                    this.updateWorkbookCellFormula(sName, key, cell.formula);
+                }
+            });
+        });
+    }
+
+    getWorkbookRecalculationOrder(sheetName, changedCellKey) {
+        const normSheet = String(sheetName || 'Sheet1').trim().toLowerCase();
+        const fullStart = `${normSheet}!${normalizeKey(changedCellKey)}`;
+        const order = [];
+        const visited = new Set();
+        const inProgress = new Set();
+
+        const visit = (key) => {
+            if (inProgress.has(key) || visited.has(key)) return;
+            inProgress.add(key);
+            const children = this.wbDependents.get(key) || new Set();
+            children.forEach(childKey => visit(childKey));
+            inProgress.delete(key);
+            visited.add(key);
+            if (key !== fullStart) {
+                const bang = key.indexOf('!');
+                order.push({
+                    sheetNameLower: bang !== -1 ? key.slice(0, bang) : normSheet,
+                    cellKey: bang !== -1 ? key.slice(bang + 1) : key
+                });
+            }
+        };
+
+        visit(fullStart);
+        return order.reverse();
     }
 
     /**

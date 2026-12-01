@@ -7,11 +7,13 @@ import {
     User, MapPin, Calendar, Sun, AlertCircle, Timer, Sparkles,
     Check, Plus, PartyPopper, LayoutGrid, CalendarDays
 } from 'lucide-react';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useLanguageStore } from '@/lib/store';
+import { useTranslation } from 'react-i18next';
 import { timetableAPI, calendarAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import PageHeader from '@/components/PageHeader';
 import { formatDate } from '@/lib/dateUtils';
+import { formatDateLocale } from '@/lib/localeUtils';
 import PeriodWorkLogModal from '@/components/PeriodWorkLogModal';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 
@@ -41,6 +43,8 @@ const DEFAULT_PERIODS = [
 
 export default function TimetablePage() {
     const router = useRouter();
+    const { t } = useTranslation(['academic', 'common']);
+    const { locale: activeLocale, timezone: activeTimezone } = useLanguageStore();
     const { user, isAuthenticated, _hasHydrated } = useAuthStore();
     const timerRef = useRef(null);
 
@@ -80,8 +84,14 @@ export default function TimetablePage() {
             d.setDate(monday.getDate() + idx);
             const dateStr = d.toISOString().split('T')[0];
             const isTodayDate = d.toDateString() === today.toDateString();
-            const formattedDate = d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
-            const fullDateDisplay = d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+            const formattedDate = formatDateLocale(d, { dateFormat: 'DD MMM YYYY' });
+            const fullDateDisplay = (() => {
+                try {
+                    return new Intl.DateTimeFormat(activeLocale || 'en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: activeTimezone || 'Asia/Kolkata' }).format(d);
+                } catch {
+                    return formattedDate;
+                }
+            })();
 
             return {
                 dayKey,
@@ -92,7 +102,7 @@ export default function TimetablePage() {
                 isToday: isTodayDate
             };
         });
-    }, [weekOffset]);
+    }, [weekOffset, activeLocale, activeTimezone]);
 
     const getPeriodTimeStatus = (period, dayObj) => {
         if (!dayObj?.isToday) {
@@ -271,7 +281,7 @@ export default function TimetablePage() {
 
     return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-20">
-            <PageHeader title="My Timetable" titleHindi="मेरा समय सारणी" />
+            <PageHeader title={t('timetable.title', { defaultValue: 'My Timetable' })} titleHindi="मेरा समय सारणी" />
 
             <main className="max-w-5xl mx-auto px-4 lg:px-6 py-6 space-y-6">
                 {/* View Tabs */}

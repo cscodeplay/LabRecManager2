@@ -8,9 +8,21 @@ import {
     GraduationCap, Plus, Trash2, RotateCcw, Calendar, Filter, Clock,
     Video, Mic, MicOff, VideoOff, CheckCircle, XCircle, AlertTriangle,
     Volume2, Play, Square, Cloud, HardDrive, Key, Copy, Check, ExternalLink,
-    RefreshCw, Eye, EyeOff, Server, Database, Sparkles, Zap, Cpu, CheckCircle2, CircleDot
+    RefreshCw, Eye, EyeOff, Server, Database, Sparkles, Zap, Cpu, CheckCircle2, CircleDot,
+    Globe
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { useAuthStore, useThemeStore, useLanguageStore, useVoiceStore } from '@/lib/store';
+import { SUPPORTED_LANGUAGES } from '@/lib/i18n';
+import {
+    LOCALE_PRESETS,
+    CURRENCY_CATALOG,
+    TIMEZONE_OPTIONS,
+    formatDateLocale,
+    formatTimeLocale,
+    formatCurrencyLocale,
+    formatNumberLocale
+} from '@/lib/localeUtils';
 import useSpeechSynthesis from '@/hooks/useSpeechSynthesis';
 import { authAPI, gradeScalesAPI, devicesAPI, academicYearsAPI, driveAdminAPI, googleDriveAPI, aiAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
@@ -27,15 +39,31 @@ export default function SettingsPage() {
     const confirm = useConfirm();
     const searchParams = useSearchParams();
     const { user, isAuthenticated, _hasHydrated } = useAuthStore();
+    const { t, i18n } = useTranslation('common');
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState(searchParams.get('tab') || 'profile');
     const [saving, setSaving] = useState(false);
+    const [savingRegion, setSavingRegion] = useState(false);
     const [showAvatarModal, setShowAvatarModal] = useState(false);
 
     const [profile, setProfile] = useState({ firstName: '', lastName: '', email: '', phone: '' });
     const [notifications, setNotifications] = useState({ emailNotif: true, submissionAlerts: true, gradeAlerts: true, vivaReminders: true });
     const { theme, setTheme } = useThemeStore();
-    const { language, setLanguage } = useLanguageStore();
+    const {
+        language,
+        locale,
+        currency,
+        timezone,
+        dateFormat,
+        timeFormat,
+        numberSystem,
+        paperSize,
+        firstDayOfWeek,
+        setLanguage,
+        setLocale,
+        setRegionPreferences,
+        applyLocalePreset
+    } = useLanguageStore();
     const [passwords, setPasswords] = useState({ current: '', newPass: '', confirm: '' });
     const [securityQuestion, setSecurityQuestion] = useState("What was the name of your first elementary/primary school?");
     const [securityAnswer, setSecurityAnswer] = useState('');
@@ -507,6 +535,39 @@ export default function SettingsPage() {
             toast.error(e.response?.data?.message || 'Failed to update profile');
         }
         finally { setSaving(false); }
+    };
+
+    const handleSaveRegionPrefs = async () => {
+        setSavingRegion(true);
+        try {
+            const localePrefsPayload = {
+                locale,
+                currency,
+                timezone,
+                dateFormat,
+                timeFormat,
+                numberSystem,
+                paperSize,
+                firstDayOfWeek
+            };
+            const res = await authAPI.updateProfile({
+                preferredLanguage: language,
+                localePrefs: localePrefsPayload
+            });
+            const updatedUser = res.data?.data?.user;
+            if (updatedUser) {
+                useAuthStore.getState().setAuth(
+                    { ...user, ...updatedUser, localePrefs: updatedUser.localePrefs || localePrefsPayload },
+                    useAuthStore.getState().accessToken,
+                    useAuthStore.getState().refreshToken
+                );
+            }
+            toast.success(t('settings.preferencesSaved', { defaultValue: 'Language & regional preferences saved!' }));
+        } catch (e) {
+            toast.error(e.response?.data?.message || 'Saved locally (server sync unavailable)');
+        } finally {
+            setSavingRegion(false);
+        }
     };
 
     const handleChangePassword = async () => {
@@ -1472,15 +1533,188 @@ export default function SettingsPage() {
                                                 </div>
                                             </div>
                                             <div>
-                                                <label className="label">Language</label>
+                                                <label className="label flex items-center gap-2">
+                                                    <Globe className="w-4 h-4 text-indigo-500" />
+                                                    <span>{t('language.selectLanguage', { defaultValue: 'Display Language' })}</span>
+                                                </label>
                                                 <select
                                                     className="input"
                                                     value={language}
-                                                    onChange={(e) => setLanguage(e.target.value)}
+                                                    onChange={async (e) => {
+                                                        const nextLang = e.target.value;
+                                                        setLanguage(nextLang);
+                                                        const { loadLanguageBundle } = await import('@/lib/i18n');
+                                                        if (typeof loadLanguageBundle === 'function') {
+                                                            await loadLanguageBundle(nextLang);
+                                                        }
+                                                        await i18n.changeLanguage(nextLang);
+                                                        const meta = SUPPORTED_LANGUAGES.find(l => l.code === nextLang);
+                                                        if (typeof document !== 'undefined') {
+                                                            document.documentElement.lang = nextLang;
+                                                            document.documentElement.dir = meta?.dir === 'rtl' ? 'rtl' : 'ltr';
+                                                        }
+                                                    }}
                                                 >
-                                                    <option value="en">English</option>
-                                                    <option value="hi">Hindi (हिंदी)</option>
+                                                    {SUPPORTED_LANGUAGES.map((lang) => (
+                                                        <option key={lang.code} value={lang.code}>
+                                                            {lang.nativeName} — {lang.name}{lang.dir === 'rtl' ? ' (RTL)' : ''}
+                                                        </option>
+                                                    ))}
                                                 </select>
+                                            </div>
+
+                                            {/* Regional Format & Locale Preferences */}
+                                            <div className="pt-4 border-t border-slate-200 dark:border-slate-700 space-y-4">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div>
+                                                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                                            Regional & Locale Format Preferences
+                                                        </h3>
+                                                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                                                            Customize date/time formatting, currency symbol, number grouping, timezone, and default paper size.
+                                                        </p>
+                                                    </div>
+                                                    <select
+                                                        className="input text-xs w-auto min-w-[200px]"
+                                                        value={locale}
+                                                        onChange={(e) => {
+                                                            const next = e.target.value;
+                                                            const hasPreset = LOCALE_PRESETS.some(p => p.locale === next);
+                                                            if (hasPreset) applyLocalePreset(next);
+                                                            else setLocale(next);
+                                                        }}
+                                                    >
+                                                        {LOCALE_PRESETS.map((p) => (
+                                                            <option key={p.locale} value={p.locale}>
+                                                                Preset: {p.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                                    <div>
+                                                        <label className="label text-xs">Currency</label>
+                                                        <select
+                                                            className="input text-sm"
+                                                            value={currency}
+                                                            onChange={(e) => setRegionPreferences({ currency: e.target.value })}
+                                                        >
+                                                            {Object.values(CURRENCY_CATALOG).map((c) => (
+                                                                <option key={c.code} value={c.code}>
+                                                                    {c.symbol} — {c.name}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="label text-xs">Timezone</label>
+                                                        <select
+                                                            className="input text-sm"
+                                                            value={timezone}
+                                                            onChange={(e) => setRegionPreferences({ timezone: e.target.value })}
+                                                        >
+                                                            {TIMEZONE_OPTIONS.map((tz) => (
+                                                                <option key={tz.value} value={tz.value}>
+                                                                    {tz.label}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="label text-xs">Date Format</label>
+                                                        <select
+                                                            className="input text-sm"
+                                                            value={dateFormat}
+                                                            onChange={(e) => setRegionPreferences({ dateFormat: e.target.value })}
+                                                        >
+                                                            <option value="auto">Locale Default (Auto)</option>
+                                                            <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+                                                            <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+                                                            <option value="YYYY-MM-DD">YYYY-MM-DD (ISO)</option>
+                                                            <option value="DD MMM YYYY">DD MMM YYYY</option>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="label text-xs">Time Format</label>
+                                                        <select
+                                                            className="input text-sm"
+                                                            value={timeFormat}
+                                                            onChange={(e) => setRegionPreferences({ timeFormat: e.target.value })}
+                                                        >
+                                                            <option value="12h">12-hour (AM/PM)</option>
+                                                            <option value="24h">24-hour (00:00)</option>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="label text-xs">Number Grouping</label>
+                                                        <select
+                                                            className="input text-sm"
+                                                            value={numberSystem}
+                                                            onChange={(e) => setRegionPreferences({ numberSystem: e.target.value })}
+                                                        >
+                                                            <option value="en-IN">Indian (1,00,000)</option>
+                                                            <option value="en-US">International (100,000)</option>
+                                                            <option value="en-GB">UK (100,000)</option>
+                                                            <option value="fr-FR">European (100 000)</option>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="label text-xs">Paper Size & Week Start</label>
+                                                        <div className="grid grid-cols-2 gap-2">
+                                                            <select
+                                                                className="input text-sm"
+                                                                value={paperSize}
+                                                                onChange={(e) => setRegionPreferences({ paperSize: e.target.value })}
+                                                            >
+                                                                <option value="A4">A4</option>
+                                                                <option value="Letter">Letter</option>
+                                                                <option value="Legal">Legal</option>
+                                                            </select>
+                                                            <select
+                                                                className="input text-sm"
+                                                                value={String(firstDayOfWeek)}
+                                                                onChange={(e) => setRegionPreferences({ firstDayOfWeek: Number(e.target.value) })}
+                                                            >
+                                                                <option value="1">Mon</option>
+                                                                <option value="0">Sun</option>
+                                                                <option value="6">Sat</option>
+                                                            </select>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Live Preview Box */}
+                                                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                                                    <div>
+                                                        <span className="block text-slate-400">Date</span>
+                                                        <span className="font-semibold text-slate-800 dark:text-slate-100">{formatDateLocale(new Date())}</span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="block text-slate-400">Time</span>
+                                                        <span className="font-semibold text-slate-800 dark:text-slate-100">{formatTimeLocale(new Date())}</span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="block text-slate-400">Number</span>
+                                                        <span className="font-semibold text-slate-800 dark:text-slate-100">{formatNumberLocale(1234567.89)}</span>
+                                                    </div>
+                                                    <div>
+                                                        <span className="block text-slate-400">Currency</span>
+                                                        <span className="font-semibold text-slate-800 dark:text-slate-100">{formatCurrencyLocale(125000)}</span>
+                                                    </div>
+                                                </div>
+
+                                                <div className="flex justify-end">
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleSaveRegionPrefs}
+                                                        disabled={savingRegion}
+                                                        className="btn btn-primary text-sm"
+                                                    >
+                                                        <Save className="w-4 h-4" />
+                                                        {savingRegion ? 'Saving...' : 'Save Language & Region Preferences'}
+                                                    </button>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>

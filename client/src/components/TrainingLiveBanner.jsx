@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Clock, Radio, Video, Calendar, AlertTriangle, ChevronRight, User, Sparkles } from 'lucide-react';
+import { formatDateTime } from '@/lib/dateUtils';
 
 /**
  * Calculates live remaining time between now and target date in months, days, hours, min, sec format.
@@ -105,18 +106,8 @@ export default function TrainingLiveBanner({
 
     const formattedLectureDate = useMemo(() => {
         if (!lectureInfo?.scheduledAt) return null;
-        try {
-            const d = new Date(lectureInfo.scheduledAt);
-            return d.toLocaleDateString(undefined, {
-                weekday: 'short',
-                month: 'short',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-        } catch {
-            return null;
-        }
+        const formatted = formatDateTime(lectureInfo.scheduledAt);
+        return formatted === 'N/A' ? null : formatted;
     }, [lectureInfo?.scheduledAt]);
 
     const handleJoinMeeting = () => {
@@ -251,7 +242,7 @@ export default function TrainingLiveBanner({
                                 )}
                             </div>
                             <div className="text-xs text-slate-400 mt-0.5">
-                                Target Date: <strong className="text-slate-200">{new Date(dueDate).toLocaleString()}</strong>
+                                Target Date: <strong className="text-slate-200">{formatDateTime(dueDate)}</strong>
                             </div>
                         </div>
                     </div>

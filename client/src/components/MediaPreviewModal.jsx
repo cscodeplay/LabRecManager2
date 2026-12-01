@@ -11,6 +11,7 @@ import * as xlsx from 'xlsx';
 import JSZip from 'jszip';
 import { googleDriveAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDate } from '@/lib/dateUtils';
 import SpreadsheetViewer from './SpreadsheetViewer';
 import DocxViewer from './DocxViewer';
 
@@ -331,7 +332,7 @@ export default function MediaPreviewModal({
                                     {category}
                                 </span>
                                 <span>{formatBytes(file.size)}</span>
-                                {file.modifiedTime && <span>• {new Date(file.modifiedTime).toLocaleDateString()}</span>}
+                                {file.modifiedTime && <span>• {formatDate(file.modifiedTime)}</span>}
                             </div>
                         </div>
                     </div>

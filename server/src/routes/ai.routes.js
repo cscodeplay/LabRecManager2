@@ -979,6 +979,121 @@ STRICT OUTPUT JSON SCHEMA:
     }
 }));
 
+/**
+ * @route   POST /api/ai/office-copilot
+ * @desc    AI Academic & Office Copilot for Word (LabDocs) and PowerPoint (LabSlides)
+ * @access  Private
+ */
+router.post('/office-copilot', authenticate, asyncHandler(async (req, res) => {
+    const {
+        docType = 'word',
+        mode = 'custom',
+        prompt = '',
+        context = {}
+    } = req.body;
+
+    if (!prompt.trim() && mode === 'custom') {
+        return res.status(400).json({ success: false, message: 'Prompt instruction is required' });
+    }
+
+    const schoolId = req.user?.schoolId || null;
+    const [school, classes] = await Promise.all([
+        schoolId ? prisma.school.findUnique({ where: { id: schoolId }, select: { name: true, code: true, boardAffiliation: true } }).catch(() => null) : null,
+        context.classId
+            ? prisma.class.findUnique({ where: { id: context.classId }, select: { id: true, name: true, gradeLevel: true, stream: true } }).catch(() => null)
+            : null
+    ]);
+
+    const schoolLabel = school ? `${school.name}${school.boardAffiliation ? ` (${school.boardAffiliation})` : ''}` : 'Academic Institution';
+    const classLabel = classes ? `${classes.name}${classes.stream ? ` - ${classes.stream}` : ''}` : (context.className || 'General Class');
+
+    const isSlides = docType === 'presentation' || docType === 'slides';
+
+    const systemPrompt = isSlides
+        ? `You are LabSlides AI, an expert classroom presentation architect for ${schoolLabel}.
+Generate structured presentation slides matching this STRICT JSON schema:
+{
+  "title": "Deck Title",
+  "summary": "Brief summary of generated slides",
+  "slides": [
+    {
+      "id": "slide_ai_1",
+      "title": "Clear Slide Title",
+      "subtitle": "Concise Subtitle",
+      "layout": "title" | "bullets" | "two_col" | "formula" | "blank",
+      "bgColor": "#0f172a",
+      "textColor": "#f8fafc",
+      "notes": "Speaker notes for the instructor",
+      "elements": [
+        { "id": "el_1", "type": "text", "header": "Optional Column Header", "content": "• Bullet line 1\\n• Bullet line 2", "formula": "Optional LaTeX if formula layout" }
+      ]
+    }
+  ]
+}
+Mode: ${mode}. Class Context: ${classLabel}. Existing Slide Title: ${context.slideTitle || 'None'}.
+Ensure clean bullet points, accurate STEM/school formulas (use LaTeX in "formula" when layout="formula"), and concise presenter notes.`
+        : `You are LabDocs AI, an academic and school-office documentation assistant for ${schoolLabel}.
+Generate clean, semantic HTML ready to insert or load into a Word editor (NO markdown code fences, use semantic tags: <h1>, <h2>, <h3>, <p>, <ul>, <li>, <ol>, <table><thead><tr><th>...</th></tr></thead><tbody>...</tbody></table>, <strong>, <em>).
+Return STRICT JSON:
+{
+  "suggestedTitle": "Document Title",
+  "summary": "1-sentence description",
+  "html": "<h1>...</h1><p>...</p>"
+}
+Mode: ${mode}. Class Context: ${classLabel}. Existing Document Excerpt: ${String(context.plainText || '').slice(0, 600)}.`;
+
+    try {
+        const userMessage = prompt.trim() || `Generate a professional school ${mode.replace(/_/g, ' ')} for ${classLabel}.`;
+        const aiResponse = await aiService.executeChatCompletion({
+            messages: [{ role: 'user', content: userMessage }],
+            systemPrompt,
+            preferredProvider: 'gemini',
+            temperature: 0.25,
+            jsonMode: true
+        });
+
+        const rawText = aiResponse.text || aiResponse.content || '';
+        const cleanJson = rawText.replace(/^```json/i, '').replace(/```$/i, '').trim();
+        let parsed = null;
+        try {
+            parsed = JSON.parse(cleanJson);
+        } catch {
+            parsed = isSlides
+                ? {
+                      title: 'AI Generated Slides',
+                      summary: 'Generated slide content',
+                      slides: [{
+                          id: `slide_ai_${Date.now()}`,
+                          title: context.slideTitle || 'Topic Overview',
+                          subtitle: classLabel,
+                          layout: 'bullets',
+                          bgColor: '#0f172a',
+                          textColor: '#f8fafc',
+                          notes: rawText,
+                          elements: [{ id: `el_${Date.now()}`, type: 'text', content: rawText }]
+                      }]
+                  }
+                : {
+                      suggestedTitle: context.title || 'AI Academic Document',
+                      summary: 'Generated content',
+                      html: `<div>${rawText.replace(/\n/g, '<br/>')}</div>`
+                  };
+        }
+
+        res.json({
+            success: true,
+            provider: aiResponse.provider || 'gemini',
+            data: parsed
+        });
+    } catch (err) {
+        console.error('[OfficeCopilot Error]:', err.message);
+        res.status(502).json({
+            success: false,
+            message: err.message || 'AI Copilot could not process request'
+        });
+    }
+}));
+
 module.exports = router;
 
 

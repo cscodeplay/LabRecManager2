@@ -121,7 +121,25 @@
     "upload": "ଅପଲୋଡ୍ କରନ୍ତୁ",
     "view": "ଦର୍ଶନ",
     "viewAll": "ସବୁ ଦେଖନ୍ତୁ",
-    "yes": "ହଁ"
+    "yes": "ହଁ",
+    "export": "ରପ୍ତାନି",
+    "import": "ଆମଦାନୀ",
+    "print": "ପ୍ରିଣ୍ଟ୍",
+    "share": "ସେୟାର୍ କରନ୍ତୁ",
+    "refresh": "ରିଫ୍ରେସ୍",
+    "reset": "ରିସେଟ୍",
+    "saveChanges": "ପରିବର୍ତ୍ତନ ସଞ୍ଚୟ କରନ୍ତୁ",
+    "create": "ତିଆରି କରନ୍ତୁ",
+    "update": "ଅପଡେଟ୍",
+    "preview": "ପୂର୍ବାବଲୋକନ",
+    "clear": "ସଫା କରନ୍ତୁ",
+    "apply": "ପ୍ରୟୋଗ କରନ୍ତୁ",
+    "default": "ଡିଫଲ୍ଟ",
+    "none": "କିଛି ନାହିଁ",
+    "currency": "ମୁଦ୍ରା",
+    "timezone": "ସମୟ କ୍ଷେତ୍ର",
+    "language": "ଭାଷା",
+    "paperSize": "କାଗଜ ଆକାର"
   },
   "dashboard": {
     "activeLabs": "ସକ୍ରିୟ ଲ୍ୟାବଗୁଡ଼ିକ",
@@ -136,12 +154,12 @@
     "class": "ଶ୍ରେଣୀ",
     "completed": "ସମାପ୍ତ ହୋଇଛି",
     "createAssignment": "ଆସାଇନମେଣ୍ଟ ତିଆରି କରନ୍ତୁ",
-    "daysLeft": "{{ଦିନ}}ଦିନ {{ଘଣ୍ଟା}}ଘଣ୍ଟା ବାକି ଅଛି",
+    "daysLeft": "{{days}} ଦିନ {{hours}} ଘଣ୍ଟା ବାକି ଅଛି",
     "dueSoon": "ଶୀଘ୍ର ଧାର୍ଯ୍ୟ ହେବ!",
     "gradeSubmissions": "ଗ୍ରେଡ୍ ଦାଖଲଗୁଡ଼ିକ",
     "graded": "ଗ୍ରେଡ୍ ଦିଆଯାଇଛି",
     "group": "ଗୋଷ୍ଠୀ",
-    "hoursLeft": "{{ଘଣ୍ଟା}}ଘଣ୍ଟା ବାକି ଅଛି",
+    "hoursLeft": "{{hours}} ଘଣ୍ଟା ବାକି ଅଛି",
     "importStudents": "ଛାତ୍ରମାନଙ୍କୁ ଆମଦାନି କରନ୍ତୁ",
     "labActivities": "ତୁମର ପରୀକ୍ଷାଗାର କାର୍ଯ୍ୟକଳାପ ସହିତ କ’ଣ ଘଟୁଛି ତାହା ଏଠାରେ ଅଛି।",
     "lastUpdated": "ଶେଷଥର ଅପଡେଟ୍‌ କରାଗଲା",
@@ -170,7 +188,7 @@
     "viewAssignments": "ଆସାଇନମେଣ୍ଟ ଦେଖନ୍ତୁ",
     "viewGrades": "ଗ୍ରେଡ୍ ଦେଖନ୍ତୁ",
     "viewStudents": "ବିଦ୍ୟାର୍ଥୀମାନଙ୍କୁ ଦେଖନ୍ତୁ",
-    "welcomeBack": "ସ୍ୱାଗତ, {{ନାମ}}!"
+    "welcomeBack": "ପୁନଃ ସ୍ୱାଗତ, {{name}}!"
   },
   "grades": {
     "after": "ପରେ",
@@ -262,7 +280,7 @@
     "assignments": "ଆସାଇନମେଣ୍ଟଗୁଡ଼ିକ",
     "classes": "କ୍ଲାସଗୁଡ଼ିକ",
     "dashboard": "ଡ୍ୟାସବୋର୍ଡ",
-    "documents": "ଡକ୍ୟୁମେଣ୍ଟଗୁଡିକ",
+    "documents": "ଅଫିସ୍ ସୁଟ୍",
     "grades": "ଗ୍ରେଡ୍‌ଗୁଡ଼ିକ",
     "labsPCs": "ଲ୍ୟାବ୍ ଏବଂ ପିସି",
     "liveBoard": "ଲାଇଭ୍ ବୋର୍ଡ",
@@ -282,9 +300,55 @@
     "sharedDocs": "ସେୟାର୍‌ ହୋଇଥିବା ଡକସ୍‌",
     "tickets": "ଟିକେଟ୍",
     "viva": "ଭିଭା",
-    "whiteboard": "ହ୍ୱାଇଟ୍‌ବୋର୍ଡ"
+    "whiteboard": "ହ୍ୱାଇଟ୍‌ବୋର୍ଡ",
+    "attendance": "ଉପସ୍ଥାନ",
+    "users": "ବ୍ୟବହାରକାରୀ",
+    "practiceIde": "ଅଭ୍ୟାସ IDE",
+    "labs": "ଲ୍ୟାବ୍ ଏବଂ ହାର୍ଡୱେର",
+    "training": "ତାଲିମ",
+    "meetings": "ବୈଠକ ଏବଂ ସହଯୋଗ",
+    "quizzes": "କୁଇଜ୍",
+    "studentProgress": "ଛାତ୍ର ପ୍ରଗତି",
+    "operationsAudit": "ପରିଚାଳନା ଏବଂ ଅଡିଟ୍",
+    "notes": "ନୋଟ୍ସ",
+    "rolesAccess": "ଭୂମିକା ଏବଂ ପ୍ରବେଶ",
+    "plans": "ଯୋଜନା",
+    "teaching": "ଶିକ୍ଷାଦାନ",
+    "submissions": "ଦାଖଲ",
+    "storage": "ଷ୍ଟୋରେଜ୍",
+    "timetable": "ସମୟ ସାରଣୀ",
+    "calendar": "କ୍ୟାଲେଣ୍ଡର",
+    "myTimetable": "ମୋର ସମୟ ସାରଣୀ",
+    "teachingDashboard": "ଶିକ୍ଷାଦାନ",
+    "lecturePlans": "ଲେକ୍ଚର ପ୍ଲାନ୍"
   },
   "sidebar": {
     "unifiedLabRecords": "ୟୁନିଫାଏଡ୍ ଲ୍ୟାବ୍ ରେକର୍ଡସ୍"
+  },
+  "settings": {
+    "title": "ସେଟିଂସ୍",
+    "profile": "ପ୍ରୋଫାଇଲ୍",
+    "devices": "ଉପକରଣଗୁଡ଼ିକ",
+    "voice": "AI ଶିକ୍ଷକ ସ୍ୱର",
+    "notifications": "ବିଜ୍ଞପ୍ତି",
+    "appearance": "ଦୃଶ୍ୟ",
+    "security": "ସୁରକ୍ଷା",
+    "regional": "ଅଞ୍ଚଳ",
+    "displayLanguage": "ପ୍ରଦର୍ଶନ ଭାଷା",
+    "regionalPreset": "ଆଞ୍ଚଳିକ ଫର୍ମାଟ୍ ପ୍ରିସେଟ୍",
+    "livePreview": "ଲାଇଭ୍ ଫର୍ମାଟ୍ ପୂର୍ବାବଲୋକନ",
+    "preferencesSaved": "ଭାଷା ଏବଂ ଆଞ୍ଚଳିକ ପସନ୍ଦ ସଞ୍ଚିତ ହୋଇଛି!",
+    "theme": "ଥିମ୍",
+    "light": "ଲାଇଟ୍",
+    "dark": "ଡାର୍କ୍",
+    "system": "ସିଷ୍ଟମ୍"
+  },
+  "validation": {
+    "required": "ଏହି କ୍ଷେତ୍ର ଆବଶ୍ୟକ",
+    "invalidEmail": "ଦୟାକରି ଏକ ବୈଧ ଇମେଲ୍ ପ୍ରବେଶ କରନ୍ତୁ"
+  },
+  "chrome": {
+    "searchPlaceholder": "ଲ୍ୟାବ୍, ଡକ୍ସ, ଆସାଇନମେଣ୍ଟ, ବ୍ୟବହାରକାରୀ ଖୋଜନ୍ତୁ...",
+    "readOnlyBanner": "ଐତିହାସିକ ଅଧିବେଶନ (କେବଳ ପଠନୀୟ)"
   }
 }

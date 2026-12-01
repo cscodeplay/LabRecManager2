@@ -10,10 +10,42 @@ import QRCode from 'qrcode';
 import JSZip from 'jszip';
 import toast from 'react-hot-toast';
 import { DOMAIN_SHAPES } from './DomainShapeLibrary';
-import { getAnchorPoint, getConnectorPath } from './ConnectorLine';
+import { getAnchorPoint, getConnectorPath, getConnectorArrowAngle } from './ConnectorLine';
 import katex from 'katex';
 import html2canvas from 'html2canvas';
 import { render3DObjectSVG } from './Whiteboard3DObject';
+
+const resolveExportLineSegment = (shape) => {
+    const sx = Number.isFinite(shape.startX) ? shape.startX : 0;
+    const sy = Number.isFinite(shape.startY) ? shape.startY : 0;
+    const ex = Number.isFinite(shape.endX) ? shape.endX : (shape.width || 0);
+    const ey = Number.isFinite(shape.endY) ? shape.endY : (shape.height || 0);
+    return {
+        x1: (shape.x || 0) + sx,
+        y1: (shape.y || 0) + sy,
+        x2: (shape.x || 0) + ex,
+        y2: (shape.y || 0) + ey
+    };
+};
+
+const getArrowheadPoints = (x, y, angleDeg, size = 12) => {
+    const rad = (angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const baseX = x - size * cos;
+    const baseY = y - size * sin;
+    const half = size * 0.5;
+    return [
+        { x, y },
+        { x: baseX - half * sin, y: baseY + half * cos },
+        { x: baseX + half * sin, y: baseY - half * cos }
+    ];
+};
+
+const escapeXml = (str = '') => String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 
 export default function WhiteboardExportModal({
     isOpen,
@@ -113,8 +145,10 @@ export default function WhiteboardExportModal({
         const currentShapes = whiteboardData.pageShapeObjects?.[currentPage] || [];
         const currentTexts = whiteboardData.pageTextObjects?.[currentPage] || [];
         const currentImages = whiteboardData.pageImageObjects?.[currentPage] || [];
-        const pageBg = whiteboardData.pageBackgrounds?.[currentPage] || { color: '#ffffff' };
+        const current3DObjects = whiteboardData.page3DObjects?.[currentPage] || [];
+        const pageBg = whiteboardData.pageBackgrounds?.[currentPage] || { color: '#ffffff', pattern: 'plain' };
         const bgColor = pageBg.color || '#ffffff';
+        const bgPattern = pageBg.pattern || 'plain';
 
         // Freehand drawing layer
         const freehandDataUrl = canvas ? canvas.toDataURL('image/png') : '';
@@ -164,14 +198,37 @@ export default function WhiteboardExportModal({
                     pts.push(`${cx + r * Math.cos(angle)},${cy + r * Math.sin(angle)}`);
                 }
                 return `<polygon points="${pts.join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" ${rot} />`;
+            } else if (s.type === 'pentagon') {
+                const cx = s.x + (s.width || 120) / 2;
+                const cy = s.y + (s.height || 120) / 2;
+                const rx = (s.width || 120) / 2;
+                const ry = (s.height || 120) / 2;
+                const pts = Array.from({ length: 5 }, (_, i) => {
+                    const angle = (i * 2 * Math.PI) / 5 - Math.PI / 2;
+                    return `${cx + rx * Math.cos(angle)},${cy + ry * Math.sin(angle)}`;
+                }).join(' ');
+                return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" ${rot} />`;
             } else if (s.type === 'hexagon') {
                 const pts = `${s.x + s.width*0.25},${s.y} ${s.x + s.width*0.75},${s.y} ${s.x + s.width},${s.y + s.height*0.5} ${s.x + s.width*0.75},${s.y + s.height} ${s.x + s.width*0.25},${s.y + s.height} ${s.x},${s.y + s.height*0.5}`;
                 return `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" ${rot} />`;
             } else if (s.type === 'cloud') {
                 return `<path d="M ${s.x + s.width*0.2} ${s.y + s.height*0.7} C ${s.x + s.width*0.05} ${s.y + s.height*0.7} ${s.x + s.width*0.05} ${s.y + s.height*0.45} ${s.x + s.width*0.2} ${s.y + s.height*0.4} C ${s.x + s.width*0.15} ${s.y + s.height*0.15} ${s.x + s.width*0.45} ${s.y + s.height*0.1} ${s.x + s.width*0.5} ${s.y + s.height*0.3} C ${s.x + s.width*0.6} ${s.y + s.height*0.15} ${s.x + s.width*0.85} ${s.y + s.height*0.2} ${s.x + s.width*0.85} ${s.y + s.height*0.4} C ${s.x + s.width*0.98} ${s.y + s.height*0.45} ${s.x + s.width*0.98} ${s.y + s.height*0.7} ${s.x + s.width*0.8} ${s.y + s.height*0.7} Z" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" ${rot} />`;
             } else if (s.type === 'line' || s.type === 'arrow' || s.type === 'double_arrow' || s.type === 'dashed_line') {
-                const dash = s.type === 'dashed_line' ? 'stroke-dasharray="6,6"' : '';
-                return `<line x1="${s.x}" y1="${s.y}" x2="${s.x + s.width}" y2="${s.y + s.height}" stroke="${stroke}" stroke-width="${sw}" ${dash} ${rot} />`;
+                const { x1, y1, x2, y2 } = resolveExportLineSegment(s);
+                const dashStyle = s.type === 'dashed_line' || s.strokeStyle === 'dashed'
+                    ? 'stroke-dasharray="8,6"'
+                    : s.strokeStyle === 'dotted'
+                        ? 'stroke-dasharray="2,4"'
+                        : '';
+                const angleDeg = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+                const headSize = Math.max(10, sw * 4);
+                const endHead = (s.type === 'arrow' || s.type === 'double_arrow')
+                    ? `<polygon points="${getArrowheadPoints(x2, y2, angleDeg, headSize).map(p => `${p.x},${p.y}`).join(' ')}" fill="${stroke}" />`
+                    : '';
+                const startHead = s.type === 'double_arrow'
+                    ? `<polygon points="${getArrowheadPoints(x1, y1, angleDeg + 180, headSize).map(p => `${p.x},${p.y}`).join(' ')}" fill="${stroke}" />`
+                    : '';
+                return `<g ${rot}><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" ${dashStyle} />${endHead}${startHead}</g>`;
             } else if (s.type === 'equation') {
                 const mathHtml = katex.renderToString(s.latex || '', { displayMode: true, throwOnError: false });
                 return `
@@ -194,25 +251,44 @@ export default function WhiteboardExportModal({
         }).join('\n    ');
 
         // Serialized Connectors
+        const allConnectables = [...currentShapes, ...currentImages, ...currentTexts, ...current3DObjects];
         const connectorsSVG = currentShapes.filter(s => s.type === 'connector').map(conn => {
-            const src = currentShapes.find(s => s.id === conn.sourceId) || currentImages.find(i => i.id === conn.sourceId);
-            const tgt = currentShapes.find(s => s.id === conn.targetId) || currentImages.find(i => i.id === conn.targetId);
-            const pt1 = src ? getAnchorPoint(src, conn.sourceAnchor || 'center') : (conn.sourcePoint || { x: 0, y: 0 });
-            const pt2 = tgt ? getAnchorPoint(tgt, conn.targetAnchor || 'center') : (conn.targetPoint || { x: 100, y: 100 });
-            const pathD = getConnectorPath(pt1, pt2, conn.pathType || 'curved', conn.waypoint, conn.sourceAnchor, conn.targetAnchor);
-            const dash = conn.strokeStyle === 'dashed' ? 'stroke-dasharray="6,6"' : conn.strokeStyle === 'dotted' ? 'stroke-dasharray="2,4"' : '';
-            return `<path d="${pathD}" fill="none" stroke="${conn.color || '#2563eb'}" stroke-width="${conn.strokeWidth || 2}" ${dash} marker-end="url(#arrowhead)" />`;
+            const src = conn.sourceId ? allConnectables.find(o => o.id === conn.sourceId) : null;
+            const tgt = conn.targetId ? allConnectables.find(o => o.id === conn.targetId) : null;
+            const fallbackStart = conn.sourcePoint || (Number.isFinite(conn.startX) && Number.isFinite(conn.startY) ? { x: conn.startX, y: conn.startY } : { x: 0, y: 0 });
+            const fallbackEnd = conn.targetPoint || (Number.isFinite(conn.endX) && Number.isFinite(conn.endY) ? { x: conn.endX, y: conn.endY } : { x: 100, y: 100 });
+            const pt1 = src ? getAnchorPoint(src, conn.sourceAnchor || 'auto', fallbackEnd) : fallbackStart;
+            const pt2 = tgt ? getAnchorPoint(tgt, conn.targetAnchor || 'auto', pt1) : fallbackEnd;
+            const pathType = conn.connectorType || conn.pathType || 'curved';
+            const pathD = getConnectorPath(pt1, pt2, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, src, tgt);
+            const connColor = conn.color || '#2563eb';
+            const style = conn.strokeStyle || conn.borderStyle;
+            const dash = style === 'dashed' ? 'stroke-dasharray="6,6"' : style === 'dotted' ? 'stroke-dasharray="2,4"' : '';
+            const headSize = Math.max(10, (conn.strokeWidth || 2) * 4);
+            const endArrowType = conn.endArrow || conn.targetMarker || 'arrow';
+            const startArrowType = conn.startArrow || conn.sourceMarker || (conn.arrowType === 'double' ? 'arrow' : 'none');
+            let arrowheadsSvg = '';
+            if (endArrowType !== 'none') {
+                const endAngle = getConnectorArrowAngle('target', pt1, pt2, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, src, tgt);
+                arrowheadsSvg += `<polygon points="${getArrowheadPoints(pt2.x, pt2.y, endAngle, headSize).map(p => `${p.x},${p.y}`).join(' ')}" fill="${connColor}" />`;
+            }
+            if (startArrowType && startArrowType !== 'none') {
+                const startAngle = getConnectorArrowAngle('source', pt1, pt2, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, src, tgt);
+                arrowheadsSvg += `<polygon points="${getArrowheadPoints(pt1.x, pt1.y, startAngle, headSize).map(p => `${p.x},${p.y}`).join(' ')}" fill="${connColor}" />`;
+            }
+            return `<g><path d="${pathD}" fill="none" stroke="${connColor}" stroke-width="${conn.strokeWidth || 2}" ${dash} />${arrowheadsSvg}</g>`;
         }).join('\n    ');
 
         // Serialized 3D Objects
-        const current3DObjects = whiteboardData.page3DObjects?.[currentPage] || [];
         const objects3DSVG = current3DObjects.map(obj => {
-            const rot = obj.rotation ? `transform="rotate(${obj.rotation} ${obj.x + (obj.width || 220)/2} ${obj.y + (obj.height || 220)/2})"` : '';
+            const w3 = obj.width || 220;
+            const h3 = obj.height || 220;
+            const transformStr = `translate(${obj.x || 0}, ${obj.y || 0})${obj.rotation ? ` rotate(${obj.rotation} ${w3 / 2} ${h3 / 2})` : ''}`;
             const svgContent = render3DObjectSVG(obj);
             if (!svgContent) return '';
             const innerSvg = svgContent.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
             return `
-    <g transform="translate(${obj.x || 0}, ${obj.y || 0})" ${rot}>
+    <g transform="${transformStr}">
         ${innerSvg}
     </g>`;
         }).join('\n');
@@ -220,7 +296,9 @@ export default function WhiteboardExportModal({
         // Serialized Graph Objects
         const currentGraphObjects = (whiteboardData.pageGraphObjects?.[currentPage] || []).filter(Boolean);
         const graphsSVG = currentGraphObjects.map(graph => {
-            const rot = graph.rotation ? `transform="rotate(${graph.rotation} ${graph.x + (graph.width || 760)/2} ${graph.y + (graph.height || 480)/2})"` : '';
+            const gw = graph.width || 760;
+            const gh = graph.height || 480;
+            const transformStr = `translate(${graph.x || 0}, ${graph.y || 0})${graph.rotation ? ` rotate(${graph.rotation} ${gw / 2} ${gh / 2})` : ''}`;
             const domGraphSvg = document.querySelector(`[data-graph-id="${graph.id}"] svg`);
             let innerSvg = '';
             if (domGraphSvg) {
@@ -229,24 +307,33 @@ export default function WhiteboardExportModal({
                 innerSvg = str.replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
             }
             return `
-    <g transform="translate(${graph.x || 0}, ${graph.y || 0})" ${rot}>
+    <g transform="${transformStr}">
         ${innerSvg}
     </g>`;
         }).join('\n');
 
         // Serialized Text Elements
         const textsSVG = currentTexts.map(t => {
-            const rot = t.rotation ? `transform="rotate(${t.rotation} ${t.x + (t.width || 120)/2} ${t.y + (t.height || 30)/2})"` : '';
+            const tw = t.width || 120;
+            const th = t.height || 30;
+            const rot = t.rotation ? `transform="rotate(${t.rotation} ${t.x + tw/2} ${t.y + th/2})"` : '';
             const hasBg = t.bgColor && t.bgColor !== 'transparent';
             const hasBorder = (t.borderWidth || 0) > 0;
             const bgRect = (hasBg || hasBorder) 
-                ? `<rect x="${t.x}" y="${t.y}" width="${t.width || 120}" height="${t.height || 30}" fill="${hasBg ? t.bgColor : 'none'}" stroke="${hasBorder ? (t.borderColor || '#3b82f6') : 'none'}" stroke-width="${hasBorder ? t.borderWidth : 0}" stroke-dasharray="${t.borderStyle === 'dashed' ? '6,6' : t.borderStyle === 'dotted' ? '3,3' : 'none'}" rx="${t.borderRadius || (hasBg ? 4 : 0)}" ${rot} />`
+                ? `<rect x="${t.x}" y="${t.y}" width="${tw}" height="${th}" fill="${hasBg ? t.bgColor : 'none'}" stroke="${hasBorder ? (t.borderColor || '#3b82f6') : 'none'}" stroke-width="${hasBorder ? t.borderWidth : 0}" stroke-dasharray="${t.borderStyle === 'dashed' ? '6,6' : t.borderStyle === 'dotted' ? '3,3' : 'none'}" rx="${t.borderRadius || (hasBg ? 4 : 0)}" ${rot} />`
                 : '';
-            const cleanText = (t.text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const fontSize = t.fontSize || 20;
+            const lineHeight = fontSize * 1.3;
+            const align = t.textAlign || 'left';
+            const textAnchor = align === 'center' ? 'middle' : align === 'right' ? 'end' : 'start';
+            const textX = align === 'center' ? t.x + tw / 2 : align === 'right' ? t.x + tw - 8 : t.x + 8;
+            const tspans = (t.text || '').split('\n').map((line, idx) =>
+                `<tspan x="${textX}" dy="${idx === 0 ? 0 : lineHeight}">${escapeXml(line) || ' '}</tspan>`
+            ).join('');
             return `
     ${bgRect}
-    <text x="${t.x + 8}" y="${t.y + (t.fontSize || 20)}" font-size="${t.fontSize || 20}" font-family="${t.fontFamily || 'sans-serif'}" font-weight="${t.fontWeight || 'normal'}" font-style="${t.fontStyle || 'normal'}" fill="${t.color || '#000000'}" ${rot}>
-        ${cleanText}
+    <text x="${textX}" y="${t.y + fontSize + 4}" text-anchor="${textAnchor}" font-size="${fontSize}" font-family="${t.fontFamily || 'sans-serif'}" font-weight="${t.fontWeight || 'normal'}" font-style="${t.fontStyle || 'normal'}" fill="${t.color || '#000000'}" ${rot}>
+        ${tspans}
     </text>`;
         }).join('\n');
 
@@ -261,18 +348,40 @@ export default function WhiteboardExportModal({
     ${borderSvg}`;
         }).join('\n');
 
+        const supportedPatterns = new Set(['grid', 'dotted', 'lined', 'graph', 'music']);
+        const patternOverlaySvg = supportedPatterns.has(bgPattern)
+            ? `<rect width="${w}" height="${h}" fill="url(#export_${bgPattern})" />`
+            : '';
+
         return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
     <defs>
-        <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" fill="#2563eb" />
-        </marker>
+        <pattern id="export_grid" width="25" height="25" patternUnits="userSpaceOnUse">
+            <path d="M 25 0 L 0 0 0 25" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="1" />
+        </pattern>
+        <pattern id="export_dotted" width="20" height="20" patternUnits="userSpaceOnUse">
+            <circle cx="1.5" cy="1.5" r="1.5" fill="rgba(148,163,184,0.65)" />
+        </pattern>
+        <pattern id="export_lined" width="${w}" height="25" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="24.5" x2="${w}" y2="24.5" stroke="rgba(148,163,184,0.4)" stroke-width="1" />
+        </pattern>
+        <pattern id="export_graph" width="100" height="100" patternUnits="userSpaceOnUse">
+            <path d="M 20 0 L 20 100 M 40 0 L 40 100 M 60 0 L 60 100 M 80 0 L 80 100 M 0 20 L 100 20 M 0 40 L 100 40 M 0 60 L 100 60 M 0 80 L 100 80" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="0.5" />
+            <path d="M 100 0 L 0 0 0 100" fill="none" stroke="rgba(148,163,184,0.45)" stroke-width="1" />
+        </pattern>
+        <pattern id="export_music" width="${w}" height="40" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="8" x2="${w}" y2="8" stroke="rgba(148,163,184,0.5)" stroke-width="1" />
+            <line x1="0" y1="16" x2="${w}" y2="16" stroke="rgba(148,163,184,0.5)" stroke-width="1" />
+            <line x1="0" y1="24" x2="${w}" y2="24" stroke="rgba(148,163,184,0.5)" stroke-width="1" />
+            <line x1="0" y1="32" x2="${w}" y2="32" stroke="rgba(148,163,184,0.5)" stroke-width="1" />
+        </pattern>
         <style>
             @import url('https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css');
         </style>
     </defs>
     <!-- Background Canvas -->
     <rect width="${w}" height="${h}" fill="${bgColor}" />
+    ${patternOverlaySvg}
     <!-- Freehand Drawing Layer -->
     ${freehandDataUrl ? `<image href="${freehandDataUrl}" width="${w}" height="${h}" />` : ''}
     <!-- Shapes Layer -->
@@ -293,7 +402,7 @@ export default function WhiteboardExportModal({
     // ─────────────────────────────────────────────────────────────────
     // Direct Composite Canvas Generator for High-Res PNG / JPEG / PDF / IWB
     // ─────────────────────────────────────────────────────────────────
-    const generateCompositeCanvas = async () => {
+    const generateCompositeCanvas = async (targetPage = currentPage) => {
         const canvas = canvasRef?.current;
         const w = canvas ? canvas.width : 1920;
         const h = canvas ? canvas.height : 1080;
@@ -304,7 +413,7 @@ export default function WhiteboardExportModal({
         const ctx = exportCanvas.getContext('2d', { willReadFrequently: true });
 
         // 1. Draw page background color & pattern
-        const pageBg = whiteboardData.pageBackgrounds?.[currentPage] || { color: '#ffffff', pattern: 'plain' };
+        const pageBg = whiteboardData.pageBackgrounds?.[targetPage] || { color: '#ffffff', pattern: 'plain' };
         const bgColor = pageBg.color || '#ffffff';
         ctx.fillStyle = bgColor;
         ctx.fillRect(0, 0, w, h);
@@ -352,13 +461,23 @@ export default function WhiteboardExportModal({
             ctx.restore();
         }
 
-        // 2. Draw live freehand drawing canvas strokes
-        if (canvas) {
+        // 2. Draw live freehand drawing canvas strokes (or stored page bitmap)
+        if (targetPage === currentPage && canvas) {
             ctx.drawImage(canvas, 0, 0);
+        } else if (whiteboardData.pages?.[targetPage]) {
+            await new Promise((resolve) => {
+                const pageImg = new Image();
+                pageImg.onload = () => {
+                    ctx.drawImage(pageImg, 0, 0, w, h);
+                    resolve();
+                };
+                pageImg.onerror = resolve;
+                pageImg.src = whiteboardData.pages[targetPage];
+            });
         }
 
         // 3. Draw Shapes Layer (standard, domain, sticky notes, and KaTeX equations)
-        const currentShapes = whiteboardData.pageShapeObjects?.[currentPage] || [];
+        const currentShapes = whiteboardData.pageShapeObjects?.[targetPage] || [];
         for (const shpObj of currentShapes) {
             if (shpObj.type === 'connector') continue;
 
@@ -552,45 +671,116 @@ export default function WhiteboardExportModal({
                 ctx.closePath();
                 if (fill) ctx.fill();
                 ctx.stroke();
-            } else if (shpObj.type === 'line' || shpObj.type === 'arrow' || shpObj.type === 'double_arrow' || shpObj.type === 'dashed_line') {
-                if (shpObj.type === 'dashed_line') ctx.setLineDash([6, 6]);
+            } else if (shpObj.type === 'pentagon') {
+                const cx = shpObj.x + (shpObj.width || 120) / 2;
+                const cy = shpObj.y + (shpObj.height || 120) / 2;
+                const rx = (shpObj.width || 120) / 2;
+                const ry = (shpObj.height || 120) / 2;
                 ctx.beginPath();
-                ctx.moveTo(shpObj.x, shpObj.y);
-                ctx.lineTo(shpObj.x + shpObj.width, shpObj.y + shpObj.height);
+                for (let i = 0; i < 5; i++) {
+                    const angle = (i * 2 * Math.PI) / 5 - Math.PI / 2;
+                    const px = cx + rx * Math.cos(angle);
+                    const py = cy + ry * Math.sin(angle);
+                    if (i === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                if (fill) ctx.fill();
+                ctx.stroke();
+            } else if (shpObj.type === 'hexagon') {
+                ctx.beginPath();
+                ctx.moveTo(shpObj.x + shpObj.width * 0.25, shpObj.y);
+                ctx.lineTo(shpObj.x + shpObj.width * 0.75, shpObj.y);
+                ctx.lineTo(shpObj.x + shpObj.width, shpObj.y + shpObj.height * 0.5);
+                ctx.lineTo(shpObj.x + shpObj.width * 0.75, shpObj.y + shpObj.height);
+                ctx.lineTo(shpObj.x + shpObj.width * 0.25, shpObj.y + shpObj.height);
+                ctx.lineTo(shpObj.x, shpObj.y + shpObj.height * 0.5);
+                ctx.closePath();
+                if (fill) ctx.fill();
+                ctx.stroke();
+            } else if (shpObj.type === 'line' || shpObj.type === 'arrow' || shpObj.type === 'double_arrow' || shpObj.type === 'dashed_line') {
+                const { x1, y1, x2, y2 } = resolveExportLineSegment(shpObj);
+                if (shpObj.type === 'dashed_line' || shpObj.strokeStyle === 'dashed') ctx.setLineDash([8, 6]);
+                else if (shpObj.strokeStyle === 'dotted') ctx.setLineDash([2, 4]);
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
                 ctx.stroke();
                 ctx.setLineDash([]);
+                const angleDeg = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+                const headSize = Math.max(10, (shpObj.strokeWidth || 2) * 4);
+                const fillHead = (ptX, ptY, deg) => {
+                    const pts = getArrowheadPoints(ptX, ptY, deg, headSize);
+                    ctx.fillStyle = shpObj.color || '#000000';
+                    ctx.beginPath();
+                    ctx.moveTo(pts[0].x, pts[0].y);
+                    ctx.lineTo(pts[1].x, pts[1].y);
+                    ctx.lineTo(pts[2].x, pts[2].y);
+                    ctx.closePath();
+                    ctx.fill();
+                };
+                if (shpObj.type === 'arrow' || shpObj.type === 'double_arrow') fillHead(x2, y2, angleDeg);
+                if (shpObj.type === 'double_arrow') fillHead(x1, y1, angleDeg + 180);
             }
             ctx.restore();
         }
 
         // 4. Draw Connectors Layer
         const currentConnectors = currentShapes.filter(s => s.type === 'connector');
-        const currentImages = whiteboardData.pageImageObjects?.[currentPage] || [];
+        const currentImages = whiteboardData.pageImageObjects?.[targetPage] || [];
+        const currentTexts = whiteboardData.pageTextObjects?.[targetPage] || [];
+        const current3DObjects = whiteboardData.page3DObjects?.[targetPage] || [];
+        const allConnectables = [...currentShapes, ...currentImages, ...currentTexts, ...current3DObjects];
         for (const conn of currentConnectors) {
             ctx.save();
-            let startPt = { x: conn.startX || 0, y: conn.startY || 0 };
-            let endPt = { x: conn.endX || 0, y: conn.endY || 0 };
+            let startPt = conn.sourcePoint || { x: conn.startX || 0, y: conn.startY || 0 };
+            let endPt = conn.targetPoint || { x: conn.endX || 0, y: conn.endY || 0 };
+            let srcShape = null;
+            let tgtShape = null;
             if (conn.sourceId) {
-                const srcShape = currentShapes.find(s => s.id === conn.sourceId) || currentImages.find(i => i.id === conn.sourceId);
+                srcShape = allConnectables.find(o => o.id === conn.sourceId);
                 if (srcShape) startPt = getAnchorPoint(srcShape, conn.sourceAnchor || 'auto', endPt);
             }
             if (conn.targetId) {
-                const tgtShape = currentShapes.find(s => s.id === conn.targetId) || currentImages.find(i => i.id === conn.targetId);
+                tgtShape = allConnectables.find(o => o.id === conn.targetId);
                 if (tgtShape) endPt = getAnchorPoint(tgtShape, conn.targetAnchor || 'auto', startPt);
             }
-            ctx.strokeStyle = conn.color || '#3b82f6';
-            ctx.lineWidth = conn.strokeWidth || 2;
+            const connColor = conn.color || '#3b82f6';
+            const connWidth = conn.strokeWidth || 2;
+            ctx.strokeStyle = connColor;
+            ctx.fillStyle = connColor;
+            ctx.lineWidth = connWidth;
             const pathType = conn.connectorType || conn.pathType || 'curved';
-            const pathD = getConnectorPath(startPt, endPt, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor);
+            const pathD = getConnectorPath(startPt, endPt, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, srcShape, tgtShape);
             const path2D = new Path2D(pathD);
-            if (conn.borderStyle === 'dashed') ctx.setLineDash([6, 6]);
-            else if (conn.borderStyle === 'dotted') ctx.setLineDash([2, 4]);
+            const style = conn.strokeStyle || conn.borderStyle;
+            if (style === 'dashed') ctx.setLineDash([6, 6]);
+            else if (style === 'dotted') ctx.setLineDash([2, 4]);
             ctx.stroke(path2D);
+            ctx.setLineDash([]);
+            const headSize = Math.max(10, connWidth * 4);
+            const endArrow = conn.endArrow || conn.targetMarker || 'arrow';
+            const startArrow = conn.startArrow || conn.sourceMarker || (conn.arrowType === 'double' ? 'arrow' : 'none');
+            const drawHead = (pt, deg) => {
+                const pts = getArrowheadPoints(pt.x, pt.y, deg, headSize);
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                ctx.lineTo(pts[1].x, pts[1].y);
+                ctx.lineTo(pts[2].x, pts[2].y);
+                ctx.closePath();
+                ctx.fill();
+            };
+            if (endArrow !== 'none') {
+                drawHead(endPt, getConnectorArrowAngle('target', startPt, endPt, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, srcShape, tgtShape));
+            }
+            if (startArrow && startArrow !== 'none') {
+                drawHead(startPt, getConnectorArrowAngle('source', startPt, endPt, pathType, conn.waypoint, conn.sourceAnchor, conn.targetAnchor, srcShape, tgtShape));
+            }
             ctx.restore();
         }
 
         // 5. Draw 3D Objects Layer
-        const current3DObjects = whiteboardData.page3DObjects?.[currentPage] || [];
         for (const obj3d of current3DObjects) {
             try {
                 let rendered3D = false;
@@ -641,7 +831,7 @@ export default function WhiteboardExportModal({
         }
 
         // 5.5 Draw Graph Plotter Layer
-        const currentGraphObjects = (whiteboardData.pageGraphObjects?.[currentPage] || []).filter(Boolean);
+        const currentGraphObjects = (whiteboardData.pageGraphObjects?.[targetPage] || []).filter(Boolean);
         for (const graphObj of currentGraphObjects) {
             try {
                 const domGraphSvg = document.querySelector(`[data-graph-id="${graphObj.id}"] svg`);
@@ -750,17 +940,18 @@ export default function WhiteboardExportModal({
         }
 
         // 7. Draw Text Layer (with KaTeX math typesetting support via html2canvas)
-        const currentTexts = whiteboardData.pageTextObjects?.[currentPage] || [];
         for (const txtObj of currentTexts) {
             ctx.save();
-            const centerX = txtObj.x + txtObj.width / 2;
-            const centerY = txtObj.y + txtObj.height / 2;
+            const tw = txtObj.width || 120;
+            const th = txtObj.height || 30;
+            const centerX = txtObj.x + tw / 2;
+            const centerY = txtObj.y + th / 2;
             ctx.translate(centerX, centerY);
             ctx.rotate((txtObj.rotation || 0) * Math.PI / 180);
 
             let renderedViaCanvas = false;
             const hasMath = (txtObj.text?.includes('$') || /\\(frac|sqrt|int|sum|prod|lim|alpha|beta|theta|pi|times|div|pm|log|sin|cos|tan)\b|[\^_]/.test(txtObj.text || ''));
-            const domTxt = document.querySelector(`[data-text-id="${txtObj.id}"]`);
+            const domTxt = targetPage === currentPage ? document.querySelector(`[data-text-id="${txtObj.id}"]`) : null;
 
             if (hasMath && domTxt) {
                 try {
@@ -771,7 +962,7 @@ export default function WhiteboardExportModal({
                         useCORS: true
                     });
                     if (textCanvas) {
-                        ctx.drawImage(textCanvas, -txtObj.width / 2, -txtObj.height / 2, txtObj.width, txtObj.height);
+                        ctx.drawImage(textCanvas, -tw / 2, -th / 2, tw, th);
                         renderedViaCanvas = true;
                     }
                 } catch (tErr) {
@@ -783,10 +974,10 @@ export default function WhiteboardExportModal({
                 const hasBg = txtObj.bgColor && txtObj.bgColor !== 'transparent';
                 const bw = txtObj.borderWidth || 0;
                 if (hasBg || bw > 0) {
-                    const rx = -txtObj.width / 2;
-                    const ry = -txtObj.height / 2;
-                    const rw = txtObj.width;
-                    const rh = txtObj.height;
+                    const rx = -tw / 2;
+                    const ry = -th / 2;
+                    const rw = tw;
+                    const rh = th;
                     const cr = txtObj.borderRadius || 0;
                     ctx.beginPath();
                     if (ctx.roundRect) ctx.roundRect(rx, ry, rw, rh, cr);
@@ -808,13 +999,14 @@ export default function WhiteboardExportModal({
 
                 ctx.font = `${txtObj.fontStyle || 'normal'} ${txtObj.fontWeight || 'normal'} ${txtObj.fontSize || 20}px ${txtObj.fontFamily || 'sans-serif'}`;
                 ctx.fillStyle = txtObj.color || '#000000';
-                ctx.textAlign = txtObj.textAlign || 'left';
+                const align = txtObj.textAlign || 'left';
+                ctx.textAlign = align;
                 ctx.textBaseline = 'top';
 
                 const lines = (txtObj.text || '').split('\n');
                 const lineHeight = (txtObj.fontSize || 20) * 1.3;
-                const startX = -txtObj.width / 2 + 8;
-                let startY = -txtObj.height / 2 + 8;
+                const startX = align === 'center' ? 0 : align === 'right' ? (tw / 2 - 8) : (-tw / 2 + 8);
+                let startY = -th / 2 + 8;
 
                 lines.forEach(line => {
                     ctx.fillText(line, startX, startY);
@@ -844,6 +1036,11 @@ export default function WhiteboardExportModal({
                 page3DObjects: whiteboardData.page3DObjects || {},
                 pagePdfObjects: whiteboardData.pagePdfObjects || {},
                 pageMediaObjects: whiteboardData.pageMediaObjects || {},
+                pageGraphObjects: whiteboardData.pageGraphObjects || {},
+                pageTableObjects: whiteboardData.pageTableObjects || {},
+                pageDocumentObjects: whiteboardData.pageDocumentObjects || {},
+                pageQuizObjects: whiteboardData.pageQuizObjects || {},
+                pageAIPanels: whiteboardData.pageAIPanels || {},
                 pages: whiteboardData.pages || []
             };
 
@@ -943,34 +1140,48 @@ export default function WhiteboardExportModal({
         }
     };
 
-    // 4. Export PDF (Embedding complete composite canvas image)
+    // 4. Export PDF (Embedding all whiteboard pages as high-res composite images)
     const exportPDF = async () => {
         setIsExporting(true);
         try {
-            const compositeCanvas = await generateCompositeCanvas();
-            const imgData = compositeCanvas.toDataURL('image/jpeg', 0.92);
+            const pageCount = Math.max(1, totalPages || 1);
+            const pageImages = [];
+            for (let p = 0; p < pageCount; p++) {
+                const compositeCanvas = await generateCompositeCanvas(p);
+                pageImages.push(compositeCanvas.toDataURL('image/jpeg', 0.92));
+            }
 
             // Construct printable window for clean OS & display panel PDF saving
             const printWindow = window.open('', '_blank');
             if (printWindow) {
+                const pagesHtml = pageImages.map((src, idx) =>
+                    `<div class="print-page"><img src="${src}" alt="Whiteboard Page ${idx + 1}" /></div>`
+                ).join('\n');
                 printWindow.document.write(`
                     <!DOCTYPE html>
                     <html>
                     <head>
-                        <title>Whiteboard_Page_${currentPage + 1}</title>
+                        <title>Whiteboard_${pageCount}_Pages</title>
                         <style>
                             @page { size: landscape; margin: 0; }
-                            body { margin: 0; padding: 0; background: #000; display: flex; align-items: center; justify-content: center; height: 100vh; }
-                            img { width: 100vw; height: auto; max-height: 100vh; object-fit: contain; }
+                            html, body { margin: 0; padding: 0; background: #000; }
+                            .print-page { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; page-break-after: always; break-after: page; }
+                            .print-page:last-child { page-break-after: auto; break-after: auto; }
+                            img { width: 100vw; height: 100vh; object-fit: contain; display: block; }
                         </style>
                     </head>
                     <body>
-                        <img src="${imgData}" onload="window.print(); window.close();" />
+                        ${pagesHtml}
+                        <script>
+                            Promise.all(Array.from(document.images).map(img => img.complete ? Promise.resolve() : new Promise(res => { img.onload = res; img.onerror = res; }))).then(() => {
+                                setTimeout(() => { window.print(); }, 100);
+                            });
+                        </script>
                     </body>
                     </html>
                 `);
                 printWindow.document.close();
-                toast.success('PDF print/export dialog launched with all board objects!', { icon: '📄' });
+                toast.success(`PDF print/export dialog launched (${pageCount} page${pageCount > 1 ? 's' : ''})!`, { icon: '📄' });
             } else {
                 exportImage('png');
             }

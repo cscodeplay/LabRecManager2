@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import {
     Monitor, Laptop, Server, Wifi, Projector, Tv,
     Table as TableIcon, Armchair, Box, HelpCircle
@@ -49,19 +49,24 @@ export function getModelAssetPath(item) {
  */
 
 export function VectorPC({ className = "w-full h-full", itemNumber, label }) {
+    const uid = useId().replace(/:/g, '_');
+    const screenGradId = `pcScreenGrad_${uid}`;
+    const bezelGradId = `pcBezelGrad_${uid}`;
+    const shadowId = `pcDropShadow_${uid}`;
+
     return (
         <svg viewBox="0 0 100 80" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
-                <linearGradient id="pcScreenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <linearGradient id={screenGradId} x1="0%" y1="0%" x2="100%" y2="100%">
                     <stop offset="0%" stopColor="#1e293b" />
                     <stop offset="60%" stopColor="#0f172a" />
                     <stop offset="100%" stopColor="#0284c7" />
                 </linearGradient>
-                <linearGradient id="pcBezelGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <linearGradient id={bezelGradId} x1="0%" y1="0%" x2="0%" y2="100%">
                     <stop offset="0%" stopColor="#334155" />
                     <stop offset="100%" stopColor="#0f172a" />
                 </linearGradient>
-                <filter id="pcDropShadow" x="-10%" y="-10%" width="120%" height="130%">
+                <filter id={shadowId} x="-10%" y="-10%" width="120%" height="130%">
                     <feDropShadow dx="0" dy="2" stdDeviation="1.5" floodColor="#000" floodOpacity="0.25" />
                 </filter>
             </defs>
@@ -71,15 +76,15 @@ export function VectorPC({ className = "w-full h-full", itemNumber, label }) {
             <rect x="42" y="44" width="4" height="8" rx="1" fill="#64748b" />
 
             {/* Monitor Bezel */}
-            <rect x="14" y="10" width="60" height="36" rx="2.5" fill="url(#pcBezelGrad)" stroke="#1e293b" strokeWidth="1" filter="url(#pcDropShadow)" />
+            <rect x="14" y="10" width="60" height="36" rx="2.5" fill={`url(#${bezelGradId})`} stroke="#1e293b" strokeWidth="1" filter={`url(#${shadowId})`} />
             {/* Monitor Display Screen */}
-            <rect x="16" y="12" width="56" height="32" rx="1" fill="url(#pcScreenGrad)" />
+            <rect x="16" y="12" width="56" height="32" rx="1" fill={`url(#${screenGradId})`} />
             {/* Screen Wallpaper Accent */}
             <path d="M16 32 Q32 20 44 26 T72 36 L72 44 L16 44 Z" fill="rgba(56, 189, 248, 0.25)" />
             <circle cx="21" cy="17" r="1.5" fill="#38bdf8" opacity="0.8" />
 
             {/* Micro Desktop Tower (HP ProDesk Slim) */}
-            <rect x="78" y="12" width="12" height="42" rx="1.5" fill="#1e293b" stroke="#334155" strokeWidth="0.8" filter="url(#pcDropShadow)" />
+            <rect x="78" y="12" width="12" height="42" rx="1.5" fill="#1e293b" stroke="#334155" strokeWidth="0.8" filter={`url(#${shadowId})`} />
             {/* Power LED & DVD Slot */}
             <circle cx="84" cy="16" r="0.8" fill="#10b981" />
             <line x1="80" y1="20" x2="88" y2="20" stroke="#475569" strokeWidth="0.8" />
@@ -87,14 +92,14 @@ export function VectorPC({ className = "w-full h-full", itemNumber, label }) {
             <rect x="82" y="27" width="4" height="1.5" rx="0.3" fill="#0ea5e9" />
 
             {/* Slim Keyboard */}
-            <rect x="22" y="56" width="44" height="13" rx="1.5" fill="#1e293b" stroke="#334155" strokeWidth="0.8" filter="url(#pcDropShadow)" />
+            <rect x="22" y="56" width="44" height="13" rx="1.5" fill="#1e293b" stroke="#334155" strokeWidth="0.8" filter={`url(#${shadowId})`} />
             {/* Key rows hint */}
             <line x1="25" y1="60" x2="63" y2="60" stroke="#475569" strokeWidth="0.6" strokeDasharray="1.5 1" />
             <line x1="25" y1="63" x2="63" y2="63" stroke="#475569" strokeWidth="0.6" strokeDasharray="1.5 1" />
             <line x1="28" y1="66" x2="60" y2="66" stroke="#475569" strokeWidth="0.6" strokeDasharray="4 2" />
 
             {/* Optical Mouse */}
-            <rect x="71" y="58" width="6" height="9" rx="3" fill="#1e293b" stroke="#334155" strokeWidth="0.6" filter="url(#pcDropShadow)" />
+            <rect x="71" y="58" width="6" height="9" rx="3" fill="#1e293b" stroke="#334155" strokeWidth="0.6" filter={`url(#${shadowId})`} />
             <line x1="74" y1="58" x2="74" y2="62" stroke="#64748b" strokeWidth="0.6" />
         </svg>
     );
@@ -272,6 +277,56 @@ export function VectorAlmirah({ className = "w-full h-full" }) {
     );
 }
 
+export function VectorTablet({ className = "w-full h-full" }) {
+    return (
+        <svg viewBox="0 0 60 80" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="8" y="6" width="44" height="68" rx="5" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
+            <rect x="11" y="11" width="38" height="56" rx="2" fill="#0f172a" />
+            <path d="M11 45 Q24 34 33 38 T49 48 L49 67 L11 67 Z" fill="rgba(56, 189, 248, 0.25)" />
+            <circle cx="30" cy="70.5" r="1.5" fill="#64748b" />
+        </svg>
+    );
+}
+
+export function VectorPrinter({ className = "w-full h-full" }) {
+    return (
+        <svg viewBox="0 0 90 70" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="24" y="6" width="42" height="16" rx="1.5" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.2" />
+            <rect x="10" y="18" width="70" height="32" rx="4" fill="#334155" stroke="#1e293b" strokeWidth="1.5" />
+            <rect x="18" y="23" width="54" height="8" rx="1.5" fill="#1e293b" />
+            <circle cx="64" cy="27" r="1.8" fill="#10b981" />
+            <rect x="22" y="42" width="46" height="20" rx="1.5" fill="#f1f5f9" stroke="#64748b" strokeWidth="1.2" />
+            <line x1="28" y1="48" x2="62" y2="48" stroke="#94a3b8" strokeWidth="1" />
+            <line x1="28" y1="53" x2="54" y2="53" stroke="#94a3b8" strokeWidth="1" />
+        </svg>
+    );
+}
+
+export function VectorSpeaker({ className = "w-full h-full" }) {
+    return (
+        <svg viewBox="0 0 60 70" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="12" y="6" width="36" height="58" rx="5" fill="#1e293b" stroke="#334155" strokeWidth="1.5" />
+            <circle cx="30" cy="21" r="6" fill="#0f172a" stroke="#64748b" strokeWidth="1.2" />
+            <circle cx="30" cy="44" r="12" fill="#0f172a" stroke="#64748b" strokeWidth="1.5" />
+            <circle cx="30" cy="44" r="5" fill="#334155" />
+        </svg>
+    );
+}
+
+export function VectorLabEquipment({ className = "w-full h-full" }) {
+    return (
+        <svg viewBox="0 0 80 70" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="6" y="12" width="68" height="46" rx="4" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
+            <rect x="12" y="18" width="36" height="26" rx="2" fill="#064e3b" stroke="#10b981" strokeWidth="1" />
+            <path d="M14 31 Q20 20 26 31 T38 31 T46 31" stroke="#34d399" strokeWidth="1.5" fill="none" />
+            <circle cx="60" cy="24" r="4" fill="#475569" stroke="#94a3b8" strokeWidth="1" />
+            <circle cx="60" cy="36" r="4" fill="#475569" stroke="#94a3b8" strokeWidth="1" />
+            <circle cx="20" cy="51" r="2.2" fill="#f59e0b" />
+            <circle cx="30" cy="51" r="2.2" fill="#38bdf8" />
+        </svg>
+    );
+}
+
 /**
  * 2. MASTER HARDWARE COMPONENT WITH 3-TIER FALLBACK HIERARCHY
  * - Tier 1: AI Model Image (if exists)
@@ -281,22 +336,33 @@ export function VectorAlmirah({ className = "w-full h-full" }) {
 export default function HardwareAssetRenderer({
     item,
     className = "w-full h-full",
+    blendMode = 'light',
     showLabel = false
 }) {
     const [imgFailed, setImgFailed] = useState(false);
     const imagePath = getModelAssetPath(item);
 
+    useEffect(() => {
+        setImgFailed(false);
+    }, [imagePath]);
+
     const type = (item?.itemType || item?.type || '').toLowerCase();
     const model = (item?.modelNo || item?.model || '').toLowerCase();
 
     // If image path exists and hasn't failed to load: render realistic image
+    // mix-blend-multiply dissolves white studio photo backdrops seamlessly onto light canvas/desks
     if (imagePath && !imgFailed) {
         return (
-            <div className={`relative flex items-center justify-center ${className}`}>
+            <div className={`relative flex items-center justify-center ${
+                blendMode === 'dark' ? 'bg-white/95 rounded p-0.5' : ''
+            } ${className}`}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                     src={imagePath}
                     alt={item?.itemNumber || model || type}
-                    className="max-w-full max-h-full object-contain drop-shadow-sm select-none pointer-events-none"
+                    className={`max-w-full max-h-full object-contain drop-shadow-sm select-none pointer-events-none ${
+                        blendMode === 'light' ? 'mix-blend-multiply' : ''
+                    }`}
                     onError={() => setImgFailed(true)}
                     loading="lazy"
                 />
@@ -310,6 +376,18 @@ export default function HardwareAssetRenderer({
     }
     if (type === 'laptop') {
         return <VectorLaptop className={className} />;
+    }
+    if (type === 'tablet') {
+        return <VectorTablet className={className} />;
+    }
+    if (type === 'printer') {
+        return <VectorPrinter className={className} />;
+    }
+    if (type === 'speaker') {
+        return <VectorSpeaker className={className} />;
+    }
+    if (type === 'lab_equipment') {
+        return <VectorLabEquipment className={className} />;
     }
     if (type === 'switch') {
         return <VectorSwitch className={className} />;

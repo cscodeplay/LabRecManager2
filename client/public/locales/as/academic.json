@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "উপস্থিতি",
+    "present": "উপস্থিত",
+    "absent": "অনুপস্থিত",
+    "late": "পলম"
+  },
+  "timetable": {
+    "title": "সময়সূচী"
+  },
+  "quiz": {
+    "title": "কুইজ আৰু মূল্যায়ন"
+  },
+  "practice": {
+    "title": "কোডিং অনুশীলন IDE",
+    "runCode": "ক’ড চলাওক"
+  },
+  "notifications": {
+    "title": "জাননী",
+    "markAllRead": "সকলো পঢ়া বুলি চিহ্নিত কৰক"
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ଅଫିସ୍ ଏବଂ ମିଡିଆ ସୁଟ୍",
+    "docsTitle": "ଲ୍ୟାବଡକ୍ସ ୱାର୍ଡ",
+    "sheetsTitle": "ଲ୍ୟାବସିଟ୍ସ ଏକ୍ସେଲ୍",
+    "slidesTitle": "ଲ୍ୟାବସ୍ଲାଇଡ୍ସ",
+    "pdfTitle": "PDF ଷ୍ଟୁଡିଓ",
+    "converterTitle": "ୟୁନିଭର୍ସାଲ୍ କନଭର୍ଟର"
+  },
+  "menu": {
+    "file": "ଫାଇଲ୍",
+    "edit": "ସମ୍ପାଦନା",
+    "view": "ଦୃଶ୍ୟ",
+    "insert": "ସନ୍ନିବେଶ",
+    "format": "ଫର୍ମାଟ୍",
+    "formulas": "ସୂତ୍ରଗୁଡ଼ିକ",
+    "review": "ସମୀକ୍ଷା",
+    "tools": "ଉପକରଣ"
+  },
+  "actions": {
+    "newDoc": "ନୂତନ ଦଲିଲ",
+    "save": "ସଞ୍ଚୟ",
+    "saving": "ସଞ୍ଚୟ ହେଉଛି...",
+    "savedCloud": "କ୍ଲାଉଡ୍‌ରେ ସଞ୍ଚିତ",
+    "printPreview": "ପ୍ରିଣ୍ଟ୍ ପୂର୍ବାବଲୋକନ",
+    "headerFooter": "ହେଡର୍ ଏବଂ ଫୁଟର୍",
+    "export": "ରପ୍ତାନି",
+    "share": "ସେୟାର୍",
+    "untitledDocument": "ଶୀର୍ଷକହୀନ ଦଲିଲ",
+    "untitledWorkbook": "ଶୀର୍ଷକହୀନ ୱାର୍କବୁକ୍",
+    "untitledPresentation": "ଶୀର୍ଷକହୀନ ଉପସ୍ଥାପନା"
+  },
+  "language": {
+    "docLanguage": "ଦଲିଲ ଭାଷା",
+    "writingDirection": "ଲେଖା ଦିଗ",
+    "ltr": "ବାମରୁ ଡାହାଣ (LTR)",
+    "rtl": "ଡାହାଣରୁ ବାମ (RTL)"
+  },
+  "sheets": {
+    "ready": "ପ୍ରସ୍ତୁତ",
+    "addSheet": "ସିଟ୍ ଯୋଡ଼ନ୍ତୁ"
+  },
+  "docs": {
+    "wordCount": "{{count}} ଶବ୍ଦ"
+  },
+  "slides": {
+    "newSlide": "ନୂତନ ସ୍ଲାଇଡ୍",
+    "startSlideshow": "ସ୍ଲାଇଡ୍‌ସୋ ଆରମ୍ଭ କରନ୍ତୁ"
+  }
+}

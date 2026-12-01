@@ -146,7 +146,25 @@
     "upload": "اپ لوڈ کریں۔",
     "view": "دیکھیں",
     "viewAll": "تمام دیکھیں",
-    "yes": "جی ہاں"
+    "yes": "جی ہاں",
+    "export": "برآمد کریں",
+    "import": "درآمد کریں",
+    "print": "پرنٹ",
+    "share": "شیئر کریں",
+    "refresh": "ریفریش",
+    "reset": "ری سیٹ",
+    "saveChanges": "تبدیلیاں محفوظ کریں",
+    "create": "بنائیں",
+    "update": "اپ ڈیٹ کریں",
+    "preview": "پیش نظارہ",
+    "clear": "صاف کریں",
+    "apply": "لاگو کریں",
+    "default": "طے شدہ",
+    "none": "کوئی نہیں",
+    "currency": "کرنسی",
+    "timezone": "ٹائم زون",
+    "language": "زبان",
+    "paperSize": "کاغذ کا سائز"
   },
   "dashboard": {
     "activeLabs": "فعال لیبز",
@@ -262,7 +280,7 @@
     "assignments": "اسائنمنٹس",
     "classes": "کلاسز",
     "dashboard": "ڈیش بورڈ",
-    "documents": "دستاویزات",
+    "documents": "آفس سوٹ",
     "grades": "درجات",
     "labsPCs": "لیبز اور پی سی",
     "liveBoard": "لائیو بورڈ",
@@ -282,9 +300,55 @@
     "sharedDocs": "مشترکہ دستاویزات",
     "tickets": "ٹکٹ",
     "viva": "زندہ باد",
-    "whiteboard": "وائٹ بورڈ"
+    "whiteboard": "وائٹ بورڈ",
+    "attendance": "حاضری",
+    "users": "صارفین",
+    "practiceIde": "پریکٹس IDE",
+    "labs": "لیبز اور ہارڈ ویئر",
+    "training": "تربیت",
+    "meetings": "میٹنگز اور تعاون",
+    "quizzes": "کوئز",
+    "studentProgress": "طلبہ کی پیش رفت",
+    "operationsAudit": "آپریشنز اور آڈٹ",
+    "notes": "نوٹس",
+    "rolesAccess": "کردار اور رسائی",
+    "plans": "منصوبے",
+    "teaching": "تدریس",
+    "submissions": "جمع شدہ کام",
+    "storage": "اسٹوریج",
+    "timetable": "ٹائم ٹیبل",
+    "calendar": "کیلنڈر",
+    "myTimetable": "میرا ٹائم ٹیبل",
+    "teachingDashboard": "تدریس",
+    "lecturePlans": "لیکچر پلانز"
   },
   "sidebar": {
     "unifiedLabRecords": "یونیفائیڈ لیب ریکارڈز"
+  },
+  "settings": {
+    "title": "ترتیبات",
+    "profile": "پروفائل",
+    "devices": "آلات",
+    "voice": "AI استاد کی آواز",
+    "notifications": "اطلاعات",
+    "appearance": "ظاہری شکل",
+    "security": "حفاظت",
+    "regional": "علاقہ",
+    "displayLanguage": "ڈسپلے کی زبان",
+    "regionalPreset": "علاقائی فارمیٹ پری سیٹ",
+    "livePreview": "لائیو فارمیٹ پیش نظارہ",
+    "preferencesSaved": "زبان اور علاقائی ترجیحات محفوظ ہو گئیں!",
+    "theme": "تھیم",
+    "light": "روشن",
+    "dark": "تاریک",
+    "system": "سسٹم"
+  },
+  "validation": {
+    "required": "یہ فیلڈ درکار ہے",
+    "invalidEmail": "براہ کرم درست ای میل ایڈریس درج کریں"
+  },
+  "chrome": {
+    "searchPlaceholder": "لیبز، دستاویزات، اسائنمنٹس، صارفین تلاش کریں...",
+    "readOnlyBanner": "تاریخی سیشن (صرف پڑھنے کے لیے)"
   }
 }

@@ -180,13 +180,35 @@ const WhiteboardRecorder = ({
         e.target.releasePointerCapture(e.pointerId);
     };
 
-    // Initialize media stream for camera/mic
+    // Clean up all media streams, timers, animation loops, and audio contexts on unmount
     useEffect(() => {
         return () => {
+            if (requestAnimationFrameRef.current) {
+                cancelAnimationFrame(requestAnimationFrameRef.current);
+                requestAnimationFrameRef.current = null;
+            }
+            if (timerIntervalRef.current) {
+                clearInterval(timerIntervalRef.current);
+                timerIntervalRef.current = null;
+            }
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+                try {
+                    mediaRecorderRef.current.stop();
+                } catch {}
+            }
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => track.stop());
+                streamRef.current = null;
+            }
+            if (screenStreamRef.current) {
+                screenStreamRef.current.getTracks().forEach(track => track.stop());
+                screenStreamRef.current = null;
             }
             stopAudioAnalysis();
+            if (audioContextRef.current && typeof audioContextRef.current.close === 'function') {
+                audioContextRef.current.close().catch(() => {});
+                audioContextRef.current = null;
+            }
         };
     }, []);
 
@@ -897,8 +919,9 @@ const WhiteboardRecorder = ({
                         const mW = mObj.width || 480;
                         const mH = mObj.height || 300;
 
-                        // Check if an active HTML <video> tag is present in the document
-                        const videoElement = document.querySelector(`.whiteboard-media-player video`);
+                        // Check if an active HTML <video> tag for this player is present in the document
+                        const videoElement = document.querySelector(`[data-media-id="${mObj.id}"] video`)
+                            || document.querySelector(`.whiteboard-media-player video`);
                         if (videoElement && videoElement.readyState >= 2 && !videoElement.paused) {
                             compositeCtx.drawImage(videoElement, 0, 0, mW, mH);
                         } else {

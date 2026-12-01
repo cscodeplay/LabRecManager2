@@ -113,7 +113,7 @@ export default function WhiteboardEZWritePalette({
             ref={paletteRef}
             style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
             className={`fixed z-40 select-none bg-slate-900/95 backdrop-blur-xl border border-slate-700/80 rounded-xl shadow-2xl p-1.5 flex flex-col gap-1 min-w-[42px] items-center text-slate-200 ${
-                isDragging ? 'cursor-grabbing opacity-90 scale-102' : 'transition-all duration-150'
+                isDragging ? 'cursor-grabbing opacity-90 scale-[1.02]' : 'transition-all duration-150'
             }`}
         >
             {/* Header & Drag Grip */}
@@ -156,7 +156,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setTool('select')}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         tool === 'select'
-                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/40 ring-1.5 ring-indigo-300 scale-105'
+                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/40 ring-[1.5px] ring-indigo-300 scale-105'
                             : 'text-indigo-400 bg-indigo-500/15 hover:bg-indigo-500/30 hover:scale-105'
                     }`}
                     title="Select & Move (V)"
@@ -170,7 +170,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setTool('pen')}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all relative ${
                         tool === 'pen'
-                            ? 'bg-sky-500 text-slate-950 font-bold shadow-md shadow-sky-500/40 ring-1.5 ring-sky-300 scale-105'
+                            ? 'bg-sky-500 text-slate-950 font-bold shadow-md shadow-sky-500/40 ring-[1.5px] ring-sky-300 scale-105'
                             : 'text-sky-400 bg-sky-500/15 hover:bg-sky-500/30 hover:scale-105'
                     }`}
                     title="Drawing Pen (P)"
@@ -193,7 +193,7 @@ export default function WhiteboardEZWritePalette({
                                 if (tool !== 'pen') setTool('pen');
                             }}
                             className={`w-3 h-3 rounded-full border transition-transform ${qc.bgClass} ${
-                                color === qc.value ? 'scale-125 ring-1.5 ring-white shadow-xs' : 'hover:scale-115 opacity-80 hover:opacity-100'
+                                color === qc.value ? 'scale-125 ring-[1.5px] ring-white shadow-xs' : 'hover:scale-115 opacity-80 hover:opacity-100'
                             }`}
                             title={qc.label}
                         />
@@ -206,7 +206,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setTool('highlighter')}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         tool === 'highlighter'
-                            ? 'bg-amber-400 text-slate-950 font-bold shadow-md shadow-amber-400/40 ring-1.5 ring-amber-200 scale-105'
+                            ? 'bg-amber-400 text-slate-950 font-bold shadow-md shadow-amber-400/40 ring-[1.5px] ring-amber-200 scale-105'
                             : 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/30 hover:scale-105'
                     }`}
                     title="Highlighter (H)"
@@ -220,7 +220,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setTool('eraser')}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         tool === 'eraser'
-                            ? 'bg-rose-500 text-white font-bold shadow-md shadow-rose-500/40 ring-1.5 ring-rose-300 scale-105'
+                            ? 'bg-rose-500 text-white font-bold shadow-md shadow-rose-500/40 ring-[1.5px] ring-rose-300 scale-105'
                             : 'text-rose-400 bg-rose-500/15 hover:bg-rose-500/30 hover:scale-105'
                     }`}
                     title="Eraser (E)"
@@ -251,7 +251,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setShowGeometryInstruments(prev => !prev)}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         showGeometryInstruments
-                            ? 'bg-cyan-500 text-slate-950 font-bold shadow-md shadow-cyan-500/40 ring-1.5 ring-cyan-200 scale-105'
+                            ? 'bg-cyan-500 text-slate-950 font-bold shadow-md shadow-cyan-500/40 ring-[1.5px] ring-cyan-200 scale-105'
                             : 'text-cyan-400 bg-cyan-500/15 hover:bg-cyan-500/30 hover:scale-105'
                     }`}
                     title="Geometry Instruments Box (Ruler, Compass, Protractor, Divider)"
@@ -265,7 +265,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setIsSpotlightActive(prev => !prev)}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         isSpotlightActive
-                            ? 'bg-yellow-400 text-slate-950 font-bold shadow-md shadow-yellow-400/40 ring-1.5 ring-yellow-200 scale-105'
+                            ? 'bg-yellow-400 text-slate-950 font-bold shadow-md shadow-yellow-400/40 ring-[1.5px] ring-yellow-200 scale-105'
                             : 'text-yellow-400 bg-yellow-500/15 hover:bg-yellow-500/30 hover:scale-105'
                     }`}
                     title="Classroom Spotlight Focus"
@@ -279,7 +279,7 @@ export default function WhiteboardEZWritePalette({
                     onClick={() => setIsCurtainActive(prev => !prev)}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
                         isCurtainActive
-                            ? 'bg-indigo-600 text-white font-bold shadow-md shadow-indigo-500/40 ring-1.5 ring-indigo-300 scale-105'
+                            ? 'bg-indigo-600 text-white font-bold shadow-md shadow-indigo-500/40 ring-[1.5px] ring-indigo-300 scale-105'
                             : 'text-indigo-400 bg-indigo-500/15 hover:bg-indigo-500/30 hover:scale-105'
                     }`}
                     title="Screen Curtain Reveal"

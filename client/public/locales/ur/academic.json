@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "حاضری",
+    "present": "حاضر",
+    "absent": "غیر حاضر",
+    "late": "تاخیر"
+  },
+  "timetable": {
+    "title": "ٹائم ٹیبل"
+  },
+  "quiz": {
+    "title": "کوئز اور تشخیص"
+  },
+  "practice": {
+    "title": "کوڈنگ پریکٹس IDE",
+    "runCode": "کوڈ چلائیں"
+  },
+  "notifications": {
+    "title": "اطلاعات",
+    "markAllRead": "سب کو پڑھا ہوا نشان زد کریں"
+  }
+}

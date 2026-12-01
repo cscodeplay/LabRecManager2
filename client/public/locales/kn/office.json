@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ಆಫೀಸ್ ಮತ್ತು ಮೀಡಿಯಾ ಸೂಟ್",
+    "docsTitle": "ಲ್ಯಾಬ್‌ಡಾಕ್ಸ್ ವರ್ಡ್",
+    "sheetsTitle": "ಲ್ಯಾಬ್‌ಶೀಟ್ಸ್ ಎಕ್ಸೆಲ್",
+    "slidesTitle": "ಲ್ಯಾಬ್‌ಸ್ಲೈಡ್ಸ್",
+    "pdfTitle": "PDF ಸ್ಟುಡಿಯೋ",
+    "converterTitle": "ಯುನಿವರ್ಸಲ್ ಪರಿವರ್ತಕ"
+  },
+  "menu": {
+    "file": "ಫೈಲ್",
+    "edit": "ತಿದ್ದು",
+    "view": "ನೋಟ",
+    "insert": "ಸೇರಿಸಿ",
+    "format": "ಸ್ವರೂಪ",
+    "formulas": "ಸೂತ್ರಗಳು",
+    "review": "ವಿಮರ್ಶೆ",
+    "tools": "ಉಪಕರಣಗಳು"
+  },
+  "actions": {
+    "newDoc": "ಹೊಸ ದಾಖಲೆ",
+    "save": "ಉಳಿಸಿ",
+    "saving": "ಉಳಿಸಲಾಗುತ್ತಿದೆ...",
+    "savedCloud": "ಕ್ಲೌಡ್‌ಗೆ ಉಳಿಸಲಾಗಿದೆ",
+    "printPreview": "ಮುದ್ರಣ ಮುನ್ನೋಟ",
+    "headerFooter": "ಹೆಡರ್ ಮತ್ತು ಫುಟರ್",
+    "export": "ರಫ್ತು",
+    "share": "ಹಂಚಿ",
+    "untitledDocument": "ಶೀರ್ಷಿಕೆಯಿಲ್ಲದ ದಾಖಲೆ",
+    "untitledWorkbook": "ಶೀರ್ಷಿಕೆಯಿಲ್ಲದ ವರ್ಕ್‌ಬುಕ್",
+    "untitledPresentation": "ಶೀರ್ಷಿಕೆಯಿಲ್ಲದ ಪ್ರಸ್ತುತಿ"
+  },
+  "language": {
+    "docLanguage": "ದಾಖಲೆ ಭಾಷೆ",
+    "writingDirection": "ಬರವಣಿಗೆ ದಿಕ್ಕು",
+    "ltr": "ಎಡದಿಂದ ಬಲಕ್ಕೆ (LTR)",
+    "rtl": "ಬಲದಿಂದ ಎಡಕ್ಕೆ (RTL)"
+  },
+  "sheets": {
+    "ready": "ಸಿದ್ಧ",
+    "addSheet": "ಶೀಟ್ ಸೇರಿಸಿ"
+  },
+  "docs": {
+    "wordCount": "{{count}} ಪದಗಳು"
+  },
+  "slides": {
+    "newSlide": "ಹೊಸ ಸ್ಲೈಡ್",
+    "startSlideshow": "ಸ್ಲೈಡ್‌ಶೋ ಪ್ರಾರಂಭಿಸಿ"
+  }
+}

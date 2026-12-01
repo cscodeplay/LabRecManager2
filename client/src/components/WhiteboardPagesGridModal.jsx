@@ -37,7 +37,8 @@ export default function WhiteboardPagesGridModal({
             setCanvasState({
                 totalPages: file.pageCount || file.totalPages || 1,
                 pages: file.pages || Array(file.pageCount || 1).fill(null),
-                pageThumbnails: file.pageThumbnails || []
+                pageThumbnails: file.pageThumbnails || [],
+                pageBackgrounds: file.pageBackgrounds || {}
             });
             return;
         }
@@ -264,9 +265,9 @@ export default function WhiteboardPagesGridModal({
                                         }}
                                         className={`group relative flex flex-col bg-slate-800/80 rounded-xl border-2 transition-all cursor-pointer overflow-hidden ${
                                             isBeingDragged 
-                                                ? 'opacity-40 border-indigo-500 scale-98 shadow-inner' 
+                                                ? 'opacity-40 border-indigo-500 scale-[0.98] shadow-inner' 
                                                 : isTarget 
-                                                ? 'border-indigo-400 ring-2 ring-indigo-500/50 bg-indigo-950/40 scale-102 shadow-xl' 
+                                                ? 'border-indigo-400 ring-2 ring-indigo-500/50 bg-indigo-950/40 scale-[1.02] shadow-xl' 
                                                 : 'border-slate-700/80 hover:border-slate-500 hover:shadow-lg'
                                         }`}
                                         onClick={() => {

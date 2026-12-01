@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Database, Wifi, WifiOff, RefreshCw } from 'lucide-react';
 import { dashboardAPI } from '@/lib/api';
+import { formatTime } from '@/lib/dateUtils';
 
 export default function DatabaseStatus({ className = '' }) {
     const [status, setStatus] = useState({ server: 'checking', database: 'checking' });
@@ -50,7 +51,7 @@ export default function DatabaseStatus({ className = '' }) {
                 onClick={checkHealth}
                 disabled={isChecking}
                 className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm transition hover:bg-slate-100 dark:hover:bg-slate-800"
-                title={`Last checked: ${lastCheck?.toLocaleTimeString() || 'Never'}`}
+                title={`Last checked: ${lastCheck ? formatTime(lastCheck) : 'Never'}`}
             >
                 {isChecking ? (
                     <RefreshCw className="w-4 h-4 animate-spin text-blue-500" />

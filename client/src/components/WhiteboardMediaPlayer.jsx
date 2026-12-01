@@ -23,6 +23,8 @@ export default function WhiteboardMediaPlayer({
     const [isCollapsed, setIsCollapsed] = useState(media.isCollapsed ?? false);
     const [isLocked, setIsLocked] = useState(media.isLocked ?? false);
     const videoRef = useRef(null);
+    const youtubeIframeRef = useRef(null);
+    const initialYoutubeMutedRef = useRef(media.isMuted ?? true);
     const handleSize = 10;
 
     // Sync media prop updates
@@ -77,6 +79,14 @@ export default function WhiteboardMediaPlayer({
             if (!nextMuted && videoRef.current.volume === 0) {
                 videoRef.current.volume = 1;
             }
+        }
+        if (youtubeIframeRef.current?.contentWindow) {
+            try {
+                youtubeIframeRef.current.contentWindow.postMessage(
+                    JSON.stringify({ event: 'command', func: nextMuted ? 'mute' : 'unMute', args: [] }),
+                    '*'
+                );
+            } catch {}
         }
         onUpdate && onUpdate({ isMuted: nextMuted });
     };
@@ -208,7 +218,7 @@ export default function WhiteboardMediaPlayer({
 
         const onMove = (moveEvt) => {
             const radians = Math.atan2(moveEvt.clientY - screenCenterY, moveEvt.clientX - screenCenterX);
-            let degrees = radians * (180 / Math.PI) - 90;
+            let degrees = radians * (180 / Math.PI) + 90;
             degrees = (degrees + 360) % 360;
             onUpdate && onUpdate({ rotation: Math.round(degrees) });
         };
@@ -243,12 +253,13 @@ export default function WhiteboardMediaPlayer({
     // Universal clean YouTube embed URL without restrictive origins or cookies
     const getYouTubeEmbedUrl = (url, autoplay = true) => {
         if (!url) return '';
+        const muteParam = initialYoutubeMutedRef.current ? 1 : 0;
         const id = extractYouTubeId(url);
         if (id) {
-            return `https://www.youtube.com/embed/${id}?autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&mute=${isMuted ? 1 : 0}`;
+            return `https://www.youtube.com/embed/${id}?autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&mute=${muteParam}`;
         }
         if (url.includes('youtube.com/embed/')) {
-            return `${url}${url.includes('?') ? '&' : '?'}autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&mute=${isMuted ? 1 : 0}`;
+            return `${url}${url.includes('?') ? '&' : '?'}autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&mute=${muteParam}`;
         }
         return url;
     };
@@ -277,6 +288,7 @@ export default function WhiteboardMediaPlayer({
                 zIndex: media.zIndex || 20
             }}
             data-media-player="true"
+            data-media-id={media.id}
             className={`whiteboard-media-player absolute select-none transition-shadow outline-none ${
                 isSelected ? 'ring-2 ring-indigo-500 shadow-2xl' : 'shadow-lg hover:shadow-xl'
             }`}
@@ -537,6 +549,7 @@ export default function WhiteboardMediaPlayer({
                         {isYouTube ? (
                             isPlayerActive ? (
                                 <iframe
+                                    ref={youtubeIframeRef}
                                     src={getYouTubeEmbedUrl(mediaSource, true)}
                                     title={media.title || 'YouTube Player'}
                                     className="w-full h-full border-0 pointer-events-auto"
@@ -549,6 +562,7 @@ export default function WhiteboardMediaPlayer({
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         onSelect && onSelect(media.id);
+                                        initialYoutubeMutedRef.current = isMuted;
                                         setIsPlayerActive(true);
                                         setIsPlaying(true);
                                     }}

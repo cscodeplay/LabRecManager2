@@ -72,6 +72,7 @@ import toast from 'react-hot-toast';
 import io from 'socket.io-client';
 import { useAuthStore } from '@/lib/store';
 import { compilerAPI, documentsAPI, foldersAPI } from '@/lib/api';
+import { formatDate, formatTime } from '@/lib/dateUtils';
 import { generateFlowchartFromCode, generateRelationalErDiagram, generateErDiagramFromSql, generateRelationalErDiagramFromSql } from '@/lib/traditionalGenerators';
 import IDEMenuBar from '@/components/IDEMenuBar';
 import FlowchartVisualCanvas from '@/components/FlowchartVisualCanvas';
@@ -2006,7 +2007,7 @@ Date:          ${dateStr}
         const fileUpdatedAt = updatedAt || createdAt || nowIso;
 
         const savedTimeStr = updatedAt
-            ? `(Last saved: ${new Date(updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} at ${new Date(updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+            ? `(Last saved: ${formatDate(updatedAt, { month: 'short', day: 'numeric' })} at ${formatTime(updatedAt)})`
             : '';
 
         // Parse saved metadata bundle from document description if present

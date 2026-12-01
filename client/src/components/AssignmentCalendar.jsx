@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Clock, Video } from 'lucide-react';
 import { dashboardAPI } from '@/lib/api';
+import { formatTime } from '@/lib/dateUtils';
 
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -282,7 +283,7 @@ export default function AssignmentCalendar() {
                                 <span className="flex-1 truncate">{item.title}</span>
                                 {item.gradedAt && (
                                     <span className="text-emerald-600 text-[10px] flex-shrink-0">
-                                        ✓ {new Date(item.gradedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        ✓ {formatTime(item.gradedAt)}
                                     </span>
                                 )}
                             </div>
@@ -292,7 +293,7 @@ export default function AssignmentCalendar() {
                                 {item.type === 'meeting' ? <Video className="w-3 h-3 flex-shrink-0" /> : <Clock className="w-3 h-3 flex-shrink-0" />}
                                 <span className="flex-1 truncate">{item.title}</span>
                                 <span className="text-[10px] flex-shrink-0">
-                                    {new Date(item.dueDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                    {formatTime(item.dueDate)}
                                 </span>
                             </div>
                         ))}

@@ -290,7 +290,7 @@ export function clampPointToInstrumentOuterEdge(p, instrument) {
             const distToArc = Math.abs(dist - radiusPx);
             const distToBase = Math.abs(localY);
 
-            if (distToArc <= distToBase + 16 && dist > 2) {
+            if (distToArc <= distToBase + 16 && dist > 2 && localY <= 4) {
                 // Physical barrier: Snap along outer circular arc
                 clampedLocalX = (localX / dist) * radiusPx;
                 clampedLocalY = Math.min(0, (localY / dist) * radiusPx);
@@ -318,9 +318,9 @@ export function clampPointToInstrumentOuterEdge(p, instrument) {
 
         const dx = p.x - x;
         const dy = p.y - y;
-        const localX = dx * cos - dy * sin;
         const flipSign = isFlipped ? -1 : 1;
-        const localY = (dx * sin + dy * cos) * flipSign;
+        const localX = (dx * cos - dy * sin) * flipSign;
+        const localY = dx * sin + dy * cos;
 
         // Triangle vertices in local coords: (0, 0), (basePx, 0), (0, heightPx)
         // Physical Barrier: Pen cannot draw underneath triangle body, but snaps along all 3 outer edges
@@ -352,12 +352,12 @@ export function clampPointToInstrumentOuterEdge(p, instrument) {
                 clampedY = (1 - t) * heightPx;
             }
 
-            const unFlippedY = clampedY * flipSign;
+            const unFlippedX = clampedX * flipSign;
             const forwardCos = Math.cos(rad);
             const forwardSin = Math.sin(rad);
             return {
-                x: x + clampedX * forwardCos - unFlippedY * forwardSin,
-                y: y + clampedX * forwardSin + unFlippedY * forwardCos
+                x: x + unFlippedX * forwardCos - clampedY * forwardSin,
+                y: y + unFlippedX * forwardSin + clampedY * forwardCos
             };
         }
         return p;

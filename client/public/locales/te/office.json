@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ఆఫీస్ & మీడియా సూట్",
+    "docsTitle": "ల్యాబ్‌డాక్స్ వర్డ్",
+    "sheetsTitle": "ల్యాబ్‌షీట్స్ ఎక్సెల్",
+    "slidesTitle": "ల్యాబ్‌స్లైడ్స్",
+    "pdfTitle": "PDF స్టూడియో",
+    "converterTitle": "యూనివర్సల్ కన్వర్టర్"
+  },
+  "menu": {
+    "file": "ఫైల్",
+    "edit": "సవరించు",
+    "view": "వీక్షణ",
+    "insert": "చొప్పించు",
+    "format": "ఫార్మాట్",
+    "formulas": "సూత్రాలు",
+    "review": "సమీక్ష",
+    "tools": "టూల్స్"
+  },
+  "actions": {
+    "newDoc": "కొత్త పత్రం",
+    "save": "సేవ్ చేయండి",
+    "saving": "సేవ్ అవుతోంది...",
+    "savedCloud": "క్లౌడ్‌లో సేవ్ చేయబడింది",
+    "printPreview": "ప్రింట్ ప్రివ్యూ",
+    "headerFooter": "హెడర్ & ఫుటర్",
+    "export": "ఎగుమతి",
+    "share": "భాగస్వామ్యం",
+    "untitledDocument": "శీర్షిక లేని పత్రం",
+    "untitledWorkbook": "శీర్షిక లేని వర్క్‌బుక్",
+    "untitledPresentation": "శీర్షిక లేని ప్రెజెంటేషన్"
+  },
+  "language": {
+    "docLanguage": "పత్రం భాష",
+    "writingDirection": "వ్రాత దిశ",
+    "ltr": "ఎడమ నుండి కుడి (LTR)",
+    "rtl": "కుడి నుండి ఎడమ (RTL)"
+  },
+  "sheets": {
+    "ready": "సిద్ధం",
+    "addSheet": "షీట్ జోడించు"
+  },
+  "docs": {
+    "wordCount": "{{count}} పదాలు"
+  },
+  "slides": {
+    "newSlide": "కొత్త స్లైడ్",
+    "startSlideshow": "స్లైడ్‌షో ప్రారంభించండి"
+  }
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import {
     Calendar, CheckCircle, XCircle, Clock, AlertTriangle, Users,
@@ -9,9 +9,11 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { useTranslation } from 'react-i18next';
 import LabInfrastructureTabs from '@/components/LabInfrastructureTabs';
 
 export default function AttendancePage() {
+    const { t } = useTranslation(['academic', 'common']);
     // Attendance Filters
     const [classes, setClasses] = useState([]);
     const [labs, setLabs] = useState([]);
@@ -68,38 +70,36 @@ export default function AttendancePage() {
         }
     };
 
-    // 2. Load Class Details, Students, Existing Attendance, and Lab Layout
-    useEffect(() => {
+    const loadSessionData = useCallback(async () => {
         if (!selectedClassId) return;
-        loadSessionData();
-    }, [selectedClassId, selectedDate, selectedPeriod, selectedLabId]);
-
-    const loadSessionData = async () => {
         setLoading(true);
         try {
-            // Fetch class details (students enrolled)
-            const classRes = await api.get(`/classes/${selectedClassId}`);
-            const cls = classRes.data?.data?.class || classRes.data?.data;
-            const enrolled = cls?.students || [];
+            // Fetch enrolled students and existing attendance records for this session
+            const [studentsRes, attendanceRes] = await Promise.all([
+                api.get(`/classes/${selectedClassId}/students`),
+                api.get('/attendance/session', {
+                    params: {
+                        classId: selectedClassId,
+                        date: selectedDate,
+                        periodNumber: selectedPeriod,
+                        sessionType,
+                        labId: selectedLabId || undefined
+                    }
+                })
+            ]);
+
+            const enrolled = studentsRes.data?.data?.students || studentsRes.data?.students || [];
             setStudents(enrolled);
 
-            // Fetch existing attendance records for this session
-            const attendanceRes = await api.get('/attendance/session', {
-                params: {
-                    classId: selectedClassId,
-                    date: selectedDate,
-                    periodNumber: selectedPeriod,
-                    labId: selectedLabId || undefined
-                }
-            });
-
-            const existingAttendance = attendanceRes.data?.data?.attendance || [];
+            const existingRoster = attendanceRes.data?.data?.roster || [];
             const attendanceMap = {};
-            existingAttendance.forEach(rec => {
-                attendanceMap[rec.studentId] = {
-                    status: rec.status,
-                    remarks: rec.remarks || ''
-                };
+            existingRoster.forEach(rec => {
+                if (rec.isMarked) {
+                    attendanceMap[rec.studentId] = {
+                        status: rec.status,
+                        remarks: rec.remarks || ''
+                    };
+                }
             });
 
             // Default unrecorded students to 'present'
@@ -129,7 +129,13 @@ export default function AttendancePage() {
         } finally {
             setLoading(false);
         }
-    };
+    }, [selectedClassId, selectedDate, selectedPeriod, sessionType, selectedLabId]);
+
+    // 2. Load Class Details, Students, Existing Attendance, and Lab Layout
+    useEffect(() => {
+        if (!selectedClassId) return;
+        loadSessionData();
+    }, [selectedClassId, loadSessionData]);
 
     // Auto-update selectedLabId when selectedClass changes
     const handleClassChange = (classId) => {
@@ -265,7 +271,7 @@ export default function AttendancePage() {
                     </div>
                     <div>
                         <div className="flex items-center gap-2">
-                            <h1 className="text-lg font-bold text-slate-900 dark:text-white">Daily Lab & Classroom Attendance</h1>
+                            <h1 className="text-lg font-bold text-slate-900 dark:text-white">{t('attendance.title', { defaultValue: 'Daily Lab & Classroom Attendance' })}</h1>
                             <span className="text-3xs uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                                 Live Session
                             </span>
@@ -312,7 +318,7 @@ export default function AttendancePage() {
                         className="flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-semibold text-xs shadow-lg shadow-emerald-600/20 disabled:opacity-50 transition-all"
                     >
                         {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                        <span>Submit Attendance</span>
+                        <span>{saving ? t('common.loading', { ns: 'common', defaultValue: 'Saving...' }) : t('common.submit', { ns: 'common', defaultValue: 'Submit Attendance' })}</span>
                     </button>
                 </div>
             </header>
@@ -521,69 +527,87 @@ export default function AttendancePage() {
                                 </span>
                             </div>
 
-                            {/* Chairs Grid */}
+                            {/* Chairs Grid (Uses designer-placed chairs when configured, else lab capacity grid) */}
                             <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-8 gap-4 max-w-5xl mx-auto">
-                                {Array.from({ length: 40 }).map((_, idx) => {
-                                    const chairNum = String(idx + 1).padStart(3, '0');
-                                    const labPrefix = (currentLab?.name || '').includes('2') ? 'CL2' : 'CL1';
-                                    const chairIdent = `${labPrefix}-CH-${chairNum}`;
+                                {(() => {
+                                    const placedChairs = Array.isArray(labLayout?.elements)
+                                        ? labLayout.elements.filter(el => el.type === 'chair')
+                                        : [];
+                                    const labPrefix = (currentLab?.roomNumber === 'ROOM-102' || (currentLab?.name || '').includes('2')) ? 'CL2' :
+                                        currentLab?.roomNumber === 'ROOM-204' ? 'PHY' :
+                                        currentLab?.roomNumber === 'ROOM-302' ? 'CHEM' :
+                                        currentLab?.roomNumber === 'ROOM-304' ? 'BIO' : 'CL1';
 
-                                    // Find student allocated to this chair in this class
-                                    const allocation = chairAllocations.find(a => a.chairIdentifier === chairIdent);
-                                    const student = allocation?.student;
-                                    const studentId = student?.id;
-                                    const status = studentId ? (records[studentId]?.status || 'present') : null;
+                                    const seats = placedChairs.length > 0
+                                        ? placedChairs.map((ch, idx) => ({
+                                            chairIdent: ch.chairIdentifier || ch.itemNumber || ch.label || `${labPrefix}-CH-${String(idx + 1).padStart(3, '0')}`,
+                                            shortLabel: (ch.itemNumber || ch.label || `C-${String(idx + 1).padStart(3, '0')}`).split('-').slice(-1)[0]
+                                        }))
+                                        : Array.from({ length: currentLab?.capacity || 40 }).map((_, idx) => {
+                                            const num = String(idx + 1).padStart(3, '0');
+                                            return {
+                                                chairIdent: `${labPrefix}-CH-${num}`,
+                                                shortLabel: `C-${num}`
+                                            };
+                                        });
 
-                                    return (
-                                        <div
-                                            key={chairIdent}
-                                            onClick={() => {
-                                                if (studentId) toggleStatus(studentId);
-                                            }}
-                                            className={`p-3 rounded-xl border flex flex-col items-center justify-between text-center transition-all min-h-[96px] ${
-                                                !student
-                                                    ? 'bg-slate-50 dark:bg-slate-950/40 border-slate-200 dark:border-slate-800/60 opacity-40 cursor-not-allowed'
-                                                    : status === 'present'
-                                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-500/80 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 shadow-xs cursor-pointer'
-                                                    : status === 'absent'
-                                                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-400 dark:border-rose-500/80 hover:bg-rose-100 dark:hover:bg-rose-950/60 shadow-xs cursor-pointer'
-                                                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500/80 hover:bg-amber-100 dark:hover:bg-amber-950/60 shadow-xs cursor-pointer'
-                                            }`}
-                                        >
-                                            {/* Chair Identifier */}
-                                            <div className="flex items-center justify-between w-full text-3xs font-mono font-bold text-slate-500 dark:text-slate-400">
-                                                <span>C-{chairNum}</span>
-                                                {status && (
-                                                    <span className={`w-2 h-2 rounded-full ${
-                                                        status === 'present' ? 'bg-emerald-500' :
-                                                        status === 'absent' ? 'bg-rose-500' : 'bg-amber-500'
-                                                    }`} />
+                                    return seats.map(({ chairIdent, shortLabel }) => {
+                                        const allocation = chairAllocations.find(a => a.chairIdentifier === chairIdent);
+                                        const student = allocation?.student;
+                                        const studentId = student?.id;
+                                        const status = studentId ? (records[studentId]?.status || 'present') : null;
+
+                                        return (
+                                            <div
+                                                key={chairIdent}
+                                                onClick={() => {
+                                                    if (studentId) toggleStatus(studentId);
+                                                }}
+                                                className={`p-3 rounded-xl border flex flex-col items-center justify-between text-center transition-all min-h-[96px] ${
+                                                    !student
+                                                        ? 'bg-slate-50 dark:bg-slate-950/40 border-slate-200 dark:border-slate-800/60 opacity-40 cursor-not-allowed'
+                                                        : status === 'present'
+                                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-500/80 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 shadow-xs cursor-pointer'
+                                                        : status === 'absent'
+                                                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-400 dark:border-rose-500/80 hover:bg-rose-100 dark:hover:bg-rose-950/60 shadow-xs cursor-pointer'
+                                                        : 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500/80 hover:bg-amber-100 dark:hover:bg-amber-950/60 shadow-xs cursor-pointer'
+                                                }`}
+                                            >
+                                                {/* Chair Identifier */}
+                                                <div className="flex items-center justify-between w-full text-3xs font-mono font-bold text-slate-500 dark:text-slate-400">
+                                                    <span>{shortLabel}</span>
+                                                    {status && (
+                                                        <span className={`w-2 h-2 rounded-full ${
+                                                            status === 'present' ? 'bg-emerald-500' :
+                                                            status === 'absent' ? 'bg-rose-500' : 'bg-amber-500'
+                                                        }`} />
+                                                    )}
+                                                </div>
+
+                                                {/* Chair Icon */}
+                                                <Armchair className={`w-6 h-6 my-1 ${
+                                                    !student ? 'text-slate-400 dark:text-slate-600' :
+                                                    status === 'present' ? 'text-emerald-600 dark:text-emerald-400' :
+                                                    status === 'absent' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'
+                                                }`} />
+
+                                                {/* Student Info */}
+                                                {student ? (
+                                                    <div className="w-full">
+                                                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">
+                                                            {student.firstName}
+                                                        </div>
+                                                        <div className="text-3xs text-slate-500 dark:text-slate-400 font-mono truncate">
+                                                            {student.rollNumber ? `#${student.rollNumber}` : student.lastName}
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-3xs text-slate-400 dark:text-slate-600 font-mono">Vacant</span>
                                                 )}
                                             </div>
-
-                                            {/* Chair Icon */}
-                                            <Armchair className={`w-6 h-6 my-1 ${
-                                                !student ? 'text-slate-400 dark:text-slate-600' :
-                                                status === 'present' ? 'text-emerald-600 dark:text-emerald-400' :
-                                                status === 'absent' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'
-                                            }`} />
-
-                                            {/* Student Info */}
-                                            {student ? (
-                                                <div className="w-full">
-                                                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate leading-tight">
-                                                        {student.firstName}
-                                                    </div>
-                                                    <div className="text-3xs text-slate-500 dark:text-slate-400 font-mono truncate">
-                                                        {student.rollNumber ? `#${student.rollNumber}` : student.lastName}
-                                                    </div>
-                                                </div>
-                                            ) : (
-                                                <span className="text-3xs text-slate-400 dark:text-slate-600 font-mono">Vacant</span>
-                                            )}
-                                        </div>
-                                    );
-                                })}
+                                        );
+                                    });
+                                })()}
                             </div>
                         </div>
                     </div>

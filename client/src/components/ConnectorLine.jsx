@@ -156,7 +156,8 @@ export const getAnchorNormal = (shape, anchor, fallbackDx = 1, fallbackDy = 0) =
         default:
             baseAngle = (Math.atan2(fallbackDy, fallbackDx) * 180) / Math.PI;
     }
-    const totalAngle = baseAngle + (shape?.rotation || 0);
+    const isEdgeAnchor = resolvedAnchor === 'top' || resolvedAnchor === 'bottom' || resolvedAnchor === 'left' || resolvedAnchor === 'right';
+    const totalAngle = baseAngle + (isEdgeAnchor ? (shape?.rotation || 0) : 0);
     const rad = (totalAngle * Math.PI) / 180;
     return {
         x: Math.cos(rad),
@@ -415,20 +416,19 @@ export default function ConnectorLine({ connector, shapes = [], images = [], tex
     const sourceShape = useMemo(() => allConnectables.find(s => s.id === sourceId), [allConnectables, sourceId]);
     const targetShape = useMemo(() => allConnectables.find(s => s.id === targetId), [allConnectables, targetId]);
 
-    // If neither shape exists, neither point exists, and neither endpoint is currently being dragged, return null
-    if (!sourceShape && !targetShape && !sourcePoint && !targetPoint && !draggingEndpoint) {
-        return null;
-    }
+    const getShapeCenterRef = (shape) => (
+        shape ? { x: (shape.x || 0) + (shape.width || 0) / 2, y: (shape.y || 0) + (shape.height || 0) / 2 } : null
+    );
 
     const actualSourcePoint = useMemo(() => {
         if (draggingEndpoint === 'source' && dragPoint) return dragPoint;
-        if (sourceShape) return getAnchorPoint(sourceShape, sourceAnchor, targetShape ? { x: targetShape.x, y: targetShape.y } : targetPoint);
+        if (sourceShape) return getAnchorPoint(sourceShape, sourceAnchor, getShapeCenterRef(targetShape) || targetPoint);
         return sourcePoint || (targetShape ? getAnchorPoint(targetShape, targetAnchor) : null);
     }, [sourceShape, sourceAnchor, draggingEndpoint, dragPoint, sourcePoint, targetShape, targetPoint, targetAnchor]);
 
     const actualTargetPoint = useMemo(() => {
         if (draggingEndpoint === 'target' && dragPoint) return dragPoint;
-        if (targetShape) return getAnchorPoint(targetShape, targetAnchor, sourceShape ? { x: sourceShape.x, y: sourceShape.y } : sourcePoint);
+        if (targetShape) return getAnchorPoint(targetShape, targetAnchor, getShapeCenterRef(sourceShape) || sourcePoint);
         return targetPoint || (sourceShape ? getAnchorPoint(sourceShape, sourceAnchor) : null);
     }, [targetShape, targetAnchor, draggingEndpoint, dragPoint, targetPoint, sourceShape, sourcePoint, sourceAnchor]);
 
@@ -442,28 +442,36 @@ export default function ConnectorLine({ connector, shapes = [], images = [], tex
     const arrowSize = strokeWidth * 4;
 
     // Calculate angles for arrows ensuring proper orientation relative to shape rotation
-    const sourceAngle = useMemo(() => getConnectorArrowAngle(
-        'source',
-        actualSourcePoint,
-        actualTargetPoint,
-        pathType,
-        (waypoint || draggingEndpoint === 'waypoint') ? actualWaypoint : null,
-        sourceAnchor,
-        targetAnchor,
-        sourceShape,
-        targetShape
+    const sourceAngle = useMemo(() => (
+        actualSourcePoint && actualTargetPoint
+            ? getConnectorArrowAngle(
+                'source',
+                actualSourcePoint,
+                actualTargetPoint,
+                pathType,
+                (waypoint || draggingEndpoint === 'waypoint') ? actualWaypoint : null,
+                sourceAnchor,
+                targetAnchor,
+                sourceShape,
+                targetShape
+            )
+            : 0
     ), [actualSourcePoint, actualTargetPoint, pathType, waypoint, draggingEndpoint, actualWaypoint, sourceAnchor, targetAnchor, sourceShape, targetShape]);
 
-    const targetAngle = useMemo(() => getConnectorArrowAngle(
-        'target',
-        actualSourcePoint,
-        actualTargetPoint,
-        pathType,
-        (waypoint || draggingEndpoint === 'waypoint') ? actualWaypoint : null,
-        sourceAnchor,
-        targetAnchor,
-        sourceShape,
-        targetShape
+    const targetAngle = useMemo(() => (
+        actualSourcePoint && actualTargetPoint
+            ? getConnectorArrowAngle(
+                'target',
+                actualSourcePoint,
+                actualTargetPoint,
+                pathType,
+                (waypoint || draggingEndpoint === 'waypoint') ? actualWaypoint : null,
+                sourceAnchor,
+                targetAnchor,
+                sourceShape,
+                targetShape
+            )
+            : 0
     ), [actualSourcePoint, actualTargetPoint, pathType, waypoint, draggingEndpoint, actualWaypoint, sourceAnchor, targetAnchor, sourceShape, targetShape]);
 
     // Compute effective line start and end points retracted by arrowhead size so line enters base of pointer
@@ -495,10 +503,6 @@ export default function ConnectorLine({ connector, shapes = [], images = [], tex
         if (!actualSourcePoint || !actualTargetPoint) return { x: 0, y: 0 };
         return getConnectorMidpoint(actualSourcePoint, actualTargetPoint, pathType, waypoint || (draggingEndpoint === 'waypoint' ? actualWaypoint : null), sourceAnchor, targetAnchor, sourceShape, targetShape);
     }, [actualSourcePoint, actualTargetPoint, pathType, waypoint, draggingEndpoint, actualWaypoint, sourceAnchor, targetAnchor, sourceShape, targetShape]);
-
-    if (!actualSourcePoint || !actualTargetPoint || !pathData) {
-        return null;
-    }
 
     // Handle dragging with canvas-relative coordinates
     useEffect(() => {
@@ -585,7 +589,11 @@ export default function ConnectorLine({ connector, shapes = [], images = [], tex
             window.removeEventListener('pointermove', handlePointerMove);
             window.removeEventListener('pointerup', handlePointerUp);
         };
-    }, [draggingEndpoint, shapes, id, onUpdate]);
+    }, [draggingEndpoint, allConnectables, id, onUpdate, pathType, actualSourcePoint, actualTargetPoint]);
+
+    if ((!sourceShape && !targetShape && !sourcePoint && !targetPoint && !draggingEndpoint) || !actualSourcePoint || !actualTargetPoint || !pathData) {
+        return null;
+    }
 
     const handlePointerDown = (endpoint, e) => {
         e.stopPropagation();

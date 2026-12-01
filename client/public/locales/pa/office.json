@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ਆਫਿਸ ਅਤੇ ਮੀਡੀਆ ਸੂਟ",
+    "docsTitle": "ਲੈਬਡੌਕਸ ਵਰਡ",
+    "sheetsTitle": "ਲੈਬਸ਼ੀਟਸ ਐਕਸਲ",
+    "slidesTitle": "ਲੈਬਸਲਾਈਡਸ",
+    "pdfTitle": "PDF ਸਟੂਡੀਓ",
+    "converterTitle": "ਯੂਨੀਵਰਸਲ ਕਨਵਰਟਰ"
+  },
+  "menu": {
+    "file": "ਫਾਈਲ",
+    "edit": "ਸੋਧੋ",
+    "view": "ਦਿੱਖ",
+    "insert": "ਸ਼ਾਮਲ ਕਰੋ",
+    "format": "ਫਾਰਮੈਟ",
+    "formulas": "ਫਾਰਮੂਲੇ",
+    "review": "ਸਮੀਖਿਆ",
+    "tools": "ਟੂਲ"
+  },
+  "actions": {
+    "newDoc": "ਨਵਾਂ ਦਸਤਾਵੇਜ਼",
+    "save": "ਸੁਰੱਖਿਅਤ ਕਰੋ",
+    "saving": "ਸੁਰੱਖਿਅਤ ਹੋ ਰਿਹਾ ਹੈ...",
+    "savedCloud": "ਕਲਾਊਡ ਵਿੱਚ ਸੁਰੱਖਿਅਤ",
+    "printPreview": "ਪ੍ਰਿੰਟ ਝਲਕ",
+    "headerFooter": "ਹੈਡਰ ਅਤੇ ਫੁੱਟਰ",
+    "export": "ਨਿਰਯਾਤ",
+    "share": "ਸਾਂਝਾ ਕਰੋ",
+    "untitledDocument": "ਬਿਨਾਂ ਸਿਰਲੇਖ ਦਸਤਾਵੇਜ਼",
+    "untitledWorkbook": "ਬਿਨਾਂ ਸਿਰਲੇਖ ਵਰਕਬੁੱਕ",
+    "untitledPresentation": "ਬਿਨਾਂ ਸਿਰਲੇਖ ਪੇਸ਼ਕਾਰੀ"
+  },
+  "language": {
+    "docLanguage": "ਦਸਤਾਵੇਜ਼ ਦੀ ਭਾਸ਼ਾ",
+    "writingDirection": "ਲਿਖਣ ਦੀ ਦਿਸ਼ਾ",
+    "ltr": "ਖੱਬੇ ਤੋਂ ਸੱਜੇ (LTR)",
+    "rtl": "ਸੱਜੇ ਤੋਂ ਖੱਬੇ (RTL)"
+  },
+  "sheets": {
+    "ready": "ਤਿਆਰ",
+    "addSheet": "ਸ਼ੀਟ ਸ਼ਾਮਲ ਕਰੋ"
+  },
+  "docs": {
+    "wordCount": "{{count}} ਸ਼ਬਦ"
+  },
+  "slides": {
+    "newSlide": "ਨਵੀਂ ਸਲਾਈਡ",
+    "startSlideshow": "ਸਲਾਈਡਸ਼ੋ ਸ਼ੁਰੂ ਕਰੋ"
+  }
+}

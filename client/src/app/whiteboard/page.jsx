@@ -133,7 +133,8 @@ export default function WhiteboardPage() {
         const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5001');
         socketRef.current = io(socketUrl, {
             path: '/socket.io',
-            transports: ['websocket', 'polling']
+            transports: ['websocket', 'polling'],
+            auth: (cb) => cb({ token: useAuthStore.getState().accessToken || null })
         });
 
         socketRef.current.on('connect', () => {

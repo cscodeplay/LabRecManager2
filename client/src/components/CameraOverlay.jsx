@@ -5,6 +5,7 @@ import {
     Video, VideoOff, Mic, MicOff, Settings, X, Move, Maximize2, Minimize2,
     Volume2, VolumeX, User
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 
 const RemoteVideoRenderer = ({ stream }) => {
     const ref = useRef(null);

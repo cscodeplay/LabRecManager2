@@ -1,9 +1,9 @@
 'use client';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import AppLayout from './AppLayout';
-import { useThemeStore, useLanguageStore } from '@/lib/store';
+import { useThemeStore, useLanguageStore, useAuthStore } from '@/lib/store';
 import WhiteboardNotificationListener from './WhiteboardNotificationListener';
 import TimetableNotificationListener from './TimetableNotificationListener';
 import MeetingNotificationListener from './MeetingNotificationListener';
@@ -17,20 +17,32 @@ import InstructorLectureIsland from './InstructorLectureIsland';
 import { DriveImportProvider } from '@/context/DriveImportContext';
 
 function LanguageInitializer() {
-    const { language } = useLanguageStore();
+    const { language, hydrateFromUserAndSchool } = useLanguageStore();
+    const { user, _hasHydrated } = useAuthStore();
+    const hydratedKeyRef = useRef(null);
 
     useEffect(() => {
-        // Sync language with i18next on mount
-        import('@/lib/i18n').then(({ default: i18n, SUPPORTED_LANGUAGES }) => {
-            if (i18n.language !== language) {
-                i18n.changeLanguage(language);
+        if (!_hasHydrated || !user) return;
+        const key = `${user.id || ''}:${user.preferredLanguage || ''}:${user.localePrefs?.locale || ''}:${user.school?.primaryLanguage || ''}:${user.school?.localePrefs?.locale || ''}`;
+        if (hydratedKeyRef.current !== key) {
+            hydratedKeyRef.current = key;
+            hydrateFromUserAndSchool(user, user.school);
+        }
+    }, [_hasHydrated, user, hydrateFromUserAndSchool]);
+
+    useEffect(() => {
+        // Sync language, HTML attributes, RTL direction, and optional server overrides
+        import('@/lib/i18n').then(async ({ default: i18n, SUPPORTED_LANGUAGES, loadLanguageBundle }) => {
+            if (typeof loadLanguageBundle === 'function') {
+                await loadLanguageBundle(language);
             }
-            // Set RTL for Urdu
+            if (i18n.language !== language) {
+                await i18n.changeLanguage(language);
+            }
             const selectedLang = SUPPORTED_LANGUAGES.find(l => l.code === language);
-            if (selectedLang?.dir === 'rtl') {
-                document.documentElement.dir = 'rtl';
-            } else {
-                document.documentElement.dir = 'ltr';
+            if (typeof document !== 'undefined') {
+                document.documentElement.lang = language || 'en';
+                document.documentElement.dir = selectedLang?.dir === 'rtl' ? 'rtl' : 'ltr';
             }
         });
     }, [language]);

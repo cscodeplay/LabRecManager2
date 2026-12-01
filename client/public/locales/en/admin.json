@@ -1,0 +1,26 @@
+{
+  "school": {
+    "title": "School Profile",
+    "subtitle": "Manage institutional branding, regional formats, and terminology"
+  },
+  "labs": {
+    "title": "Labs & Hardware Management",
+    "addLab": "Add Computer Lab"
+  },
+  "procurement": {
+    "title": "Procurement & GeM Comparison",
+    "estimatedCost": "Estimated Cost"
+  },
+  "users": {
+    "title": "Manage Users"
+  },
+  "reports": {
+    "title": "Institutional Reports"
+  },
+  "tickets": {
+    "title": "IT Support & Maintenance Desk"
+  },
+  "storage": {
+    "title": "Storage & Quotas"
+  }
+}

@@ -122,10 +122,10 @@ export default function WhiteboardGraphObject({
             if (!parsed.error) {
                 try {
                     if (parsed.type === 'parametric' && parsed.parametric) {
-                        compiledX = compileExpression(parsed.parametric.xExpr);
-                        compiledY = compileExpression(parsed.parametric.yExpr);
+                        compiledX = compileExpression(parsed.parametric.xExpr, { angleUnit });
+                        compiledY = compileExpression(parsed.parametric.yExpr, { angleUnit });
                     } else if (parsed.expression) {
-                        compiled = compileExpression(parsed.expression);
+                        compiled = compileExpression(parsed.expression, { angleUnit });
                     }
                 } catch (err) {
                     parsed.error = err.message;
@@ -143,7 +143,7 @@ export default function WhiteboardGraphObject({
                 compiledY
             };
         });
-    }, [graph?.equations]);
+    }, [graph?.equations, angleUnit]);
 
     // View bounds: [xMin, xMax, yMin, yMax]
     const viewBounds = graph?.viewBounds || { xMin: -10, xMax: 10, yMin: -6, yMax: 6 };

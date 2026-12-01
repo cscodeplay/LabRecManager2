@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDate } from '@/lib/dateUtils';
 
 export default function OfficeOpenImportMenu({
     currentApp = 'pdf', // 'pdf' | 'word' | 'excel' | 'presentation' | 'media' | 'converter'
@@ -16,7 +17,8 @@ export default function OfficeOpenImportMenu({
     onFileSelected,
     onOpenOfficeDoc,
     className = '',
-    iconOnly = false
+    iconOnly = false,
+    align = 'left'
 }) {
     const router = useRouter();
     const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -139,7 +141,7 @@ export default function OfficeOpenImportMenu({
             <button
                 type="button"
                 onClick={() => setDropdownOpen(!dropdownOpen)}
-                className={`h-8 ${iconOnly ? 'w-8 px-0 justify-center' : 'px-2.5'} rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center gap-1.5 shadow-xs transition-colors`}
+                className={`h-8 ${iconOnly ? 'w-8 px-0 justify-center' : 'px-2.5'} rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium text-xs flex items-center gap-1.5 shadow-xs transition-colors`}
                 title="Open or Import Documents"
                 aria-label="Open or Import Documents"
             >
@@ -154,7 +156,7 @@ export default function OfficeOpenImportMenu({
 
             {/* Dropdown Popover */}
             {dropdownOpen && (
-                <div className="absolute left-0 top-full mt-1.5 w-64 bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150">
+                <div className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1.5 w-64 bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150`}>
                     <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-2.5 py-1">
                         Open & Import Files
                     </div>
@@ -312,7 +314,7 @@ export default function OfficeOpenImportMenu({
                                                     <span>•</span>
                                                     <span>{(f.fileSize / 1024).toFixed(1)} KB</span>
                                                     <span>•</span>
-                                                    <span>{new Date(f.updatedAt).toLocaleDateString()}</span>
+                                                    <span>{formatDate(f.updatedAt)}</span>
                                                 </div>
                                             </div>
                                         </div>

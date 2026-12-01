@@ -9,7 +9,7 @@
     "assignedWork": "Assigned Work",
     "reviewSubmissions": "Review Submissions",
     "review": "Review",
-    "documents": "Documents",
+    "documents": "Office Suite",
     "sharedDocs": "Shared Docs",
     "storage": "Storage",
     "grades": "Grades",
@@ -31,7 +31,21 @@
     "calendar": "Calendar",
     "myTimetable": "My Timetable",
     "teachingDashboard": "Teaching",
-    "lecturePlans": "Lecture Plans"
+    "lecturePlans": "Lecture Plans",
+    "attendance": "Attendance",
+    "users": "Users",
+    "practiceIde": "Practice IDE",
+    "labs": "Labs & Hardware",
+    "training": "Training",
+    "meetings": "Meetings & Collab",
+    "quizzes": "Quizzes",
+    "studentProgress": "Student Progress",
+    "operationsAudit": "Operations & Audit",
+    "notes": "Notes",
+    "rolesAccess": "Roles & Access",
+    "plans": "Plans",
+    "teaching": "Teaching",
+    "submissions": "Submissions"
   },
   "common": {
     "save": "Save",
@@ -69,7 +83,25 @@
     "phone": "Phone",
     "address": "Address",
     "viewAll": "View all",
-    "createTicket": "Create a ticket"
+    "createTicket": "Create a ticket",
+    "export": "Export",
+    "import": "Import",
+    "print": "Print",
+    "share": "Share",
+    "refresh": "Refresh",
+    "reset": "Reset",
+    "saveChanges": "Save Changes",
+    "create": "Create",
+    "update": "Update",
+    "preview": "Preview",
+    "clear": "Clear",
+    "apply": "Apply",
+    "default": "Default",
+    "none": "None",
+    "currency": "Currency",
+    "timezone": "Timezone",
+    "language": "Language",
+    "paperSize": "Paper Size"
   },
   "auth": {
     "login": "Sign In",
@@ -292,5 +324,31 @@
     "created": "created",
     "updated": "updated",
     "deleted": "deleted"
+  },
+  "settings": {
+    "title": "Settings",
+    "profile": "Profile",
+    "devices": "Devices",
+    "voice": "AI Teacher Voice",
+    "notifications": "Notifications",
+    "appearance": "Appearance",
+    "security": "Security",
+    "regional": "Region",
+    "displayLanguage": "Display Language",
+    "regionalPreset": "Regional Format Preset",
+    "livePreview": "Live Format Preview",
+    "preferencesSaved": "Language & regional preferences saved!",
+    "theme": "Theme",
+    "light": "Light",
+    "dark": "Dark",
+    "system": "System"
+  },
+  "validation": {
+    "required": "This field is required",
+    "invalidEmail": "Please enter a valid email address"
+  },
+  "chrome": {
+    "searchPlaceholder": "Search labs, docs, assignments, users...",
+    "readOnlyBanner": "Historical Session (Read-Only)"
   }
 }

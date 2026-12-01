@@ -7,11 +7,13 @@ import { Award, Search, FileText, TrendingUp, Calendar, CheckCircle, Eye, Clock,
 import { useAuthStore } from '@/lib/store';
 import { gradesAPI, gradeScalesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { useTranslation } from 'react-i18next';
 import PageHeader from '@/components/PageHeader';
 import AssignmentSuiteTabs from '@/components/AssignmentSuiteTabs';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
 
 export default function GradesPage() {
+    const { t } = useTranslation(['academic', 'common']);
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated, selectedSessionId } = useAuthStore();
     const [grades, setGrades] = useState([]);
@@ -146,7 +148,7 @@ export default function GradesPage() {
     return (
         <div className="min-h-screen bg-slate-50">
             <PageHeader
-                title={user?.role === 'student' ? 'My Grades' : 'Grading'}
+                title={user?.role === 'student' ? t('nav.grades', { ns: 'common', defaultValue: 'My Grades' }) : t('nav.grades', { ns: 'common', defaultValue: 'Grading' })}
                 titleHindi={user?.role === 'student' ? 'मेरे ग्रेड' : 'ग्रेडिंग'}
             >
                 {user?.role !== 'student' && (

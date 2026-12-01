@@ -14,6 +14,7 @@ import { useAuthStore } from '@/lib/store';
 import api, { trainingAPI, classesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import { formatDate } from '@/lib/dateUtils';
+import { formatTimeLocale } from '@/lib/localeUtils';
 import AiTrainingCopilot from '@/components/AiTrainingCopilot';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import MathRenderer from '@/components/MathRenderer';
@@ -475,7 +476,7 @@ export default function PedagogyBuilderPage() {
                         exerciseForm,
                         timestamp: Date.now()
                     }));
-                    setBuilderSavedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+                    setBuilderSavedTime(formatTimeLocale(new Date(), { second: '2-digit' }));
                 } catch (e) {}
             }
         }, 800);

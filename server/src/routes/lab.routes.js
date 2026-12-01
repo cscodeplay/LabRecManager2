@@ -2459,7 +2459,7 @@ router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => 
             name: cls.name,
             gradeLevel: cls.gradeLevel,
             stream: cls.stream,
-            studentCount: cls._count?.enrollments || 40
+            studentCount: cls._count?.enrollments ?? 0
         }));
 
         const maxClassStrength = assignedClasses.length > 0
@@ -2486,13 +2486,13 @@ router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => 
             maxClassStrength,
             overcapacityAlert,
             recommendedBatches,
-            allocatedChairsCount: lab._count?.chairAllocations || 0
+            allocatedChairsCount: lab._count?.chairAllocations ?? 0
         };
     });
 
     // Analyze capacity variance per class
     const classAnalysis = classes.map(cls => {
-        const studentCount = cls._count?.enrollments || 40;
+        const studentCount = cls._count?.enrollments ?? 0;
         const compLab = cls.assignedComputerLab || labs.find(l => l.roomNumber === 'ROOM-101');
         const scienceLabLimit = 35; // Physical limit for Physics, Chemistry, Biology labs
         const compLabLimit = compLab ? compLab.capacity : 40;
@@ -2537,6 +2537,66 @@ router.get('/capacity-analysis', authenticate, asyncHandler(async (req, res) => 
     });
 }));
 
+const DEFAULT_COMPUTER_LAB_DIMENSIONS = {
+    lengthMeters: 7.79,
+    breadthMeters: 5.67,
+    heightMeters: 3.25,
+    rotation: 0,
+    scale: 100,
+    door: {
+        wall: 'bottom',
+        offset: 254,
+        width: 124,
+        heightMeters: 2.04,
+        isDouble: true,
+        swing: 'inside',
+        label: 'MAIN DOUBLE DOOR'
+    }
+};
+
+function normalizeLabLayoutConfig(labName, rawConfig) {
+    const cfg = rawConfig && typeof rawConfig === 'object' ? { ...rawConfig } : {};
+    const isComputerLab = String(labName || '').toLowerCase().includes('computer');
+    if (isComputerLab) {
+        const savedDims = cfg.roomDimensions || {};
+        const savedDoor = savedDims.door || {};
+        cfg.roomDimensions = {
+            ...DEFAULT_COMPUTER_LAB_DIMENSIONS,
+            ...savedDims,
+            heightMeters: Number(savedDims.heightMeters || DEFAULT_COMPUTER_LAB_DIMENSIONS.heightMeters),
+            door: {
+                ...DEFAULT_COMPUTER_LAB_DIMENSIONS.door,
+                ...savedDoor,
+                width: Number(savedDoor.width || DEFAULT_COMPUTER_LAB_DIMENSIONS.door.width),
+                heightMeters: Number(savedDoor.heightMeters || DEFAULT_COMPUTER_LAB_DIMENSIONS.door.heightMeters),
+                isDouble: typeof savedDoor.isDouble === 'boolean' ? savedDoor.isDouble : Number(savedDoor.width || 124) >= 110
+            }
+        };
+    }
+    if (Array.isArray(cfg.elements)) {
+        cfg.elements = cfg.elements.map(el => {
+            if (!el || typeof el !== 'object') return el;
+            const type = String(el.type || '').toLowerCase();
+            const isTable = type === 'table' || type === 'desk';
+            return {
+                ...el,
+                width: Number(el.width ?? (isTable ? 119 : 60)),
+                height: Number(el.height ?? el.depth ?? (isTable ? 60 : 50)),
+                ...(isTable ? { heightMeters: Number(el.heightMeters || 0.73) } : {})
+            };
+        });
+    }
+    if (Array.isArray(cfg.cables)) {
+        cfg.cables = cfg.cables.map((c, idx) => ({
+            ...c,
+            id: c.id || `cable-${c.fromId || c.from}-${c.toId || c.to}-${idx}`,
+            fromId: c.fromId || c.from,
+            toId: c.toId || c.to
+        }));
+    }
+    return cfg;
+}
+
 /**
  * @route   GET /api/labs/:id/layout
  * @desc    Get complete canvas layout configuration, inventory items, and chair allocations
@@ -2575,10 +2635,15 @@ router.get('/:id/layout', authenticate, asyncHandler(async (req, res) => {
         }
     });
 
+    const normalizedLab = {
+        ...lab,
+        layoutConfig: normalizeLabLayoutConfig(lab.name, lab.layoutConfig)
+    };
+
     res.json({
         success: true,
         data: {
-            ...lab,
+            ...normalizedLab,
             chairAllocations
         }
     });
@@ -2598,8 +2663,16 @@ router.put('/:id/layout', authenticate, authorize('admin', 'principal', 'instruc
         return res.status(400).json({ success: false, message: 'layoutConfig is required' });
     }
 
+    const existing = await prisma.lab.findFirst({
+        where: { id, ...(schoolId && { schoolId }) },
+        select: { id: true }
+    });
+    if (!existing) {
+        return res.status(404).json({ success: false, message: 'Lab not found' });
+    }
+
     const updated = await prisma.lab.update({
-        where: { id },
+        where: { id: existing.id },
         data: { layoutConfig }
     });
 
@@ -2630,6 +2703,7 @@ router.get('/:id/inventory-pool', authenticate, asyncHandler(async (req, res) =>
     if (lab.layoutConfig && Array.isArray(lab.layoutConfig.elements)) {
         lab.layoutConfig.elements.forEach(el => {
             if (el.invId) placedInvIds.add(el.invId);
+            if (el.itemNumber) placedItemNumbers.add(el.itemNumber);
             if (el.label) placedItemNumbers.add(el.label);
         });
     }
@@ -2644,7 +2718,8 @@ router.get('/:id/inventory-pool', authenticate, asyncHandler(async (req, res) =>
             brand: true,
             modelNo: true,
             serialNo: true,
-            specs: true
+            specs: true,
+            imageUrl: true
         },
         orderBy: [{ itemType: 'asc' }, { itemNumber: 'asc' }]
     });
@@ -2677,6 +2752,15 @@ router.get('/:id/inventory-pool', authenticate, asyncHandler(async (req, res) =>
 router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { classId, sessionId } = req.query;
+    const schoolId = req.user.schoolId;
+
+    const lab = await prisma.lab.findFirst({
+        where: { id, ...(schoolId && { schoolId }) },
+        select: { id: true }
+    });
+    if (!lab) {
+        return res.status(404).json({ success: false, message: 'Lab not found' });
+    }
 
     const where = { labId: id };
     if (classId) where.classId = classId;
@@ -2690,13 +2774,40 @@ router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res)
     const allocations = await prisma.labChairAllocation.findMany({
         where,
         include: {
-            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true, rollNumber: true } },
+            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } },
             class: { select: { id: true, name: true, stream: true } }
         },
         orderBy: { chairIdentifier: 'asc' }
     });
 
-    res.json({ success: true, data: { allocations }, allocations });
+    // Hydrate roll numbers from ClassEnrollment (rollNumber lives on ClassEnrollment, not User)
+    const studentIds = [...new Set(allocations.map(a => a.studentId).filter(Boolean))];
+    const classIds = [...new Set(allocations.map(a => a.classId).filter(Boolean))];
+    const rollMap = new Map();
+    if (studentIds.length > 0 && classIds.length > 0) {
+        const enrollments = await prisma.classEnrollment.findMany({
+            where: {
+                studentId: { in: studentIds },
+                classId: { in: classIds }
+            },
+            select: { classId: true, studentId: true, rollNumber: true }
+        });
+        enrollments.forEach(enr => {
+            rollMap.set(`${enr.classId}:${enr.studentId}`, enr.rollNumber);
+        });
+    }
+
+    const hydratedAllocations = allocations.map(a => ({
+        ...a,
+        student: a.student
+            ? {
+                ...a.student,
+                rollNumber: rollMap.get(`${a.classId}:${a.studentId}`) ?? null
+            }
+            : null
+    }));
+
+    res.json({ success: true, data: { allocations: hydratedAllocations }, allocations: hydratedAllocations });
 }));
 
 /**
@@ -2707,9 +2818,17 @@ router.get('/:id/chair-allocations', authenticate, asyncHandler(async (req, res)
 router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal', 'instructor', 'lab_assistant'), asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { classId, studentId, chairIdentifier, computerIdentifier, sessionId, academicYearId, stationNumber, batch = 'ALL' } = req.body;
+    const schoolId = req.user.schoolId;
 
     if (!classId || !chairIdentifier) {
         return res.status(400).json({ success: false, message: 'classId and chairIdentifier are required' });
+    }
+
+    const lab = await prisma.lab.findFirst({
+        where: { id, ...(schoolId && { schoolId }) }
+    });
+    if (!lab) {
+        return res.status(404).json({ success: false, message: 'Lab not found' });
     }
 
     // If studentId is null/empty, unassign the chair for this class
@@ -2724,15 +2843,13 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
         return res.json({ success: true, message: 'Chair unassigned successfully', data: null });
     }
 
-    const lab = await prisma.lab.findUnique({ where: { id } });
     const cls = await prisma.class.findUnique({ where: { id: classId } });
-
-    if (!lab || !cls) {
-        return res.status(404).json({ success: false, message: 'Lab or Class not found' });
+    if (!cls) {
+        return res.status(404).json({ success: false, message: 'Class not found' });
     }
 
     // Validation: If this is a Computer Lab, ensure class is assigned to this computer lab
-    if (lab.roomNumber === 'ROOM-101' || lab.roomNumber === 'ROOM-102') {
+    if (lab.roomNumber === 'ROOM-101' || lab.roomNumber === 'ROOM-102' || (lab.name || '').toLowerCase().includes('computer')) {
         if (cls.assignedComputerLabId && cls.assignedComputerLabId !== id) {
             return res.status(400).json({
                 success: false,
@@ -2741,37 +2858,52 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
         }
     }
 
-    // Upsert student chair & computer allocation
-    const allocation = await prisma.labChairAllocation.upsert({
-        where: {
-            unique_chair_per_class: {
+    const isUuid = academicYearId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(academicYearId);
+    const safeAcademicYearId = isUuid ? academicYearId : (cls.academicYearId || null);
+
+    // Move-safe transactional upsert: clear any prior seat held by the same student in this lab+class
+    // so moving a student to a new chair never collides with unique_student_per_lab_class.
+    const allocation = await prisma.$transaction(async (tx) => {
+        await tx.labChairAllocation.deleteMany({
+            where: {
                 labId: id,
                 classId,
-                chairIdentifier
+                studentId,
+                NOT: { chairIdentifier }
             }
-        },
-        update: {
-            studentId,
-            computerIdentifier: computerIdentifier || null,
-            sessionId: sessionId || null,
-            academicYearId: academicYearId || null,
-            stationNumber: stationNumber || null,
-            batch
-        },
-        create: {
-            labId: id,
-            classId,
-            studentId,
-            chairIdentifier,
-            computerIdentifier: computerIdentifier || null,
-            sessionId: sessionId || null,
-            academicYearId: academicYearId || null,
-            stationNumber: stationNumber || null,
-            batch
-        },
-        include: {
-            student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true, rollNumber: true } }
-        }
+        });
+
+        return tx.labChairAllocation.upsert({
+            where: {
+                unique_chair_per_class: {
+                    labId: id,
+                    classId,
+                    chairIdentifier
+                }
+            },
+            update: {
+                studentId,
+                computerIdentifier: computerIdentifier || null,
+                sessionId: sessionId || null,
+                academicYearId: safeAcademicYearId,
+                stationNumber: stationNumber || null,
+                batch
+            },
+            create: {
+                labId: id,
+                classId,
+                studentId,
+                chairIdentifier,
+                computerIdentifier: computerIdentifier || null,
+                sessionId: sessionId || null,
+                academicYearId: safeAcademicYearId,
+                stationNumber: stationNumber || null,
+                batch
+            },
+            include: {
+                student: { select: { id: true, firstName: true, lastName: true, admissionNumber: true } }
+            }
+        });
     });
 
     res.json({ success: true, message: 'Chair & Computer mapped successfully', data: allocation });
@@ -2785,12 +2917,13 @@ router.post('/:id/chair-allocation', authenticate, authorize('admin', 'principal
 router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'principal', 'instructor'), asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { classId, chairPrefix, sessionId } = req.body;
+    const schoolId = req.user.schoolId;
 
     if (!classId) {
         return res.status(400).json({ success: false, message: 'classId is required' });
     }
 
-    const lab = await prisma.lab.findUnique({ where: { id } });
+    const lab = await prisma.lab.findFirst({ where: { id, ...(schoolId && { schoolId }) } });
     const cls = await prisma.class.findUnique({
         where: { id: classId },
         include: {
@@ -2815,13 +2948,9 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
 
     const allocations = [];
     await prisma.$transaction(async (tx) => {
-        // Clean existing class allocations in this lab for this session (or all if not specified)
-        const deleteWhere = { labId: id, classId };
-        if (sessionId) {
-            deleteWhere.sessionId = sessionId;
-        }
+        // Delete all existing allocations for this (labId, classId) so unique constraints cannot collide
         await tx.labChairAllocation.deleteMany({
-            where: deleteWhere
+            where: { labId: id, classId }
         });
 
         // Allocate up to lab capacity
@@ -2842,6 +2971,7 @@ router.post('/:id/auto-seat-allocation', authenticate, authorize('admin', 'princ
                     chairIdentifier,
                     computerIdentifier,
                     sessionId: sessionId || null,
+                    academicYearId: cls.academicYearId || null,
                     stationNumber: `PC-${num}`,
                     batch: 'ALL'
                 }

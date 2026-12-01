@@ -338,7 +338,7 @@ export default function WhiteboardDocumentObject({
                     </div>
 
                     {/* Right: Quick Action Controls */}
-                    <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
                         {/* Expand to Inset Window */}
                         <button
                             type="button"
@@ -444,7 +444,7 @@ export default function WhiteboardDocumentObject({
                     </div>
 
                     {/* Right: Window Controls */}
-                    <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                    <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}>
                         {/* Collapse to Link Badge */}
                         <button
                             type="button"

@@ -79,6 +79,8 @@ export default function WhiteboardPdfViewer({
     const pageContainersRef = useRef({});
     const canvasRefs = useRef({});
     const renderTasksRef = useRef({});
+    const renderTokenRef = useRef({});
+    const renderedPagesRef = useRef(new Set());
     const dragStartRef = useRef({ x: 0, y: 0, objX: 0, objY: 0 });
     const resizeStartRef = useRef({ x: 0, y: 0, w: 0, h: 0, objX: 0, objY: 0 });
     const panStartRef = useRef({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
@@ -112,6 +114,8 @@ export default function WhiteboardPdfViewer({
         }
 
         let isMounted = true;
+        let activeDoc = null;
+        let activeLoadingTask = null;
         setLoadingPdf(true);
         setPdfError(null);
 
@@ -140,9 +144,14 @@ export default function WhiteboardPdfViewer({
                         cMapPacked: true
                     });
                 }
+                activeLoadingTask = loadingTask;
 
                 const doc = await loadingTask.promise;
-                if (!isMounted) return;
+                if (!isMounted) {
+                    try { doc?.destroy?.(); } catch {}
+                    return;
+                }
+                activeDoc = doc;
 
                 setPdfDoc(doc);
                 setTotalPages(doc.numPages);
@@ -160,6 +169,8 @@ export default function WhiteboardPdfViewer({
 
         return () => {
             isMounted = false;
+            try { activeLoadingTask?.destroy?.(); } catch {}
+            try { activeDoc?.destroy?.(); } catch {}
         };
     }, [rawPdfUrl]);
 
@@ -168,6 +179,9 @@ export default function WhiteboardPdfViewer({
         if (!pdfDoc) return;
         const canvas = canvasRefs.current[pageNum];
         if (!canvas) return;
+
+        const token = (renderTokenRef.current[pageNum] || 0) + 1;
+        renderTokenRef.current[pageNum] = token;
 
         // Cancel any pending render task on this page
         if (renderTasksRef.current[pageNum]) {
@@ -179,6 +193,7 @@ export default function WhiteboardPdfViewer({
 
         try {
             const page = await pdfDoc.getPage(pageNum);
+            if (renderTokenRef.current[pageNum] !== token) return;
             const initialViewport = page.getViewport({ scale: 1.0 });
 
             // Calculate base container display width
@@ -212,9 +227,16 @@ export default function WhiteboardPdfViewer({
             const task = page.render(renderContext);
             renderTasksRef.current[pageNum] = task;
             await task.promise;
+            if (renderTokenRef.current[pageNum] !== token) return;
             delete renderTasksRef.current[pageNum];
 
-            setRenderedPages(prev => new Set(prev).add(pageNum));
+            renderedPagesRef.current.add(pageNum);
+            setRenderedPages(prev => {
+                if (prev.has(pageNum)) return prev;
+                const next = new Set(prev);
+                next.add(pageNum);
+                return next;
+            });
         } catch (err) {
             if (err?.name !== 'RenderingCancelledException') {
                 console.warn(`[WhiteboardPdfViewer] Page ${pageNum} render error:`, err);
@@ -224,6 +246,7 @@ export default function WhiteboardPdfViewer({
 
     // Reset rendered pages set when zoom or width changes to force crisp re-rendering
     useEffect(() => {
+        renderedPagesRef.current = new Set();
         setRenderedPages(new Set());
     }, [pdfZoom, pdf.width]);
 
@@ -236,7 +259,7 @@ export default function WhiteboardPdfViewer({
                 entries.forEach((entry) => {
                     if (entry.isIntersecting) {
                         const pageNum = parseInt(entry.target.getAttribute('data-page-number'), 10);
-                        if (pageNum && !renderedPages.has(pageNum)) {
+                        if (pageNum && !renderedPagesRef.current.has(pageNum)) {
                             renderPage(pageNum);
                         }
                     }
@@ -253,10 +276,12 @@ export default function WhiteboardPdfViewer({
         });
 
         // Always render current page immediately
-        renderPage(currentPage);
+        if (!renderedPagesRef.current.has(currentPage)) {
+            renderPage(currentPage);
+        }
 
         return () => observer.disconnect();
-    }, [pdfDoc, renderedPages, renderPage, currentPage]);
+    }, [pdfDoc, renderPage, currentPage, pdfZoom, pdf.width]);
 
     // Real-time page number calculation on scrolling using viewport overlap ratio
     const handleScroll = useCallback(() => {

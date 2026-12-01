@@ -228,6 +228,9 @@ export default function WhiteboardTableObject({
     const [isInlineEditing, setIsInlineEditing] = useState(false);
     const [inlineText, setInlineText] = useState('');
     const inlineInputRef = useRef(null);
+    const blurTimerRef = useRef(null);
+    const inlineDraftRef = useRef({ key: null, text: '' });
+    inlineDraftRef.current = { key: selectedCellKey, text: inlineText };
 
     // STEM Formula Autocomplete State
     const [autocompleteSelectedIdx, setAutocompleteSelectedIdx] = useState(0);
@@ -469,7 +472,22 @@ export default function WhiteboardTableObject({
     // Start inline editing
     const startInlineEdit = (r, c, initialChar = null) => {
         if (isLocked) return;
+        if (blurTimerRef.current) {
+            clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
         const key = `${r}-${c}`;
+        const prevKey = inlineDraftRef.current.key;
+        const prevText = inlineDraftRef.current.text;
+        const baseCells = (isInlineEditing && prevKey && prevKey !== key)
+            ? {
+                ...cells,
+                [prevKey]: { ...(cells[prevKey] || {}), text: prevText }
+            }
+            : cells;
+        if (isInlineEditing && prevKey && prevKey !== key) {
+            onUpdate({ ...table, cells: baseCells });
+        }
         setSelectionMode('CELL');
         setSelectedCellKey(key);
         setSelectedRow(null);
@@ -477,7 +495,7 @@ export default function WhiteboardTableObject({
         setIsInlineEditing(true);
         setIsAutocompleteDismissed(false);
         setAutocompleteSelectedIdx(0);
-        const existingText = cells[key]?.text || '';
+        const existingText = baseCells[key]?.text || '';
         setInlineText(initialChar !== null ? initialChar : existingText);
         setTimeout(() => {
             if (inlineInputRef.current) {
@@ -490,13 +508,18 @@ export default function WhiteboardTableObject({
     };
 
     // Commit inline edit
-    const commitInlineEdit = (newText = null) => {
-        if (!selectedCellKey) return;
+    const commitInlineEdit = (newText = null, explicitCellKey = null) => {
+        if (blurTimerRef.current) {
+            clearTimeout(blurTimerRef.current);
+            blurTimerRef.current = null;
+        }
+        const targetKey = explicitCellKey || selectedCellKey;
+        if (!targetKey) return;
         const textToCommit = newText !== null ? newText : inlineText;
-        const currentCell = cells[selectedCellKey] || {};
+        const currentCell = cells[targetKey] || {};
         const updatedCells = {
             ...cells,
-            [selectedCellKey]: {
+            [targetKey]: {
                 ...currentCell,
                 text: textToCommit
             }
@@ -1072,7 +1095,7 @@ export default function WhiteboardTableObject({
             ...table,
             cols: newCols,
             colWidths: newColWidths,
-            width: newColWidths.reduce((a, b) => a + b, 0)
+            width: newColWidths.reduce((a, b) => a + b, 0) + CORNER_WIDTH
         });
     };
 
@@ -1086,7 +1109,7 @@ export default function WhiteboardTableObject({
             ...table,
             cols: newCols,
             colWidths: newColWidths,
-            width: newColWidths.reduce((a, b) => a + b, 0)
+            width: newColWidths.reduce((a, b) => a + b, 0) + CORNER_WIDTH
         });
     };
 
@@ -1100,7 +1123,7 @@ export default function WhiteboardTableObject({
             ...table,
             rows: newRows,
             rowHeights: newRowHeights,
-            height: newRowHeights.reduce((a, b) => a + b, 0)
+            height: newRowHeights.reduce((a, b) => a + b, 0) + HEADER_HEIGHT
         });
     };
 
@@ -1114,7 +1137,7 @@ export default function WhiteboardTableObject({
             ...table,
             rows: newRows,
             rowHeights: newRowHeights,
-            height: newRowHeights.reduce((a, b) => a + b, 0)
+            height: newRowHeights.reduce((a, b) => a + b, 0) + HEADER_HEIGHT
         });
     };
 
@@ -1965,18 +1988,18 @@ export default function WhiteboardTableObject({
                 {/* Inner Content Sized to Full Grid Dimensions */}
                 <div style={{ width: gridWidth, minWidth: gridWidth, height: gridHeight, minHeight: gridHeight }}>
                     {/* Top Row: Corner Box (sticky top-0 left-0) + Column Headers (sticky top-0) */}
-                    <div className="flex sticky top-0 z-30 bg-[#f8fafc]" style={{ height: HEADER_HEIGHT, width: gridWidth }}>
+                    <div className={`flex sticky top-0 z-30 ${isTableDark ? 'bg-slate-900' : 'bg-[#f8fafc]'}`} style={{ height: HEADER_HEIGHT, width: gridWidth }}>
                         {/* Top-Left Corner Box (Selects All Cells / Drag to Move) */}
                         <div
                             className={`table-corner-box shrink-0 sticky left-0 z-40 flex items-center justify-center border-r border-b cursor-grab active:cursor-grabbing select-none transition ${
                                 selectionMode === 'ALL'
-                                    ? 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400'
-                                    : 'bg-[#f8fafc] hover:bg-slate-200 text-slate-600 hover:text-slate-900 border-[#cbd5e1]'
+                                    ? (isTableDark ? 'bg-indigo-900/70 text-indigo-200 font-extrabold border-indigo-400' : 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400')
+                                    : (isTableDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700' : 'bg-[#f8fafc] hover:bg-slate-200 text-slate-600 hover:text-slate-900 border-[#cbd5e1]')
                             }`}
                             style={{
                                 width: CORNER_WIDTH,
                                 height: HEADER_HEIGHT,
-                                borderColor: '#cbd5e1'
+                                borderColor: isTableDark ? '#334155' : '#cbd5e1'
                             }}
                             onClick={handleSelectAll}
                             onPointerDown={handleMovePointerDown}
@@ -1997,14 +2020,14 @@ export default function WhiteboardTableObject({
                                         onClick={(e) => handleSelectCol(cIdx, e)}
                                         className={`table-header-col relative flex items-center justify-center text-[11px] font-bold border-r border-b select-none transition ${
                                             isColSel || isAllSel
-                                                ? 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400'
-                                                : 'bg-[#f8fafc] text-slate-600 hover:bg-slate-200 hover:text-slate-900 border-[#cbd5e1]'
+                                                ? (isTableDark ? 'bg-indigo-900/70 text-indigo-200 font-extrabold border-indigo-400' : 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400')
+                                                : (isTableDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border-slate-700' : 'bg-[#f8fafc] text-slate-600 hover:bg-slate-200 hover:text-slate-900 border-[#cbd5e1]')
                                         }`}
                                         style={{
                                             width: cWidth,
                                             minWidth: cWidth,
                                             height: HEADER_HEIGHT,
-                                            borderColor: '#cbd5e1'
+                                            borderColor: isTableDark ? '#334155' : '#cbd5e1'
                                         }}
                                         title={`Select Column ${getColLabel(cIdx)}`}
                                     >
@@ -2027,7 +2050,7 @@ export default function WhiteboardTableObject({
                     {/* Bottom Body: Row Headers (sticky left-0) + Cells Grid */}
                     <div className="flex" style={{ height: totalHeight, width: gridWidth }}>
                         {/* Row Headers Strip (1, 2, 3...) */}
-                        <div className="flex flex-col shrink-0 sticky left-0 z-20 bg-[#f8fafc]" style={{ width: CORNER_WIDTH, height: totalHeight }}>
+                        <div className={`flex flex-col shrink-0 sticky left-0 z-20 ${isTableDark ? 'bg-slate-900' : 'bg-[#f8fafc]'}`} style={{ width: CORNER_WIDTH, height: totalHeight }}>
                             {Array.from({ length: rows }).map((_, rIdx) => {
                                 const rHeight = rowHeights[rIdx] || 24;
                                 const isRowSel = selectionMode === 'ROW' && selectedRow === rIdx;
@@ -2038,14 +2061,14 @@ export default function WhiteboardTableObject({
                                         onClick={(e) => handleSelectRow(rIdx, e)}
                                         className={`table-header-row relative flex items-center justify-center text-[10px] font-mono font-bold border-r border-b select-none transition ${
                                             isRowSel || isAllSel
-                                                ? 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400'
-                                                : 'bg-[#f8fafc] text-slate-600 hover:bg-slate-200 hover:text-slate-900 border-[#cbd5e1]'
+                                                ? (isTableDark ? 'bg-indigo-900/70 text-indigo-200 font-extrabold border-indigo-400' : 'bg-indigo-100 text-indigo-700 font-extrabold border-indigo-400')
+                                                : (isTableDark ? 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border-slate-700' : 'bg-[#f8fafc] text-slate-600 hover:bg-slate-200 hover:text-slate-900 border-[#cbd5e1]')
                                         }`}
                                         style={{
                                             width: CORNER_WIDTH,
                                             height: rHeight,
                                             minHeight: rHeight,
-                                            borderColor: '#cbd5e1'
+                                            borderColor: isTableDark ? '#334155' : '#cbd5e1'
                                         }}
                                         title={`Select Row ${rIdx + 1}`}
                                     >
@@ -2142,8 +2165,12 @@ export default function WhiteboardTableObject({
                                                                 setAutocompleteSelectedIdx(0);
                                                             }}
                                                             onBlur={() => {
-                                                                setTimeout(() => {
-                                                                    commitInlineEdit();
+                                                                const blurKey = cellKey;
+                                                                const blurText = inlineInputRef.current?.value ?? inlineText;
+                                                                if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+                                                                blurTimerRef.current = setTimeout(() => {
+                                                                    blurTimerRef.current = null;
+                                                                    commitInlineEdit(blurText, blurKey);
                                                                 }, 160);
                                                             }}
                                                             onKeyDown={(e) => {

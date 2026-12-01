@@ -1,12 +1,17 @@
 import './globals.css';
 import 'katex/dist/katex.min.css';
-import { Inter } from 'next/font/google';
+import { Inter, Noto_Sans_Devanagari } from 'next/font/google';
 
 import { Toaster } from 'react-hot-toast';
 import { Providers } from '@/components/Providers';
 import FloatingWhiteboardIcon from '@/components/FloatingWhiteboardIcon';
 
 const inter = Inter({ subsets: ['latin'] });
+const notoDevanagari = Noto_Sans_Devanagari({
+    subsets: ['devanagari', 'latin'],
+    weight: ['400', '500', '600', '700'],
+    variable: '--font-devanagari',
+});
 
 
 export const metadata = {
@@ -27,7 +32,7 @@ export const viewport = {
 export default function RootLayout({ children }) {
     return (
         <html lang="en" suppressHydrationWarning>
-            <body className={inter.className}>
+            <body className={`${inter.className} ${notoDevanagari.variable}`}>
                 <Providers>
                     {children}
                     <FloatingWhiteboardIcon />

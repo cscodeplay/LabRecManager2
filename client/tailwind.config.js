@@ -9,6 +9,9 @@ module.exports = {
     theme: {
         extend: {
             colors: {
+                slate: {
+                    850: '#172033',
+                },
                 primary: {
                     50: '#f0fdfa',
                     100: '#ccfbf1',
@@ -38,6 +41,17 @@ module.exports = {
             fontFamily: {
                 sans: ['Inter', 'system-ui', 'sans-serif'],
                 hindi: ['Noto Sans Devanagari', 'sans-serif'],
+            },
+            fontSize: {
+                '2xs': ['0.6875rem', { lineHeight: '1rem' }],
+                '3xs': ['0.625rem', { lineHeight: '0.875rem' }],
+            },
+            boxShadow: {
+                '2xs': '0 1px 1px 0 rgb(0 0 0 / 0.04)',
+                'xs': '0 1px 2px 0 rgb(0 0 0 / 0.05)',
+            },
+            blur: {
+                xs: '2px',
             },
             animation: {
                 'fade-in': 'fadeIn 0.3s ease-in-out',

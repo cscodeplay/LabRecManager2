@@ -62,6 +62,7 @@ export default function WhiteboardShortcutsModal({
                 { key: 'V / S', desc: 'Select Tool (Click or Marquee Box)', icon: MousePointer2 },
                 { key: 'P', desc: 'Pen / Freehand Pencil Drawing', icon: Pencil },
                 { key: 'H', desc: 'Highlighter (Semi-transparent Ink)', icon: Highlighter },
+                { key: `${shiftKey} + H`, desc: 'Hand / Pan Tool', icon: Move },
                 { key: 'E', desc: 'Eraser Tool', icon: Eraser },
                 { key: 'T', desc: 'Text Tool (Click anywhere to type)', icon: Type },
                 { key: 'R', desc: 'Rectangle / Box Shape', icon: Square },
@@ -72,15 +73,16 @@ export default function WhiteboardShortcutsModal({
                 { key: 'I', desc: 'Insert Image from Device', icon: ImageIcon },
                 { key: 'N', desc: 'Sticky Note / Card', icon: StickyNote },
                 { key: '3', desc: '3D Objects & Domain Library', icon: Box },
-                { key: 'U', desc: 'Insert Canvas Media Player', icon: Video },
+                { key: 'U / M', desc: 'Insert Canvas Media Player', icon: Video },
+                { key: `${shiftKey} + U`, desc: 'Toggle Tasks & Utilities Panel', icon: Sparkles },
             ]
         },
         {
             title: 'Canvas, Zoom & Navigation',
             icon: ZoomIn,
             shortcuts: [
-                { key: '+ / =', desc: 'Zoom In (+25%)', icon: ZoomIn },
-                { key: '−', desc: 'Zoom Out (-25%)', icon: ZoomOut },
+                { key: '+ / =', desc: 'Zoom In (+10%)', icon: ZoomIn },
+                { key: '−', desc: 'Zoom Out (-10%)', icon: ZoomOut },
                 { key: '0', desc: 'Reset Zoom to 100% (Centered)', icon: RotateCcw },
                 { key: '9', desc: 'Fit Canvas Content to Screen', icon: Maximize },
                 { key: `${shiftKey} + M`, desc: 'Toggle Interactive Minimap', icon: Layers },
@@ -410,7 +412,7 @@ export default function WhiteboardShortcutsModal({
                                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                                     activeTab === 'shortcuts'
                                         ? 'bg-indigo-600 text-white shadow-md'
-                                        : 'text-slate-400 hover:text-white hover:bg-slate-750'
+                                        : 'text-slate-400 hover:text-white hover:bg-slate-700'
                                 }`}
                             >
                                 <Keyboard className="w-3.5 h-3.5" />
@@ -422,7 +424,7 @@ export default function WhiteboardShortcutsModal({
                                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
                                     activeTab === 'voice'
                                         ? 'bg-indigo-600 text-white shadow-md'
-                                        : 'text-slate-400 hover:text-white hover:bg-slate-750'
+                                        : 'text-slate-400 hover:text-white hover:bg-slate-700'
                                 }`}
                             >
                                 <Mic className={`w-3.5 h-3.5 ${isListening ? 'text-red-400 animate-pulse' : ''}`} />

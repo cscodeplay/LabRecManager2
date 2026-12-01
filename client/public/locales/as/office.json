@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "অফিচ আৰু মিডিয়া চুইট",
+    "docsTitle": "লেবডক্স ৱাৰ্ড",
+    "sheetsTitle": "লেবশ্বীটছ এক্সেল",
+    "slidesTitle": "লেবস্লাইডছ",
+    "pdfTitle": "PDF ষ্টুডিঅ’",
+    "converterTitle": "ইউনিভাৰ্চেল কনভাৰ্টাৰ"
+  },
+  "menu": {
+    "file": "ফাইল",
+    "edit": "সম্পাদনা",
+    "view": "দৃশ্য",
+    "insert": "সন্নিৱিষ্ট",
+    "format": "ফৰ্মেট",
+    "formulas": "সূত্ৰসমূহ",
+    "review": "পৰ্যালোচনা",
+    "tools": "সঁজুলি"
+  },
+  "actions": {
+    "newDoc": "নতুন নথি",
+    "save": "সংৰক্ষণ কৰক",
+    "saving": "সংৰক্ষণ হৈ আছে...",
+    "savedCloud": "ক্লাউডত সংৰক্ষিত",
+    "printPreview": "প্ৰিণ্ট পূৰ্বদৰ্শন",
+    "headerFooter": "হেডাৰ আৰু ফুটাৰ",
+    "export": "ৰপ্তানি",
+    "share": "শ্বেয়াৰ",
+    "untitledDocument": "শিৰোনামবিহীন নথি",
+    "untitledWorkbook": "শিৰোনামবিহীন ৱৰ্কবুক",
+    "untitledPresentation": "শিৰোনামবিহীন উপস্থাপনা"
+  },
+  "language": {
+    "docLanguage": "নথিৰ ভাষা",
+    "writingDirection": "লিখাৰ দিশ",
+    "ltr": "বাওঁফালৰ পৰা সোঁফাল (LTR)",
+    "rtl": "সোঁফালৰ পৰা বাওঁফাল (RTL)"
+  },
+  "sheets": {
+    "ready": "প্ৰস্তুত",
+    "addSheet": "শ্বীট যোগ কৰক"
+  },
+  "docs": {
+    "wordCount": "{{count}} শব্দ"
+  },
+  "slides": {
+    "newSlide": "নতুন স্লাইড",
+    "startSlideshow": "স্লাইডশ্বো আৰম্ভ কৰক"
+  }
+}

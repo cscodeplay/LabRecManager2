@@ -90,8 +90,19 @@ export default function WhiteboardBrowserSideroll({
 
     // Listen to postMessage from the proxied browser iframe
     useEffect(() => {
+        const isSafeHttpUrl = (raw) => {
+            try {
+                const parsed = new URL(raw);
+                return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+            } catch {
+                return false;
+            }
+        };
+
         const handleMessage = (e) => {
-            if (e.data?.type === 'BROWSER_URL_CHANGED' && e.data.url) {
+            if (iframeRef.current?.contentWindow && e.source !== iframeRef.current.contentWindow) return;
+
+            if (e.data?.type === 'BROWSER_URL_CHANGED' && e.data.url && isSafeHttpUrl(e.data.url)) {
                 const newUrl = e.data.url;
                 setBrowserCurrentUrl(newUrl);
                 setBrowserUrlInput(newUrl);
@@ -107,8 +118,9 @@ export default function WhiteboardBrowserSideroll({
                 });
                 setBrowserHistoryIdx(prev => prev + 1);
             }
-            if (e.data?.type === 'BROWSER_NAVIGATE' && e.data.url) {
+            if (e.data?.type === 'BROWSER_NAVIGATE' && e.data.url && isSafeHttpUrl(e.data.url)) {
                 const newUrl = e.data.url;
+                setBrowserCurrentUrl(newUrl);
                 setBrowserUrlInput(newUrl);
                 setIsLoadingPage(true);
             }
@@ -118,7 +130,7 @@ export default function WhiteboardBrowserSideroll({
                     toast.success('Text added to whiteboard!');
                 }
             }
-            if (e.data?.type === 'BROWSER_ADD_IMAGE' && e.data.url) {
+            if (e.data?.type === 'BROWSER_ADD_IMAGE' && e.data.url && isSafeHttpUrl(e.data.url)) {
                 handleInsertImageToBoard(e.data.url);
             }
         };
@@ -537,7 +549,7 @@ export default function WhiteboardBrowserSideroll({
                             className="flex-1 w-full h-full border-0 bg-white"
                             onLoad={() => setIsLoadingPage(false)}
                             onError={() => setIsLoadingPage(false)}
-                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+                            sandbox="allow-scripts allow-forms allow-popups allow-downloads"
                         />
                     </div>
                 </div>

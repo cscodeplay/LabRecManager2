@@ -29,6 +29,7 @@ import {
     FluentSlidesDocIcon,
     FluentPdfDocIcon
 } from './FluentAppIcons';
+import { formatDate } from '@/lib/dateUtils';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
 
@@ -40,7 +41,8 @@ export default function OfficeAppWelcomeHub({
     onSelectTemplate,
     onOpenFile,
     onOpenDrive,
-    onOpenOfficeMedia
+    onOpenOfficeMedia,
+    onOpenRecentFile
 }) {
     const router = useRouter();
     const [recentFiles, setRecentFiles] = useState([]);
@@ -453,6 +455,11 @@ export default function OfficeAppWelcomeHub({
                                     <div
                                         key={f.id || f.fileName || idx}
                                         onClick={() => {
+                                            if (onOpenRecentFile) {
+                                                onOpenRecentFile(f);
+                                                onClose();
+                                                return;
+                                            }
                                             const qs = new URLSearchParams({
                                                 ...(f.id ? { docId: f.id, id: f.id } : {}),
                                                 ...(f.url ? { fileUrl: f.url } : {}),
@@ -480,7 +487,7 @@ export default function OfficeAppWelcomeHub({
                                                 {f.name || f.fileName || 'Untitled File'}
                                             </p>
                                             <p className="text-[10px] text-slate-400 mt-0.5">
-                                                {f.updatedAt ? new Date(f.updatedAt).toLocaleDateString() : 'Recent'}
+                                                {f.updatedAt ? formatDate(f.updatedAt) : 'Recent'}
                                                 {f.sizeFormatted ? ` • ${f.sizeFormatted}` : ''}
                                             </p>
                                         </div>

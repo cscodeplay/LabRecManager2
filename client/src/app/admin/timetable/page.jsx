@@ -8,13 +8,15 @@ import {
     LayoutGrid, User, Calendar as CalendarIcon, Edit2, Play, Info, GanttChartSquare,
     Sparkles, CalendarDays, Check, Activity, PartyPopper
 } from 'lucide-react';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useLanguageStore } from '@/lib/store';
+import { useTranslation } from 'react-i18next';
 import { timetableAPI, classesAPI, calendarAPI } from '@/lib/api';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
 import PageHeader from '@/components/PageHeader';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { formatDate, formatDateRange } from '@/lib/dateUtils';
+import { formatDateLocale } from '@/lib/localeUtils';
 import PeriodWorkLogModal from '@/components/PeriodWorkLogModal';
 import AITimetableGeneratorModal from '@/components/AITimetableGeneratorModal';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
@@ -115,6 +117,8 @@ export default function AdminTimetablePage() {
     const [periodForm, setPeriodForm] = useState({ startTime: '', endTime: '', slotType: 'lecture' });
 
     const isAdmin = user?.role === 'admin' || user?.role === 'principal';
+    const { t } = useTranslation(['academic', 'common']);
+    const { locale: activeLocale, timezone: activeTimezone } = useLanguageStore();
 
     // Compute dynamic week days with date formatting
     const weekDays = useMemo(() => {
@@ -129,8 +133,14 @@ export default function AdminTimetablePage() {
             d.setDate(monday.getDate() + idx);
             const dateStr = d.toISOString().split('T')[0];
             const isTodayDate = d.toDateString() === today.toDateString();
-            const formattedDate = d.toLocaleDateString('en-US', { day: 'numeric', month: 'short' });
-            const fullDateDisplay = d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short' });
+            const formattedDate = formatDateLocale(d, { dateFormat: 'DD MMM YYYY' });
+            const fullDateDisplay = (() => {
+                try {
+                    return new Intl.DateTimeFormat(activeLocale || 'en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: activeTimezone || 'Asia/Kolkata' }).format(d);
+                } catch {
+                    return formattedDate;
+                }
+            })();
 
             return {
                 dayKey,
@@ -141,7 +151,7 @@ export default function AdminTimetablePage() {
                 isToday: isTodayDate
             };
         });
-    }, [weekOffset]);
+    }, [weekOffset, activeLocale, activeTimezone]);
 
     // Load School Calendar Holidays (strictly holidays only)
     const loadCalendarHolidays = useCallback(async () => {
@@ -861,7 +871,7 @@ export default function AdminTimetablePage() {
 
     return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-20">
-            <PageHeader title="Timetable Administration" titleHindi="समय सारणी प्रशासन" />
+            <PageHeader title={`${t('timetable.title', { defaultValue: 'Timetable' })} — Administration`} titleHindi="समय सारणी प्रशासन" />
 
             <main className="max-w-full mx-auto px-4 lg:px-6 py-6 space-y-6">
                 

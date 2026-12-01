@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "ਹਾਜ਼ਰੀ",
+    "present": "ਹਾਜ਼ਰ",
+    "absent": "ਗੈਰਹਾਜ਼ਰ",
+    "late": "ਦੇਰੀ"
+  },
+  "timetable": {
+    "title": "ਸਮਾਂ-ਸਾਰਣੀ"
+  },
+  "quiz": {
+    "title": "ਕਵਿਜ਼ ਅਤੇ ਮੁਲਾਂਕਣ"
+  },
+  "practice": {
+    "title": "ਕੋਡਿੰਗ ਅਭਿਆਸ IDE",
+    "runCode": "ਕੋਡ ਚਲਾਓ"
+  },
+  "notifications": {
+    "title": "ਸੂਚਨਾਵਾਂ",
+    "markAllRead": "ਸਭ ਪੜ੍ਹੇ ਵਜੋਂ ਨਿਸ਼ਾਨ ਲਗਾਓ"
+  }
+}

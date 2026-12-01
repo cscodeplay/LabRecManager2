@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "ಹಾಜರಾತಿ",
+    "present": "ಹಾಜರ್",
+    "absent": "ಗೈರು",
+    "late": "ತಡ"
+  },
+  "timetable": {
+    "title": "ವೇಳಾಪಟ್ಟಿ"
+  },
+  "quiz": {
+    "title": "ರಸಪ್ರಶ್ನೆ ಮತ್ತು ಮೌಲ್ಯಮಾಪನ"
+  },
+  "practice": {
+    "title": "ಕೋಡಿಂಗ್ ಅಭ್ಯಾಸ IDE",
+    "runCode": "ಕೋಡ್ ರನ್ ಮಾಡಿ"
+  },
+  "notifications": {
+    "title": "ಅಧಿಸೂಚನೆಗಳು",
+    "markAllRead": "ಎಲ್ಲವನ್ನೂ ಓದಿದಂತೆ ಗುರುತಿಸಿ"
+  }
+}

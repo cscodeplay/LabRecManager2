@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { formatDate } from '@/lib/dateUtils';
 import {
     Bold,
     Italic,
@@ -145,7 +146,7 @@ export default function EditorFormatBar({
             id: `tpl_${Date.now()}`,
             name: newTemplateTitle.trim(),
             content: value,
-            createdAt: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+            createdAt: formatDate(new Date(), { day: 'numeric', month: 'short', year: 'numeric' })
         };
 
         const updated = [newTemplate, ...savedTemplates];

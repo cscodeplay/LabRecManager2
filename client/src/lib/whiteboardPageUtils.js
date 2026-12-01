@@ -82,6 +82,8 @@ export function reorderWhiteboardPagesState(state, fromIndex, toIndex) {
     nextState.pageGraphObjects = reorderMap(state.pageGraphObjects);
     nextState.pageQuizObjects = reorderMap(state.pageQuizObjects);
     nextState.pageAIPanels = reorderMap(state.pageAIPanels);
+    nextState.pageTableObjects = reorderMap(state.pageTableObjects);
+    nextState.pageDocumentObjects = reorderMap(state.pageDocumentObjects);
 
     // Update currentPage index if present
     if (typeof state.currentPage === 'number') {

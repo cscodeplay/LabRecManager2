@@ -91,6 +91,11 @@ export default function EquationEditor({
         return Array.from(set).sort();
     }, [equations]);
 
+    const paramsRef = useRef(parameters);
+    paramsRef.current = parameters;
+    const animDirRef = useRef(animDirection);
+    animDirRef.current = animDirection;
+
     // Animation loop for parameter slider
     useEffect(() => {
         if (!animatingParam) {
@@ -99,21 +104,26 @@ export default function EquationEditor({
         }
 
         let lastTime = performance.now();
+        let active = true;
         const loop = (time) => {
-            const dt = (time - lastTime) / 1000;
+            if (!active) return;
+            const dt = Math.min(0.1, (time - lastTime) / 1000);
             lastTime = time;
 
-            const curr = parameters[animatingParam] ?? 1;
+            const curr = paramsRef.current[animatingParam] ?? 1;
             const min = -10;
             const max = 10;
             const speed = 4; // units per second
 
-            let next = curr + animDirection * speed * dt;
+            let dir = animDirRef.current;
+            let next = curr + dir * speed * dt;
             if (next >= max) {
                 next = max;
+                animDirRef.current = -1;
                 setAnimDirection(-1);
             } else if (next <= min) {
                 next = min;
+                animDirRef.current = 1;
                 setAnimDirection(1);
             }
 
@@ -123,9 +133,10 @@ export default function EquationEditor({
 
         animFrameRef.current = requestAnimationFrame(loop);
         return () => {
+            active = false;
             if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
         };
-    }, [animatingParam, animDirection, parameters, onUpdateParameter]);
+    }, [animatingParam, onUpdateParameter]);
 
     // Handle inserting symbol from palette into currently selected equation
     const handleInsertSymbol = (item) => {
@@ -545,8 +556,8 @@ function KaTeXPreview({ math }) {
             // Clean simple formatting for KaTeX
             let clean = math
                 .replace(/\*/g, ' \\cdot ')
-                .replace(/pi/g, '\\pi')
-                .replace(/theta/g, '\\theta');
+                .replace(/\bpi\b/g, '\\pi')
+                .replace(/\btheta\b/g, '\\theta');
             return katex.renderToString(clean, { throwOnError: false, displayMode: false });
         } catch {
             return math;

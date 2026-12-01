@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import {
+    DEFAULT_LOCALE_SETTINGS,
+    LOCALE_PRESETS,
+    registerLocaleStateReader
+} from './localeUtils';
 
 export const useAuthStore = create(
     persist(
@@ -107,44 +112,112 @@ export const useAuthStore = create(
 
 export const useLanguageStore = create(
     persist(
-        (set) => ({
-            language: 'en',
-            setLanguage: (language) => set({ language }),
+        (set, get) => ({
+            language: DEFAULT_LOCALE_SETTINGS.language,
+            locale: DEFAULT_LOCALE_SETTINGS.locale,
+            currency: DEFAULT_LOCALE_SETTINGS.currency,
+            timezone: DEFAULT_LOCALE_SETTINGS.timezone,
+            dateFormat: DEFAULT_LOCALE_SETTINGS.dateFormat,
+            timeFormat: DEFAULT_LOCALE_SETTINGS.timeFormat,
+            numberSystem: DEFAULT_LOCALE_SETTINGS.numberSystem,
+            paperSize: DEFAULT_LOCALE_SETTINGS.paperSize,
+            firstDayOfWeek: DEFAULT_LOCALE_SETTINGS.firstDayOfWeek,
+
+            setLanguage: (language) => set((state) => {
+                // Keep regional prefs, or smoothly align hi -> hi-IN if currently generic en
+                const next = { language: language || 'en' };
+                if (language === 'fr' && state.locale === 'en-IN') {
+                    next.locale = 'fr-FR';
+                } else if (language === 'es' && state.locale === 'en-IN') {
+                    next.locale = 'es-ES';
+                } else if (language === 'hi' && state.locale === 'en-IN') {
+                    next.locale = 'hi-IN';
+                } else if (language === 'en' && (state.locale === 'hi-IN' || state.locale === 'fr-FR' || state.locale === 'es-ES')) {
+                    next.locale = 'en-IN';
+                }
+                return next;
+            }),
+
+            setLocale: (locale) => set({ locale: locale || DEFAULT_LOCALE_SETTINGS.locale }),
+
+            setRegionPreferences: (patch = {}) => set((state) => ({
+                ...state,
+                ...patch
+            })),
+
+            applyLocalePreset: (presetLocale) => {
+                const preset = LOCALE_PRESETS.find(p => p.locale === presetLocale);
+                if (!preset) {
+                    set({ locale: presetLocale });
+                    return;
+                }
+                set({
+                    locale: preset.locale,
+                    currency: preset.currency,
+                    timezone: preset.timezone,
+                    dateFormat: preset.dateFormat,
+                    timeFormat: preset.timeFormat,
+                    numberSystem: preset.numberSystem,
+                    paperSize: preset.paperSize,
+                    firstDayOfWeek: preset.firstDayOfWeek
+                });
+            },
+
+            hydrateFromUserAndSchool: (user, school) => {
+                if (!user && !school) return;
+                const state = get();
+                const userPrefs = user?.localePrefs || {};
+                const schoolPrefs = school?.localePrefs || {};
+                set({
+                    language: user?.preferredLanguage || school?.primaryLanguage || state.language || DEFAULT_LOCALE_SETTINGS.language,
+                    locale: userPrefs.locale || schoolPrefs.locale || state.locale || DEFAULT_LOCALE_SETTINGS.locale,
+                    currency: userPrefs.currency || schoolPrefs.currency || state.currency || DEFAULT_LOCALE_SETTINGS.currency,
+                    timezone: userPrefs.timezone || schoolPrefs.timezone || state.timezone || DEFAULT_LOCALE_SETTINGS.timezone,
+                    dateFormat: userPrefs.dateFormat || schoolPrefs.dateFormat || state.dateFormat || DEFAULT_LOCALE_SETTINGS.dateFormat,
+                    timeFormat: userPrefs.timeFormat || schoolPrefs.timeFormat || state.timeFormat || DEFAULT_LOCALE_SETTINGS.timeFormat,
+                    numberSystem: userPrefs.numberSystem || schoolPrefs.numberSystem || state.numberSystem || DEFAULT_LOCALE_SETTINGS.numberSystem,
+                    paperSize: userPrefs.paperSize || schoolPrefs.paperSize || state.paperSize || DEFAULT_LOCALE_SETTINGS.paperSize,
+                    firstDayOfWeek: userPrefs.firstDayOfWeek ?? schoolPrefs.firstDayOfWeek ?? state.firstDayOfWeek ?? DEFAULT_LOCALE_SETTINGS.firstDayOfWeek
+                });
+            }
         }),
         { name: 'language-storage' }
     )
 );
 
+registerLocaleStateReader(() => useLanguageStore.getState());
+
+const applyDocumentTheme = (theme) => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+    root.classList.remove('light', 'dark');
+
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const shouldBeDark = theme === 'dark' || theme === 'contrast' || (theme === 'system' && prefersDark);
+
+    if (shouldBeDark) {
+        root.classList.add('dark');
+    } else {
+        root.classList.add('light');
+    }
+
+    if (theme === 'contrast') {
+        root.setAttribute('data-contrast', 'true');
+    } else {
+        root.removeAttribute('data-contrast');
+    }
+};
+
 export const useThemeStore = create(
     persist(
         (set, get) => ({
-            theme: 'light', // Universal default: 'light'
+            theme: 'light', // Universal default: 'light' | 'dark' | 'system' | 'contrast'
             setTheme: (theme) => {
                 set({ theme });
-                // Apply theme to document
-                if (typeof window !== 'undefined') {
-                    const root = document.documentElement;
-                    root.classList.remove('light', 'dark');
-
-                    if (theme === 'dark') {
-                        root.classList.add('dark');
-                    } else {
-                        root.classList.add('light');
-                    }
-                }
+                applyDocumentTheme(theme);
             },
             initializeTheme: () => {
-                const currentTheme = get().theme;
-                if (typeof window !== 'undefined') {
-                    const root = document.documentElement;
-                    root.classList.remove('light', 'dark');
-
-                    if (currentTheme === 'dark') {
-                        root.classList.add('dark');
-                    } else {
-                        root.classList.add('light');
-                    }
-                }
+                applyDocumentTheme(get().theme);
             },
         }),
         { name: 'theme-storage' }

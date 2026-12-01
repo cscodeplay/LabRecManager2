@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { formatDateTime } from '@/lib/dateUtils';
 import {
     Star,
     CheckCircle2,
@@ -67,16 +68,7 @@ export default function StudentFeedbackDrawer({
     // Format review datetime
     let formattedDate = 'Recent';
     if (review.reviewedAt) {
-        try {
-            const d = new Date(review.reviewedAt);
-            formattedDate = d.toLocaleString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-            });
-        } catch (_) {}
+        formattedDate = formatDateTime(review.reviewedAt);
     }
 
     return (

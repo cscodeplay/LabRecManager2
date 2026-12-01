@@ -10,7 +10,7 @@ import { documentsAPI, classesAPI, storageAPI, foldersAPI } from '@/lib/api';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
 import ConfirmDialog, { useConfirm } from '@/components/ConfirmDialog';
-import { formatDateTime } from '@/lib/dateUtils';
+import { formatDate, formatDateTime } from '@/lib/dateUtils';
 import FileViewer from '@/components/FileViewer';
 import PdfViewer from '@/components/PdfViewer';
 import HtmlPreview from '@/components/HtmlPreview';
@@ -2051,7 +2051,7 @@ export default function DocumentsPage() {
                                                 <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 mt-2">
                                                     <span className="flex items-center gap-1">
                                                         <Calendar className="w-3.5 h-3.5" />
-                                                        {new Date(rec.createdAt).toLocaleDateString()}
+                                                        {formatDate(rec.createdAt)}
                                                     </span>
                                                     {rec.fileSize && (
                                                         <span>• {(rec.fileSize / (1024 * 1024)).toFixed(1)} MB</span>
@@ -2249,7 +2249,7 @@ export default function DocumentsPage() {
                                                         {rec.duration ? `${Math.floor(rec.duration / 60)}m ${rec.duration % 60}s` : '--'}
                                                     </td>
                                                     <td className="p-3.5 text-xs text-slate-600 dark:text-slate-300">
-                                                        {new Date(rec.createdAt).toLocaleDateString()}
+                                                        {formatDate(rec.createdAt)}
                                                     </td>
                                                     <td className="p-3.5 text-xs text-slate-600 dark:text-slate-300">
                                                         {rec.fileSize ? `${(rec.fileSize / (1024 * 1024)).toFixed(1)} MB` : '--'}
@@ -4473,7 +4473,7 @@ export default function DocumentsPage() {
                         {/* Footer Actions */}
                         <div className="p-3.5 bg-slate-850 flex items-center justify-between border-t border-slate-800 gap-2">
                             <div className="text-xs text-slate-400">
-                                {previewRecording.duration ? `${Math.floor(previewRecording.duration / 60)}m ${previewRecording.duration % 60}s` : ''} • {new Date(previewRecording.createdAt).toLocaleDateString()}
+                                {previewRecording.duration ? `${Math.floor(previewRecording.duration / 60)}m ${previewRecording.duration % 60}s` : ''} • {formatDate(previewRecording.createdAt)}
                             </div>
                             <div className="flex items-center gap-2">
                                 <button

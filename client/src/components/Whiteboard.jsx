@@ -161,6 +161,7 @@ import { reorderWhiteboardPagesState } from '@/lib/whiteboardPageUtils';
 import { toast } from 'react-hot-toast';
 import { useAuthStore, useVoiceStore } from '@/lib/store';
 import { formatDate, formatTime } from '@/lib/dateUtils';
+import { formatTimeLocale, getSpeechLocale, getActiveLocaleState } from '@/lib/localeUtils';
 
 /**
  * Classroom-friendly color themes inspired by ViewSonic myViewBoard & BenQ EZWrite
@@ -1128,44 +1129,6 @@ export default function Whiteboard({
         if (bgColor) setBgHexInput(bgColor);
     }, [bgColor]);
 
-    const setBgPattern = useCallback((pattern) => {
-        setPageBackgrounds(prev => ({
-            ...prev,
-            [currentPage]: { ...prev[currentPage], pattern }
-        }));
-        if (socket && sessionId) {
-            socket.emit('whiteboard:background-change', {
-                sessionId,
-                bgColor,
-                bgPattern: pattern
-            });
-        }
-    }, [currentPage, isSharing, socket, sessionId, bgColor]);
-
-    const setBgColor = useCallback((color) => {
-        if (!color) return;
-        let formatted = color.trim().toLowerCase();
-        if (!formatted.startsWith('#')) formatted = `#${formatted}`;
-        setPageBackgrounds(prev => ({
-            ...prev,
-            [currentPage]: { ...prev[currentPage], color: formatted }
-        }));
-        if (socket && sessionId) {
-            socket.emit('whiteboard:background-change', {
-                sessionId,
-                bgColor: formatted,
-                bgPattern
-            });
-        }
-        setRecentBgColors(prev => {
-            const updated = [formatted, ...prev.filter(c => c.toLowerCase() !== formatted)].slice(0, 5);
-            try {
-                localStorage.setItem('whiteboard_recent_bg_colors', JSON.stringify(updated));
-            } catch (e) {}
-            return updated;
-        });
-    }, [currentPage, isSharing, socket, sessionId, bgPattern]);
-
     // Undo/Redo page-specific history
     const [pageHistories, setPageHistories] = useState({ 0: [] });
     const [pageHistoryIndices, setPageHistoryIndices] = useState({ 0: -1 });
@@ -1230,6 +1193,44 @@ export default function Whiteboard({
 
     // Draw permission check: Instructors/Admins always have draw access. Standalone non-students have draw access. Students in meetings/live sessions are controlled via permissions.
     const canUserDraw = isInstructor ? true : (isStudent ? Boolean(localPermissions?.canDraw) : (localPermissions?.canDraw ?? true));
+
+    const setBgPattern = useCallback((pattern) => {
+        setPageBackgrounds(prev => ({
+            ...prev,
+            [currentPage]: { ...prev[currentPage], pattern }
+        }));
+        if (isSharing && socket && sessionId && (isInstructor || localPermissions?.canDraw)) {
+            socket.emit('whiteboard:background-change', {
+                sessionId,
+                bgColor,
+                bgPattern: pattern
+            });
+        }
+    }, [currentPage, isSharing, socket, sessionId, bgColor, isInstructor, localPermissions?.canDraw]);
+
+    const setBgColor = useCallback((color) => {
+        if (!color) return;
+        let formatted = color.trim().toLowerCase();
+        if (!formatted.startsWith('#')) formatted = `#${formatted}`;
+        setPageBackgrounds(prev => ({
+            ...prev,
+            [currentPage]: { ...prev[currentPage], color: formatted }
+        }));
+        if (isSharing && socket && sessionId && (isInstructor || localPermissions?.canDraw)) {
+            socket.emit('whiteboard:background-change', {
+                sessionId,
+                bgColor: formatted,
+                bgPattern
+            });
+        }
+        setRecentBgColors(prev => {
+            const updated = [formatted, ...prev.filter(c => c.toLowerCase() !== formatted)].slice(0, 5);
+            try {
+                localStorage.setItem('whiteboard_recent_bg_colors', JSON.stringify(updated));
+            } catch (e) {}
+            return updated;
+        });
+    }, [currentPage, isSharing, socket, sessionId, bgPattern, isInstructor, localPermissions?.canDraw]);
     const [showPermissions, setShowPermissions] = useState(false);
     const [isChatOpen, setIsChatOpen] = useState(false);
     const [isInWaitingRoom, setIsInWaitingRoom] = useState(false);
@@ -1850,7 +1851,7 @@ export default function Whiteboard({
 
         const durationSec = captureTimeRef.current;
         const currentMode = captureMode;
-        const title = mediaInputTitle.trim() || `${currentMode === 'audio' ? 'Audio' : 'Video'} Clip (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
+        const title = mediaInputTitle.trim() || `${currentMode === 'audio' ? 'Audio' : 'Video'} Clip (${formatTime(new Date())})`;
 
         const finalizeAndInsert = async () => {
             try {
@@ -2388,6 +2389,8 @@ export default function Whiteboard({
         }));
     }, []);
 
+    const preEraseSnapshotRef = useRef(null);
+
     // ─── Touch & Apple Pencil Gestures (Two-Finger Pinch Zoom & Pan) ───
     useEffect(() => {
         const container = canvasContainerRef.current;
@@ -2403,8 +2406,15 @@ export default function Whiteboard({
         const handleTouchStart = (e) => {
             if (e.touches && e.touches.length >= 2) {
                 isPinching = true;
-                // Abort any accidental 1-finger ink stroke when second finger lands for pinch/pan
+                // Abort any accidental 1-finger stroke when second finger lands for pinch/pan
                 if (isDrawingRef.current) {
+                    if (tool === 'eraser' && preEraseSnapshotRef.current && canvasRef.current) {
+                        try {
+                            const restoreCtx = canvasRef.current.getContext('2d');
+                            restoreCtx?.putImageData(preEraseSnapshotRef.current, 0, 0);
+                        } catch {}
+                        preEraseSnapshotRef.current = null;
+                    }
                     clearLiveStrokeCanvas();
                     isDrawingRef.current = false;
                     setIsDrawing(false);
@@ -2773,6 +2783,8 @@ export default function Whiteboard({
                     if (state.pageGraphObjects) setPageGraphObjects(state.pageGraphObjects);
                     if (state.pageQuizObjects) setPageQuizObjects(state.pageQuizObjects);
                     if (state.pageAIPanels) setPageAIPanels(state.pageAIPanels);
+                    if (state.pageTableObjects) setPageTableObjects(state.pageTableObjects);
+                    if (state.pageDocumentObjects) setPageDocumentObjects(state.pageDocumentObjects);
                     if (state.whiteboardTasks) setWhiteboardTasks(state.whiteboardTasks);
                     if (state.color) setColor(state.color);
                     if (state.fillColor) setFillColor(state.fillColor);
@@ -2848,6 +2860,8 @@ export default function Whiteboard({
                     pageGraphObjects,
                     pageQuizObjects,
                     pageAIPanels,
+                    pageTableObjects,
+                    pageDocumentObjects,
                     whiteboardTasks,
                     color,
                     fillColor,
@@ -2908,7 +2922,7 @@ export default function Whiteboard({
         return () => {
             if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
         };
-    }, [STORAGE_KEY, pages, currentPage, totalPages, pageBackgrounds, pageImageObjects, pageTextObjects, pageShapeObjects, pageMediaObjects, pagePdfObjects, page3DObjects, pageGraphObjects, whiteboardTasks, color, fillColor, strokeWidth, eraserSize, strokeStyle, tool]);
+    }, [STORAGE_KEY, pages, currentPage, totalPages, pageBackgrounds, pageImageObjects, pageTextObjects, pageShapeObjects, pageMediaObjects, pagePdfObjects, page3DObjects, pageGraphObjects, pageQuizObjects, pageAIPanels, pageTableObjects, pageDocumentObjects, whiteboardTasks, color, fillColor, strokeWidth, eraserSize, strokeStyle, tool]);
 
     // Initialize canvas - keep transparent to show CSS background patterns
     useEffect(() => {
@@ -2936,6 +2950,8 @@ export default function Whiteboard({
         pdfObjects,
         quizObjects,
         aiPanels,
+        tableObjects,
+        documentObjects,
         laserPos,
         currentPage,
         totalPages
@@ -2953,11 +2969,13 @@ export default function Whiteboard({
             pdfObjects,
             quizObjects,
             aiPanels,
+            tableObjects,
+            documentObjects,
             laserPos,
             currentPage,
             totalPages
         };
-    }, [bgColor, bgPattern, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, pdfObjects, quizObjects, aiPanels, laserPos, currentPage, totalPages]);
+    }, [bgColor, bgPattern, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, pdfObjects, quizObjects, aiPanels, tableObjects, documentObjects, laserPos, currentPage, totalPages]);
 
     // Broadcast canvas state when sharing starts and periodically while sharing
     
@@ -3014,6 +3032,8 @@ export default function Whiteboard({
                 pdfObjects: state.pdfObjects,
                 quizObjects: state.quizObjects,
                 aiPanels: state.aiPanels,
+                tableObjects: state.tableObjects,
+                documentObjects: state.documentObjects,
                 currentPage: state.currentPage,
                 totalPages: state.totalPages,
                 laserPos: state.laserPos
@@ -3049,6 +3069,8 @@ export default function Whiteboard({
                     pdfObjects: state.pdfObjects,
                     quizObjects: state.quizObjects,
                     aiPanels: state.aiPanels,
+                    tableObjects: state.tableObjects,
+                    documentObjects: state.documentObjects,
                     currentPage: state.currentPage,
                     totalPages: state.totalPages,
                     laserPos: state.laserPos,
@@ -3180,6 +3202,8 @@ export default function Whiteboard({
             setPdfObjects([]);
             setQuizObjects([]);
             setAiPanels([]);
+            setTableObjects([]);
+            setDocumentObjects([]);
 
             if (sessionId) {
                 try {
@@ -3190,12 +3214,15 @@ export default function Whiteboard({
 
         const handleBackgroundChange = (data) => {
             if (data.sessionId !== sessionId) return;
+            const targetPg = currentPageRef.current;
+            const nextColor = data.bgColor ?? data.color;
+            const nextPattern = data.bgPattern ?? data.pattern;
             setPageBackgrounds(prev => ({
                 ...prev,
-                [currentPage]: {
-                    ...prev[currentPage],
-                    color: data.bgColor || prev[currentPage]?.color || '#ffffff',
-                    pattern: data.bgPattern || prev[currentPage]?.pattern || 'blank'
+                [targetPg]: {
+                    ...prev[targetPg],
+                    color: nextColor || prev[targetPg]?.color || '#ffffff',
+                    pattern: nextPattern || prev[targetPg]?.pattern || 'plain'
                 }
             }));
         };
@@ -3204,13 +3231,16 @@ export default function Whiteboard({
             if (isDrawingRef.current) return;
             isRemoteUpdateRef.current = true;
             if (data.sessionId !== sessionId) return;
-            if (data.bgColor || data.bgPattern) {
+            const targetPg = data.currentPage !== undefined ? data.currentPage : currentPageRef.current;
+            const nextColor = data.bgColor ?? data.color;
+            const nextPattern = data.bgPattern ?? data.pattern;
+            if (nextColor || nextPattern) {
                 setPageBackgrounds(prev => ({
                     ...prev,
-                    [currentPage]: {
-                        ...prev[currentPage],
-                        color: data.bgColor || prev[currentPage]?.color || '#ffffff',
-                        pattern: data.bgPattern || prev[currentPage]?.pattern || 'blank'
+                    [targetPg]: {
+                        ...prev[targetPg],
+                        color: nextColor || prev[targetPg]?.color || '#ffffff',
+                        pattern: nextPattern || prev[targetPg]?.pattern || 'plain'
                     }
                 }));
             }
@@ -3223,7 +3253,9 @@ export default function Whiteboard({
             if (data.pdfObjects) setPdfObjects(data.pdfObjects);
             if (data.quizObjects) setQuizObjects(data.quizObjects);
             if (data.aiPanels) setAiPanels(data.aiPanels);
-            if (data.currentPage !== undefined && data.currentPage !== currentPage) {
+            if (data.tableObjects) setTableObjects(data.tableObjects);
+            if (data.documentObjects) setDocumentObjects(data.documentObjects);
+            if (data.currentPage !== undefined && data.currentPage !== currentPageRef.current) {
                 goToPageRef.current?.(data.currentPage);
             }
 
@@ -3232,8 +3264,8 @@ export default function Whiteboard({
                 try {
                     localStorage.setItem(`wb_student_cache_${sessionId}`, JSON.stringify({
                         imageData: data.imageData,
-                        bgColor: data.bgColor,
-                        bgPattern: data.bgPattern,
+                        bgColor: nextColor,
+                        bgPattern: nextPattern,
                         imageObjects: data.imageObjects || [],
                         textObjects: data.textObjects || [],
                         shapeObjects: data.shapeObjects || [],
@@ -3243,6 +3275,8 @@ export default function Whiteboard({
                         pdfObjects: data.pdfObjects || [],
                         quizObjects: data.quizObjects || [],
                         aiPanels: data.aiPanels || [],
+                        tableObjects: data.tableObjects || [],
+                        documentObjects: data.documentObjects || [],
                         currentPage: data.currentPage,
                         timestamp: Date.now()
                     }));
@@ -3273,6 +3307,8 @@ export default function Whiteboard({
             if (data.pdfObjects) setPdfObjects(data.pdfObjects);
             if (data.quizObjects) setQuizObjects(data.quizObjects);
             if (data.aiPanels) setAiPanels(data.aiPanels);
+            if (data.tableObjects) setTableObjects(data.tableObjects);
+            if (data.documentObjects) setDocumentObjects(data.documentObjects);
         };
 
         
@@ -3437,6 +3473,8 @@ export default function Whiteboard({
                     if (data.pdfObjects) setPdfObjects(data.pdfObjects);
                     if (data.quizObjects) setQuizObjects(data.quizObjects);
                     if (data.aiPanels) setAiPanels(data.aiPanels);
+                    if (data.tableObjects) setTableObjects(data.tableObjects);
+                    if (data.documentObjects) setDocumentObjects(data.documentObjects);
                     if (data.imageData && canvasRef.current) {
                         const ctx = canvasRef.current.getContext('2d');
                         const img = new Image();
@@ -3466,6 +3504,7 @@ export default function Whiteboard({
             return;
         }
         if (!socket || !sessionId) return;
+        if (!isSharing && !isInstructor && !localPermissions?.canDraw) return;
         socket.emit('whiteboard:objects-update', {
             sessionId,
             imageObjects,
@@ -3476,9 +3515,11 @@ export default function Whiteboard({
             graphObjects,
             pdfObjects,
             quizObjects,
-            aiPanels
+            aiPanels,
+            tableObjects,
+            documentObjects
         });
-    }, [isSharing, socket, sessionId, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, pdfObjects, quizObjects, aiPanels]);
+    }, [isSharing, isInstructor, localPermissions, socket, sessionId, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, pdfObjects, quizObjects, aiPanels, tableObjects, documentObjects]);
 
 
     // Save current state to history
@@ -3539,7 +3580,7 @@ export default function Whiteboard({
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(img, 0, 0);
             
-            if (socket && sessionId) {
+            if (isSharing && socket && sessionId) {
                 socket.emit('whiteboard:canvas-state', {
                     sessionId,
                     imageData: imgData
@@ -3565,12 +3606,16 @@ export default function Whiteboard({
                 setPageDocumentObjects(prev => ({ ...prev, [currentPage]: stateSnapshot.documentObjects || [] }));
             }
             
-            if (socket && sessionId) {
+            if (isSharing && socket && sessionId) {
                 socket.emit('whiteboard:objects-update', {
                     sessionId,
                     imageObjects: stateSnapshot.imageObjects,
                     textObjects: stateSnapshot.textObjects,
-                    shapeObjects: stateSnapshot.shapeObjects
+                    shapeObjects: stateSnapshot.shapeObjects,
+                    graphObjects: stateSnapshot.graphObjects,
+                    threeDObjects: stateSnapshot.threeDObjects,
+                    tableObjects: stateSnapshot.tableObjects,
+                    documentObjects: stateSnapshot.documentObjects
                 });
             }
         }
@@ -3620,6 +3665,8 @@ export default function Whiteboard({
         setPdfObjects([]);
         setQuizObjects([]);
         setAiPanels([]);
+        setTableObjects([]);
+        setDocumentObjects([]);
         setSelectedImageId(null);
         setSelectedImageIds([]);
         setSelectedTextIds([]);
@@ -3628,6 +3675,8 @@ export default function Whiteboard({
         setSelected3DIds([]);
         setSelectedGraphId(null);
         setSelectedPdfId(null);
+        setSelectedTableId(null);
+        setSelectedDocumentId(null);
         setEditingTextId(null);
 
         if (socket && sessionId) {
@@ -3635,7 +3684,7 @@ export default function Whiteboard({
         }
 
         saveToHistory();
-    }, [isInstructor, localPermissions, saveToHistory, socket, sessionId, setImageObjects, setTextObjects, setShapeObjects, setMediaObjects, setThreeDObjects, setGraphObjects, setPdfObjects, setQuizObjects, setAiPanels]);
+    }, [isInstructor, localPermissions, saveToHistory, socket, sessionId, setImageObjects, setTextObjects, setShapeObjects, setMediaObjects, setThreeDObjects, setGraphObjects, setPdfObjects, setQuizObjects, setAiPanels, setTableObjects, setDocumentObjects]);
 
     // Copy selection to clipboard
     const handleCopySelection = useCallback(() => {
@@ -4046,6 +4095,12 @@ export default function Whiteboard({
                 const newTextId = `text_${Date.now()}`;
                 const targetWidth = Math.max(imgObj.width || 320, 320);
                 const targetHeight = Math.max(100, Math.min(imgObj.height || 180, 400));
+                const cleanBg = String(bgColor || '#ffffff').replace('#', '');
+                const fullBg = cleanBg.length === 3 ? cleanBg.split('').map(c => c + c).join('') : cleanBg;
+                const bgLum = fullBg.length === 6
+                    ? (parseInt(fullBg.slice(0, 2), 16) * 0.299 + parseInt(fullBg.slice(2, 4), 16) * 0.587 + parseInt(fullBg.slice(4, 6), 16) * 0.114)
+                    : 255;
+                const ocrInkColor = bgLum < 128 ? '#f8fafc' : '#0f172a';
                 const newTextObj = {
                     id: newTextId,
                     type: 'text',
@@ -4054,7 +4109,7 @@ export default function Whiteboard({
                     width: targetWidth,
                     height: targetHeight,
                     text: extractedText,
-                    color: '#ffffff',
+                    color: ocrInkColor,
                     fontSize: 20,
                     fontFamily: 'sans-serif',
                     fontWeight: 'normal',
@@ -4098,8 +4153,33 @@ export default function Whiteboard({
             if (data.pagePdfObjects) setPagePdfObjects(data.pagePdfObjects);
             if (data.pageMediaObjects) setPageMediaObjects(data.pageMediaObjects);
             if (data.pageGraphObjects) setPageGraphObjects(data.pageGraphObjects);
+            if (data.pageTableObjects) setPageTableObjects(data.pageTableObjects);
+            if (data.pageDocumentObjects) setPageDocumentObjects(data.pageDocumentObjects);
+            if (data.pageQuizObjects) setPageQuizObjects(data.pageQuizObjects);
+            if (data.pageAIPanels) setPageAIPanels(data.pageAIPanels);
+            const targetPg = data.currentPage !== undefined ? data.currentPage : 0;
+            if (Array.isArray(data.pages)) {
+                setPages(data.pages);
+                const canvas = canvasRef.current;
+                if (canvas) {
+                    const ctx = canvas.getContext('2d');
+                    if (data.pages[targetPg]) {
+                        const img = new Image();
+                        img.onload = () => {
+                            ctx.clearRect(0, 0, canvas.width, canvas.height);
+                            ctx.drawImage(img, 0, 0);
+                        };
+                        img.src = data.pages[targetPg];
+                    } else {
+                        ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    }
+                }
+            }
             if (data.totalPages) setTotalPages(data.totalPages);
-            if (data.currentPage !== undefined) setCurrentPage(data.currentPage);
+            if (data.currentPage !== undefined) {
+                setCurrentPage(data.currentPage);
+                currentPageRef.current = data.currentPage;
+            }
             saveToHistory();
             toast.success('Loaded Whiteboard session (.wbf)!', { icon: '📂' });
         } else if (data.format === 'IWB') {
@@ -4399,13 +4479,31 @@ export default function Whiteboard({
             setSelectedTextIds([]);
             setSelectedImageIds([]);
             saveToHistory();
+        } else if (item.type === 'document_object' && item.data) {
+            pasteCountRef.current += 1;
+            const newId = `doc_${Date.now()}`;
+            const w = item.data.width || 420;
+            const h = item.data.height || 320;
+            const newDoc = {
+                ...item.data,
+                id: newId,
+                x: Math.round(targetX - w / 2),
+                y: Math.round(targetY - h / 2)
+            };
+            setDocumentObjects(prev => [...prev, newDoc]);
+            setSelectedDocumentId(newId);
+            setSelectedTableId(null);
+            setSelectedShapeIds([]);
+            setSelectedTextIds([]);
+            setSelectedImageIds([]);
+            saveToHistory();
         } else if (item.type === 'group' && item.data) {
             pasteCountRef.current += 1;
             const timestamp = Date.now();
-            const { shapes = [], texts = [], images = [], media = [], threeD = [] } = item.data;
+            const { shapes = [], texts = [], images = [], media = [], threeD = [], graphs = [], tables = [], documents = [] } = item.data;
 
             let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-            [...shapes, ...texts, ...images, ...media, ...threeD].forEach(obj => {
+            [...shapes, ...texts, ...images, ...media, ...threeD, ...graphs, ...tables, ...documents].forEach(obj => {
                 const ox = obj.x || 0, oy = obj.y || 0;
                 const ow = obj.width || 100, oh = obj.height || 100;
                 if (ox < minX) minX = ox;
@@ -4445,12 +4543,18 @@ export default function Whiteboard({
             const newImages = images.map((img, idx) => ({ ...img, id: `img_${timestamp}_${idx}`, x: Math.round((img.x || 0) + dx), y: Math.round((img.y || 0) + dy) }));
             const newMedias = media.map((m, idx) => ({ ...m, id: `media_${timestamp}_${idx}`, x: Math.round((m.x || 0) + dx), y: Math.round((m.y || 0) + dy) }));
             const new3Ds = threeD.map((o, idx) => ({ ...o, id: `3d_${timestamp}_${idx}`, x: Math.round((o.x || 0) + dx), y: Math.round((o.y || 0) + dy) }));
+            const newGraphs = graphs.map((g, idx) => ({ ...g, id: `graph_${timestamp}_${idx}`, x: Math.round((g.x || 0) + dx), y: Math.round((g.y || 0) + dy) }));
+            const newTables = tables.map((tb, idx) => ({ ...tb, id: `table_${timestamp}_${idx}`, x: Math.round((tb.x || 0) + dx), y: Math.round((tb.y || 0) + dy) }));
+            const newDocs = documents.map((d, idx) => ({ ...d, id: `doc_${timestamp}_${idx}`, x: Math.round((d.x || 0) + dx), y: Math.round((d.y || 0) + dy) }));
 
             if (newShapes.length > 0) setShapeObjects(prev => [...prev, ...newShapes]);
             if (newTexts.length > 0) setTextObjects(prev => [...prev, ...newTexts]);
             if (newImages.length > 0) setImageObjects(prev => [...prev, ...newImages]);
             if (newMedias.length > 0) setPageMediaObjects(prev => ({ ...prev, [currentPage]: [...(prev[currentPage] || []), ...newMedias] }));
             if (new3Ds.length > 0) setPage3DObjects(prev => ({ ...prev, [currentPage]: [...(prev[currentPage] || []), ...new3Ds] }));
+            if (newGraphs.length > 0) setPageGraphObjects(prev => ({ ...prev, [currentPage]: [...(prev[currentPage] || []), ...newGraphs] }));
+            if (newTables.length > 0) setTableObjects(prev => [...prev, ...newTables]);
+            if (newDocs.length > 0) setDocumentObjects(prev => [...prev, ...newDocs]);
 
             setSelectedShapeIds(newShapeIds);
             setSelectedTextIds(newTexts.map(t => t.id));
@@ -4458,7 +4562,7 @@ export default function Whiteboard({
             saveToHistory();
             toast.success('Pasted group items');
         }
-    }, [saveToHistory, currentPage]);
+    }, [saveToHistory, currentPage, setTableObjects, setDocumentObjects]);
 
     const handlePasteSelection = useCallback(() => {
         if (clipboardHistory.length === 0) return;
@@ -4651,15 +4755,19 @@ export default function Whiteboard({
         const selectedMedia = mediaObjects.filter(m => m.id === selectedMediaId);
         const selected3D = threeDObjects.filter(o => selected3DIds.includes(o.id));
         const selectedGraphs = graphObjects.filter(g => g.id === selectedGraphId);
+        const selectedTables = tableObjects.filter(t => t.id === selectedTableId);
+        const selectedDocs = documentObjects.filter(d => d.id === selectedDocumentId);
 
         const totalKinds = (allSelectedShapes.length > 0 ? 1 : 0) + 
                            (selectedTexts.length > 0 ? 1 : 0) + 
                            (selectedImages.length > 0 ? 1 : 0) + 
                            (selectedMedia.length > 0 ? 1 : 0) + 
                            (selected3D.length > 0 ? 1 : 0) +
-                           (selectedGraphs.length > 0 ? 1 : 0);
+                           (selectedGraphs.length > 0 ? 1 : 0) +
+                           (selectedTables.length > 0 ? 1 : 0) +
+                           (selectedDocs.length > 0 ? 1 : 0);
 
-        const totalCount = allSelectedShapes.length + selectedTexts.length + selectedImages.length + selectedMedia.length + selected3D.length + selectedGraphs.length;
+        const totalCount = allSelectedShapes.length + selectedTexts.length + selectedImages.length + selectedMedia.length + selected3D.length + selectedGraphs.length + selectedTables.length + selectedDocs.length;
 
         if (totalCount === 0 && selection) {
             handleCopySelection();
@@ -4674,7 +4782,9 @@ export default function Whiteboard({
                 images: selectedImages.map(i => ({ ...i })),
                 media: selectedMedia.map(m => ({ ...m })),
                 threeD: selected3D.map(o => ({ ...o })),
-                graphs: selectedGraphs.map(g => ({ ...g }))
+                graphs: selectedGraphs.map(g => ({ ...g })),
+                tables: selectedTables.map(tb => ({ ...tb })),
+                documents: selectedDocs.map(d => ({ ...d }))
             };
             setClipboardHistory(prev => [{
                 id: Date.now(),
@@ -4717,7 +4827,17 @@ export default function Whiteboard({
             toast.success('Copied graph object');
             return;
         }
-    }, [selectedImageIds, selectedTextIds, selectedShapeIds, selectedMediaId, selected3DIds, selectedGraphId, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, selection, handleCopySelection]);
+        if (selectedTables.length === 1) {
+            setClipboardHistory(prev => [{ id: Date.now(), type: 'table', data: { ...selectedTables[0] } }, ...prev].slice(0, 15));
+            toast.success('Copied table');
+            return;
+        }
+        if (selectedDocs.length === 1) {
+            setClipboardHistory(prev => [{ id: Date.now(), type: 'document_object', data: { ...selectedDocs[0] } }, ...prev].slice(0, 15));
+            toast.success('Copied document');
+            return;
+        }
+    }, [selectedImageIds, selectedTextIds, selectedShapeIds, selectedMediaId, selected3DIds, selectedGraphId, selectedTableId, selectedDocumentId, imageObjects, textObjects, shapeObjects, mediaObjects, threeDObjects, graphObjects, tableObjects, documentObjects, selection, handleCopySelection]);
 
     // Unified Cut
     const handleCut = useCallback(() => {
@@ -5509,23 +5629,25 @@ export default function Whiteboard({
                         ));
                     }
                     if (hasSelectedShapes) {
-                        setShapeObjects(prev => prev.map(shp =>
-                            selectedShapeIds.includes(shp.id) && !shp.isLocked
-                                ? {
-                                    ...shp,
-                                    x: (shp.x || 0) + dx,
-                                    y: (shp.y || 0) + dy,
-                                    startX: shp.startX !== undefined ? shp.startX + dx : shp.startX,
-                                    startY: shp.startY !== undefined ? shp.startY + dy : shp.startY,
-                                    endX: shp.endX !== undefined ? shp.endX + dx : shp.endX,
-                                    endY: shp.endY !== undefined ? shp.endY + dy : shp.endY,
-                                    points: shp.points ? shp.points.map(p => ({ x: p.x + dx, y: p.y + dy })) : shp.points,
-                                    sourcePoint: shp.sourcePoint ? { x: shp.sourcePoint.x + dx, y: shp.sourcePoint.y + dy } : shp.sourcePoint,
-                                    targetPoint: shp.targetPoint ? { x: shp.targetPoint.x + dx, y: shp.targetPoint.y + dy } : shp.targetPoint,
-                                    waypoint: shp.waypoint ? { x: shp.waypoint.x + dx, y: shp.waypoint.y + dy } : shp.waypoint
-                                }
-                                : shp
-                        ));
+                        setShapeObjects(prev => prev.map(shp => {
+                            if (!selectedShapeIds.includes(shp.id) || shp.isLocked) return shp;
+                            const isLocalPath = shp.type === 'path' || shp.type === 'sparkle_path';
+                            const isLineLike = shp.type === 'line' || shp.type === 'arrow' || shp.type === 'double_arrow' || shp.type === 'dashed_line';
+                            const hasAbsoluteLineCoords = isLineLike && shp.startX !== undefined && (shp.startX > (shp.width || 0) + 5 || shp.endX > (shp.width || 0) + 5);
+                            return {
+                                ...shp,
+                                x: (shp.x || 0) + dx,
+                                y: (shp.y || 0) + dy,
+                                startX: (shp.startX !== undefined && hasAbsoluteLineCoords) ? shp.startX + dx : shp.startX,
+                                startY: (shp.startY !== undefined && hasAbsoluteLineCoords) ? shp.startY + dy : shp.startY,
+                                endX: (shp.endX !== undefined && hasAbsoluteLineCoords) ? shp.endX + dx : shp.endX,
+                                endY: (shp.endY !== undefined && hasAbsoluteLineCoords) ? shp.endY + dy : shp.endY,
+                                points: (shp.points && !isLocalPath) ? shp.points.map(p => ({ x: p.x + dx, y: p.y + dy })) : shp.points,
+                                sourcePoint: shp.sourcePoint ? { x: shp.sourcePoint.x + dx, y: shp.sourcePoint.y + dy } : shp.sourcePoint,
+                                targetPoint: shp.targetPoint ? { x: shp.targetPoint.x + dx, y: shp.targetPoint.y + dy } : shp.targetPoint,
+                                waypoint: shp.waypoint ? { x: shp.waypoint.x + dx, y: shp.waypoint.y + dy } : shp.waypoint
+                            };
+                        }));
                     }
                     if (hasSelectedTexts) {
                         setTextObjects(prev => prev.map(txt =>
@@ -5626,7 +5748,7 @@ export default function Whiteboard({
                 return;
             } else if (e.key === '9') {
                 e.preventDefault();
-                const container = canvasWrapperRef.current;
+                const container = canvasContainerRef.current || canvasWrapperRef.current;
                 if (container) {
                     const padding = 60;
                     const scaleX = (container.clientWidth - padding) / canvasWidth;
@@ -5642,33 +5764,55 @@ export default function Whiteboard({
             // Single key tool hotkeys (only when not typing in text/input)
             if (!isInput && !modKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
                 const k = e.key.toLowerCase();
-                if (k === 'h') { setTool('grab'); toast('Pan / Hand tool (H or Space)', { id: 'tool-hint' }); }
-                else if (k === 'g') { setTool('fill'); setShowFillPicker(true); toast('Fill tool (G)', { id: 'tool-hint' }); }
-                else if (k === 'v') { setTool('select'); toast('Select tool (V)', { id: 'tool-hint' }); }
-                else if (k === 'p') { setTool('pen'); toast('Pen tool (P)', { id: 'tool-hint' }); }
-                else if (k === 'e') { setTool('eraser'); toast('Eraser tool (E)', { id: 'tool-hint' }); }
-                else if (k === 't') { setTool('text'); toast('Text tool (T)', { id: 'tool-hint' }); }
-                else if (k === 'r') { setTool('shape'); setShapeType('rectangle'); toast('Rectangle shape (R)', { id: 'tool-hint' }); }
-                else if (k === 'c') { setTool('shape'); setShapeType('circle'); toast('Circle shape (C)', { id: 'tool-hint' }); }
-                else if (k === 'l') { setTool('line'); setLineType('line'); toast('Line tool (L)', { id: 'tool-hint' }); }
-                else if (k === 'k') { setTool('line'); setLineType('connector'); toast('Connector line (K)', { id: 'tool-hint' }); }
-                else if (k === 'i') {
-                    if (!isInstructor && !localPermissions?.canUploadMedia) {
-                        toast.error('Media upload is disabled by instructor.', { icon: '🚫' });
-                    } else {
-                        imageInputRef.current?.click();
+                if (e.shiftKey) {
+                    if (k === 'h') { setTool('grab'); toast('Pan / Hand tool (Shift+H or Space)', { id: 'tool-hint' }); }
+                    else if (k === 'm') { setShowMinimap(prev => !prev); }
+                    else if (k === 's') { setIsSpotlightActive(prev => !prev); }
+                    else if (k === 'c') { setIsCurtainActive(prev => !prev); }
+                    else if (k === 'u') { setShowTasksPanel(prev => !prev); }
+                } else {
+                    if (k === 'h') { setTool('highlighter'); toast('Highlighter tool (H)', { id: 'tool-hint' }); }
+                    else if (k === 'g') { setTool('fill'); setShowFillPicker(true); toast('Fill tool (G)', { id: 'tool-hint' }); }
+                    else if (k === 'v' || k === 's') { setTool('select'); toast('Select tool (V / S)', { id: 'tool-hint' }); }
+                    else if (k === 'p') { setTool('pen'); toast('Pen tool (P)', { id: 'tool-hint' }); }
+                    else if (k === 'e') { setTool('eraser'); toast('Eraser tool (E)', { id: 'tool-hint' }); }
+                    else if (k === 't') { setTool('text'); toast('Text tool (T)', { id: 'tool-hint' }); }
+                    else if (k === 'r') { setTool('shape'); setShapeType('rectangle'); toast('Rectangle shape (R)', { id: 'tool-hint' }); }
+                    else if (k === 'c') { setTool('shape'); setShapeType('circle'); toast('Circle shape (C)', { id: 'tool-hint' }); }
+                    else if (k === 'd') { setTool('shape'); setShapeType('diamond'); toast('Diamond shape (D)', { id: 'tool-hint' }); }
+                    else if (k === 'l') { setTool('line'); setLineType('line'); toast('Line tool (L)', { id: 'tool-hint' }); }
+                    else if (k === 'k' || k === 'x') { setTool('line'); setLineType('connector'); toast('Connector line (K / X)', { id: 'tool-hint' }); }
+                    else if (k === 'n') {
+                        if (!canUserDraw) { toast.error('Drawing is disabled by instructor.'); return; }
+                        const container = canvasContainerRef.current || canvasWrapperRef.current;
+                        const baseCx = container ? container.clientWidth / 2 - 100 : 200;
+                        const baseCy = container ? container.clientHeight / 2 - 100 : 200;
+                        const existingCount = (pageShapeObjects[currentPage] || []).length;
+                        const offset = (existingCount % 7) * 32;
+                        const newNote = createStickyNoteObject(baseCx + offset, baseCy + offset, 'yellow');
+                        setShapeObjects(prev => [...prev, newNote]);
+                        setTool('select');
+                        setSelectedShapeIds([newNote.id]);
+                        saveToHistory();
+                        toast.success('Sticky note added!', { icon: '📝' });
                     }
-                }
-                else if (k === '3') { setShowDomainLibrary(true); }
-                else if (k === 'm') {
-                    if (!isInstructor && !localPermissions?.canUploadMedia) {
-                        toast.error('Media insertion is disabled by instructor.', { icon: '🚫' });
-                    } else {
-                        setShowMediaModal(true);
+                    else if (k === 'i') {
+                        if (!isInstructor && !localPermissions?.canUploadMedia) {
+                            toast.error('Media upload is disabled by instructor.', { icon: '🚫' });
+                        } else {
+                            imageInputRef.current?.click();
+                        }
                     }
+                    else if (k === '3') { setShowDomainLibrary(true); }
+                    else if (k === 'm' || k === 'u') {
+                        if (!isInstructor && !localPermissions?.canUploadMedia) {
+                            toast.error('Media insertion is disabled by instructor.', { icon: '🚫' });
+                        } else {
+                            setShowMediaModal(true);
+                        }
+                    }
+                    else if (k === 'f') { onToggleFullscreen && onToggleFullscreen(); }
                 }
-                else if (k === 'u') { setShowTasksPanel(prev => !prev); }
-                else if (k === 'f') { onToggleFullscreen && onToggleFullscreen(); }
             }
 
             if (modKey && e.key.toLowerCase() === 'c') {
@@ -5752,7 +5896,7 @@ export default function Whiteboard({
                     width: w,
                     height: h,
                     rotation: 0,
-                    opacity: 1,
+                    opacity: 100,
                     isLocked: false,
                     isInfiniteCloner: false,
                     zIndex: 15
@@ -6988,7 +7132,8 @@ export default function Whiteboard({
                     !['line', 'arrow', 'double_arrow', 'dashed_line', 'connector', 'ruler', 'protractor'].includes(s.type)
                 ),
                 ...imageObjects.filter(img => img.id !== activeConnectorDrag.sourceId),
-                ...textObjects.filter(txt => txt.id !== activeConnectorDrag.sourceId)
+                ...textObjects.filter(txt => txt.id !== activeConnectorDrag.sourceId),
+                ...threeDObjects.filter(obj => obj.id !== activeConnectorDrag.sourceId)
             ];
 
             let snapTarget = null;
@@ -8103,7 +8248,7 @@ export default function Whiteboard({
             return false;
         }
 
-        // Freehand drawn closed loop check via Point-in-Polygon (Ray Casting) on absolute points
+        // Freehand drawn closed loop check via Point-in-Polygon (Ray Casting) in local unscaled space
         if (s.type === 'path' || s.type === 'sparkle_path') {
             if (!s.points || s.points.length < 3) return false;
             const pts = s.points;
@@ -8113,7 +8258,22 @@ export default function Whiteboard({
             if (!s.isClosed && gap > 36) {
                 return false;
             }
-            return isPointInPolygon(p.x, p.y, pts);
+            const w = Math.max(s.width || 0, 1);
+            const h = Math.max(s.height || 0, 1);
+            const cx = (s.x || 0) + w / 2;
+            const cy = (s.y || 0) + h / 2;
+            const rad = -((s.rotation || 0) * Math.PI) / 180;
+            const dx = p.x - cx;
+            const dy = p.y - cy;
+            const lx = dx * Math.cos(rad) - dy * Math.sin(rad) + w / 2;
+            const ly = dx * Math.sin(rad) + dy * Math.cos(rad) + h / 2;
+            const maxPx = Math.max(...pts.map(pt => pt.x));
+            const minPx = Math.min(...pts.map(pt => pt.x));
+            const maxPy = Math.max(...pts.map(pt => pt.y));
+            const minPy = Math.min(...pts.map(pt => pt.y));
+            const origW = (s.originalWidth && s.originalWidth > 0) ? s.originalWidth : Math.max(maxPx - minPx, 1);
+            const origH = (s.originalHeight && s.originalHeight > 0) ? s.originalHeight : Math.max(maxPy - minPy, 1);
+            return isPointInPolygon(lx * (origW / w), ly * (origH / h), pts);
         }
 
         // Polygon with custom vertices (e.g. drawn with Drafting Triangle or Polygon tool)
@@ -8344,6 +8504,9 @@ export default function Whiteboard({
                 const canvas = canvasRef.current;
                 if (!canvas) return;
                 const ctx = canvas.getContext('2d');
+                try {
+                    preEraseSnapshotRef.current = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                } catch {}
                 ctx.imageSmoothingEnabled = true;
                 ctx.beginPath();
                 ctx.moveTo(pos.x, pos.y);
@@ -8511,12 +8674,14 @@ export default function Whiteboard({
             const liveCtx = getLiveStrokeCtx(true);
             if (!liveCtx) return;
 
+            liveCtx.save();
             liveCtx.beginPath();
             liveCtx.strokeStyle = highlighterColor;
             liveCtx.lineWidth = Math.max(strokeWidth * 6, 18);
             liveCtx.lineCap = 'round';
             liveCtx.lineJoin = 'round';
             liveCtx.globalCompositeOperation = 'source-over';
+            liveCtx.globalAlpha = String(highlighterColor || '').includes('rgba') ? 1 : 0.45;
 
             liveCtx.moveTo(pts[0].x, pts[0].y);
             if (pts.length < 3) {
@@ -8535,6 +8700,7 @@ export default function Whiteboard({
                 );
             }
             liveCtx.stroke();
+            liveCtx.restore();
         } else if (tool === 'pen' || tool === 'eraser' || tool === 'sparkle') {
             const pts = currentPathPointsRef.current;
             let lastProcessedPos = null;
@@ -8615,15 +8781,18 @@ export default function Whiteboard({
                     x: pos.x,
                     y: pos.y,
                     pressure: samplePressure,
+                    tiltX: sEvt.tiltX || 0,
+                    tiltY: sEvt.tiltY || 0,
                     timestamp: Date.now()
                 };
                 pts.push(ptObj);
 
                 // If an advanced brush engine is active, render with realistic brush physics
                 if (tool === 'pen' && brushType && brushType !== 'normal') {
+                    const resolvedOpacity = penOpacity ? (penOpacity / 100) : 1;
                     const liveCtx = getLiveStrokeCtx(true);
                     if (liveCtx) {
-                        const brushOpts = { color, strokeWidth, opacity: 1 };
+                        const brushOpts = { color, strokeWidth, opacity: resolvedOpacity };
                         if (brushType === 'calligraphy') {
                             renderCalligraphy(liveCtx, pts, brushOpts);
                         } else if (brushType === 'crayon') {
@@ -8641,6 +8810,9 @@ export default function Whiteboard({
                         y: pos.y,
                         color: color,
                         strokeWidth: strokeWidth,
+                        opacity: resolvedOpacity,
+                        tiltX: ptObj.tiltX,
+                        tiltY: ptObj.tiltY,
                         brushType: brushType
                     });
                     continue;
@@ -9355,6 +9527,7 @@ export default function Whiteboard({
                         strokeStyle: strokeStyle,
                         smooth: true,
                         isHighlighter: tool === 'highlighter',
+                        opacity: tool === 'highlighter' ? (String(highlighterColor || '').includes('rgba') ? 1 : 0.45) : (penOpacity ? (penOpacity / 100) : 1),
                         brushType: (tool === 'pen' ? brushType : 'normal') || 'normal'
                     };
                     setShapeObjects(prev => [...prev, newShapeObj]);
@@ -9378,6 +9551,7 @@ export default function Whiteboard({
                 }
             }
         } else if (tool === 'eraser') {
+            preEraseSnapshotRef.current = null;
             saveToHistory();
         } else if (tool === 'sparkle') {
             const pts = currentPathPointsRef.current;
@@ -11818,7 +11992,8 @@ export default function Whiteboard({
                 const mW = mObj.width || 480;
                 const mH = mObj.height || 300;
 
-                const videoElement = document.querySelector(`.whiteboard-media-player video`);
+                const videoElement = document.querySelector(`[data-media-id="${mObj.id}"] video`)
+                    || document.querySelector(`.whiteboard-media-player video`);
                 if (videoElement && videoElement.readyState >= 2 && !videoElement.paused) {
                     ctx.drawImage(videoElement, 0, 0, mW, mH);
                 } else {
@@ -12420,6 +12595,8 @@ export default function Whiteboard({
         setSelectedPdfId(null);
         setSelected3DId(null);
         setSelectedGraphId(null);
+        setSelectedTableId(null);
+        setSelectedDocumentId(null);
         setSelection(null);
 
         const ctx = canvas.getContext('2d');
@@ -12436,6 +12613,7 @@ export default function Whiteboard({
             ctx.clearRect(0, 0, canvas.width, canvas.height);
         }
         setCurrentPage(pageIndex);
+        currentPageRef.current = pageIndex;
         if (socket && sessionId && isSharing) {
             socket.emit('whiteboard:page-change', { sessionId, pageIndex });
         }
@@ -12474,6 +12652,9 @@ export default function Whiteboard({
         setPage3DObjects(prev => ({ ...prev, [newIndex]: [] }));
         setPageGraphObjects(prev => ({ ...prev, [newIndex]: [] }));
         setPageQuizObjects(prev => ({ ...prev, [newIndex]: [] }));
+        setPageAIPanels(prev => ({ ...prev, [newIndex]: [] }));
+        setPageTableObjects(prev => ({ ...prev, [newIndex]: [] }));
+        setPageDocumentObjects(prev => ({ ...prev, [newIndex]: [] }));
 
         // Clear active selections
         setSelectedImageIds([]);
@@ -12483,6 +12664,8 @@ export default function Whiteboard({
         setSelectedPdfId(null);
         setSelected3DId(null);
         setSelectedGraphId(null);
+        setSelectedTableId(null);
+        setSelectedDocumentId?.(null);
         setSelection(null);
 
         const canvas = canvasRef.current;
@@ -12492,61 +12675,89 @@ export default function Whiteboard({
         }
         saveToHistory();
         toast.success(`Page ${newIndex + 1} added!`, { icon: '📄' });
-    }, [isInstructor, localPermissions, totalPages, saveCurrentPage, saveToHistory, socket, sessionId, isSharing]);
+    }, [isInstructor, localPermissions, totalPages, saveCurrentPage, saveToHistory, socket, sessionId, isSharing, bgPattern, bgColor]);
 
     const duplicateCurrentPage = useCallback(() => {
         if (!isInstructor && !localPermissions?.canManagePages) {
             toast.error('Page management has been disabled by the instructor.', { icon: '🚫' });
             return;
         }
-        saveCurrentPage();
+        const activePg = currentPageRef.current;
+        const canvas = canvasRef.current;
+        const currentData = canvas ? canvas.toDataURL('image/png') : pages[activePg];
         const newIndex = totalPages;
-        const currentData = pages[currentPage];
-        setPages(prev => [...prev, currentData]);
+
+        setPages(prev => {
+            const next = [...prev];
+            next[activePg] = currentData;
+            return [...next, currentData];
+        });
         setTotalPages(prev => prev + 1);
+        setCurrentPage(newIndex);
+        currentPageRef.current = newIndex;
 
-        setPageBackgrounds(prev => ({ ...prev, [newIndex]: { ...(prev[currentPage] || { pattern: 'plain', color: '#ffffff' }) } }));
-        setPageImageObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(img => ({ ...img, id: `img_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageTextObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(txt => ({ ...txt, id: `txt_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageShapeObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(shp => ({ ...shp, id: `shp_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageMediaObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(m => ({ ...m, id: `media_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPagePdfObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(p => ({ ...p, id: `pdf_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPage3DObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(o => ({ ...o, id: `obj3d_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageGraphObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(g => ({ ...g, id: `graph_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageQuizObjects(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(q => ({ ...q, id: `quiz_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
-        setPageAIPanels(prev => ({
-            ...prev,
-            [newIndex]: (prev[currentPage] || []).map(p => ({ ...p, id: `aipanel_${Date.now()}_${Math.random().toString(36).substr(2, 4)}` }))
-        }));
+        if (socket && sessionId && isSharing) {
+            socket.emit('whiteboard:page-change', { sessionId, pageIndex: newIndex });
+        }
 
-        loadPage(newIndex);
-        toast.success(`Duplicated Page ${currentPage + 1} to Page ${newIndex + 1}!`, { icon: '📋' });
+        const makeId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`;
+        const idMap = {};
+        const cloneWithId = (prefix, list = []) => list.map(item => {
+            const nextId = makeId(prefix);
+            if (item?.id) idMap[item.id] = nextId;
+            return { ...item, id: nextId };
+        });
+
+        setPageBackgrounds(prev => ({ ...prev, [newIndex]: { ...(prev[activePg] || { pattern: 'plain', color: '#ffffff' }) } }));
+        setPageImageObjects(prev => ({ ...prev, [newIndex]: cloneWithId('img', prev[activePg]) }));
+        setPageTextObjects(prev => ({ ...prev, [newIndex]: cloneWithId('txt', prev[activePg]) }));
+        setPage3DObjects(prev => ({ ...prev, [newIndex]: cloneWithId('obj3d', prev[activePg]) }));
+        setPageShapeObjects(prev => {
+            const srcShapes = prev[activePg] || [];
+            const cloned = srcShapes.filter(s => s.type !== 'connector').map(shp => {
+                const nextId = makeId('shp');
+                if (shp?.id) idMap[shp.id] = nextId;
+                return { ...shp, id: nextId };
+            });
+            const clonedConnectors = srcShapes.filter(s => s.type === 'connector').map(conn => ({
+                ...conn,
+                id: makeId('conn'),
+                sourceId: conn.sourceId ? (idMap[conn.sourceId] || conn.sourceId) : conn.sourceId,
+                targetId: conn.targetId ? (idMap[conn.targetId] || conn.targetId) : conn.targetId
+            }));
+            return { ...prev, [newIndex]: [...cloned, ...clonedConnectors] };
+        });
+        setPageMediaObjects(prev => ({ ...prev, [newIndex]: cloneWithId('media', prev[activePg]) }));
+        setPagePdfObjects(prev => ({ ...prev, [newIndex]: cloneWithId('pdf', prev[activePg]) }));
+        setPageGraphObjects(prev => ({ ...prev, [newIndex]: cloneWithId('graph', prev[activePg]) }));
+        setPageQuizObjects(prev => ({ ...prev, [newIndex]: cloneWithId('quiz', prev[activePg]) }));
+        setPageAIPanels(prev => ({ ...prev, [newIndex]: cloneWithId('aipanel', prev[activePg]) }));
+        setPageTableObjects(prev => ({ ...prev, [newIndex]: cloneWithId('tbl', prev[activePg]) }));
+        setPageDocumentObjects(prev => ({ ...prev, [newIndex]: cloneWithId('doc', prev[activePg]) }));
+
+        setPageThumbnails(prev => {
+            const nextThumbs = [...prev];
+            while (nextThumbs.length <= newIndex) nextThumbs.push(null);
+            nextThumbs[newIndex] = prev[activePg] || null;
+            pageThumbnailsRef.current = nextThumbs;
+            return nextThumbs;
+        });
+
+        setSelectedImageIds([]);
+        setSelectedTextIds([]);
+        setSelectedShapeIds([]);
+        setSelectedMediaId(null);
+        setSelectedPdfId(null);
+        setSelected3DId(null);
+        setSelected3DIds([]);
+        setSelectedGraphId(null);
+        setSelectedTableId(null);
+        setSelectedDocumentId?.(null);
+        setSelection(null);
+
+        toast.success(`Duplicated Page ${activePg + 1} to Page ${newIndex + 1}!`, { icon: '📋' });
         saveToHistory();
-    }, [isInstructor, localPermissions, totalPages, currentPage, pages, saveCurrentPage, loadPage, saveToHistory]);
+    }, [isInstructor, localPermissions, totalPages, pages, saveToHistory, socket, sessionId, isSharing]);
     
     const deletePage = useCallback((indexToDelete) => {
         if (!isInstructor && !localPermissions?.canManagePages) {
@@ -12557,23 +12768,21 @@ export default function Whiteboard({
             toast.error("Cannot delete the only page");
             return;
         }
-        
-        saveCurrentPage();
 
-        // 1. Remove from arrays and shift subsequent items
-        setPages(prev => {
-            const newPages = [...prev];
-            newPages.splice(indexToDelete, 1);
-            return newPages;
-        });
+        const activePg = currentPageRef.current;
+        const canvas = canvasRef.current;
+        const nextPages = [...pages];
+        if (canvas && activePg !== indexToDelete) {
+            nextPages[activePg] = canvas.toDataURL('image/png');
+        }
+        nextPages.splice(indexToDelete, 1);
+        setPages(nextPages);
 
-        // 2. Shift all object/background maps
+        // Shift all object/background maps
         const shiftMap = (mapUpdater) => {
             mapUpdater(prev => {
                 const newMap = { ...prev };
                 delete newMap[indexToDelete];
-                
-                // Shift all keys greater than indexToDelete down by 1
                 const keys = Object.keys(newMap).map(Number).sort((a, b) => a - b);
                 for (const key of keys) {
                     if (key > indexToDelete) {
@@ -12595,61 +12804,80 @@ export default function Whiteboard({
         shiftMap(setPageGraphObjects);
         shiftMap(setPageQuizObjects);
         shiftMap(setPageAIPanels);
+        shiftMap(setPageTableObjects);
+        shiftMap(setPageDocumentObjects);
 
-        setTotalPages(prev => prev - 1);
-        
-        // 3. Update current page if needed
-        if (currentPage === indexToDelete) {
-            // Load the previous page (or next page if we deleted the 0th page)
-            const nextIdx = Math.max(0, indexToDelete - 1);
-            loadPage(nextIdx);
-        } else if (currentPage > indexToDelete) {
-            setCurrentPage(prev => prev - 1);
-            loadPage(currentPage - 1);
+        setPageThumbnails(prev => {
+            const nextThumbs = [...prev];
+            if (indexToDelete < nextThumbs.length) nextThumbs.splice(indexToDelete, 1);
+            pageThumbnailsRef.current = nextThumbs;
+            return nextThumbs;
+        });
+
+        const nextTotal = totalPages - 1;
+        setTotalPages(nextTotal);
+
+        const nextIdx = activePg === indexToDelete
+            ? Math.max(0, Math.min(indexToDelete, nextTotal - 1))
+            : (activePg > indexToDelete ? activePg - 1 : activePg);
+
+        setCurrentPage(nextIdx);
+        currentPageRef.current = nextIdx;
+
+        if (activePg === indexToDelete && canvas) {
+            const ctx = canvas.getContext('2d');
+            if (nextPages[nextIdx]) {
+                const img = new Image();
+                img.onload = () => {
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    ctx.drawImage(img, 0, 0);
+                };
+                img.src = nextPages[nextIdx];
+            } else {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+        }
+        if (socket && sessionId && isSharing) {
+            socket.emit('whiteboard:page-change', { sessionId, pageIndex: nextIdx });
         }
         toast.success(`Page ${indexToDelete + 1} deleted`);
-    }, [totalPages, currentPage, saveCurrentPage, loadPage]);
+    }, [isInstructor, localPermissions, totalPages, pages, socket, sessionId, isSharing]);
 
     const reorderPage = useCallback((dragIndex, hoverIndex) => {
-        saveCurrentPage();
-        
-        setPages(prev => {
-            const newPages = [...prev];
-            const [draggedPage] = newPages.splice(dragIndex, 1);
-            newPages.splice(hoverIndex, 0, draggedPage);
-            return newPages;
-        });
+        if (dragIndex === hoverIndex) return;
+        const activePg = currentPageRef.current;
+        const canvas = canvasRef.current;
+        const nextPages = [...pages];
+        if (canvas) {
+            nextPages[activePg] = canvas.toDataURL('image/png');
+        }
+        const [draggedPage] = nextPages.splice(dragIndex, 1);
+        nextPages.splice(hoverIndex, 0, draggedPage);
+        setPages(nextPages);
 
         const swapMap = (mapUpdater) => {
             mapUpdater(prev => {
                 const newMap = { ...prev };
-                
-                // Get the items we're moving
                 const draggedItem = newMap[dragIndex];
-                
-                // Remove dragged item temporarily
                 delete newMap[dragIndex];
-                
-                // If dragging up (e.g. index 3 to 1)
+
                 if (dragIndex > hoverIndex) {
                     for (let i = dragIndex - 1; i >= hoverIndex; i--) {
                         if (newMap[i] !== undefined) newMap[i + 1] = newMap[i];
+                        else delete newMap[i + 1];
                     }
-                } 
-                // If dragging down (e.g. index 1 to 3)
-                else {
+                } else {
                     for (let i = dragIndex + 1; i <= hoverIndex; i++) {
                         if (newMap[i] !== undefined) newMap[i - 1] = newMap[i];
+                        else delete newMap[i - 1];
                     }
                 }
-                
-                // Place the dragged item in its new home
+
                 if (draggedItem !== undefined) {
                     newMap[hoverIndex] = draggedItem;
                 } else {
                     delete newMap[hoverIndex];
                 }
-                
                 return newMap;
             });
         };
@@ -12664,6 +12892,8 @@ export default function Whiteboard({
         swapMap(setPageGraphObjects);
         swapMap(setPageQuizObjects);
         swapMap(setPageAIPanels);
+        swapMap(setPageTableObjects);
+        swapMap(setPageDocumentObjects);
 
         setPageThumbnails(prev => {
             const newThumbs = [...prev];
@@ -12674,17 +12904,22 @@ export default function Whiteboard({
             return newThumbs;
         });
 
-        if (currentPage === dragIndex) {
-            setCurrentPage(hoverIndex);
-            loadPage(hoverIndex);
-        } else if (currentPage > dragIndex && currentPage <= hoverIndex) {
-            setCurrentPage(prev => prev - 1);
-            loadPage(currentPage - 1);
-        } else if (currentPage < dragIndex && currentPage >= hoverIndex) {
-            setCurrentPage(prev => prev + 1);
-            loadPage(currentPage + 1);
+        let nextIdx = activePg;
+        if (activePg === dragIndex) {
+            nextIdx = hoverIndex;
+        } else if (activePg > dragIndex && activePg <= hoverIndex) {
+            nextIdx = activePg - 1;
+        } else if (activePg < dragIndex && activePg >= hoverIndex) {
+            nextIdx = activePg + 1;
         }
-    }, [currentPage, saveCurrentPage, loadPage]);
+        if (nextIdx !== activePg) {
+            setCurrentPage(nextIdx);
+            currentPageRef.current = nextIdx;
+            if (socket && sessionId && isSharing) {
+                socket.emit('whiteboard:page-change', { sessionId, pageIndex: nextIdx });
+            }
+        }
+    }, [pages, socket, sessionId, isSharing]);
 
     const goToPrevPage = useCallback(() => {
         if (currentPage > 0) loadPage(currentPage - 1);
@@ -16498,8 +16733,8 @@ export default function Whiteboard({
                 else if (p.includes('plain') || p.includes('none') || p.includes('blank')) patternNormalized = 'plain';
             }
 
-            const activeP = (pNum !== undefined && pNum >= 1 && pNum <= totalPages) 
-                ? pNum - 1 
+            const activeP = (targetPageNum !== undefined && targetPageNum >= 1 && targetPageNum <= totalPages) 
+                ? targetPageNum - 1 
                 : (currentPageRef.current !== undefined ? currentPageRef.current : currentPage);
 
             if (formattedColor) setBgColor(formattedColor);
@@ -16525,8 +16760,8 @@ export default function Whiteboard({
                 return next;
             });
 
-            if (pNum !== undefined && pNum >= 1 && pNum <= totalPages && scope !== 'all') {
-                loadPage(pNum - 1);
+            if (targetPageNum !== undefined && targetPageNum >= 1 && targetPageNum <= totalPages && scope !== 'all') {
+                loadPage(targetPageNum - 1);
             }
 
             if (socket && sessionId) {
@@ -16539,7 +16774,7 @@ export default function Whiteboard({
             }
             saveToHistory();
 
-            const scopeLabel = scope === 'all' ? 'all pages' : (pNum ? `page ${pNum}` : 'current page');
+            const scopeLabel = scope === 'all' ? 'all pages' : (targetPageNum ? `page ${targetPageNum}` : 'current page');
             const colorLabel = formattedColor || '';
             const patternLabel = patternNormalized || '';
             const msg = `🎨 Background updated (${colorLabel} ${patternLabel}) on ${scopeLabel}`;
@@ -17821,7 +18056,7 @@ export default function Whiteboard({
                 id: `msg_u_${Date.now()}`,
                 role: 'user',
                 content: effectiveText || rawText,
-                timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                timestamp: formatTime(new Date())
             }]);
             try {
                 const response = await aiAPI.voiceCommand({
@@ -17854,7 +18089,7 @@ export default function Whiteboard({
                         content: `### ⚠️ AI Error\n\n${rawError}`,
                         error: rawError,
                         isError: true,
-                        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        timestamp: formatTime(new Date())
                     }]);
                     setAiSolutionData({
                         question: effectiveText || rawText,
@@ -17944,7 +18179,7 @@ export default function Whiteboard({
                             modelUsed: data.modelUsed,
                             providerUsed: data.providerUsed,
                             mcpUsed: data.mcpUsed || data.canvasAction?.mcpUsed || data.diagram?.mcpUsed || null,
-                            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                            timestamp: formatTime(new Date())
                         }]);
 
                         if (data?.physicsAction) {
@@ -19186,7 +19421,7 @@ export default function Whiteboard({
                     id: `msg_u_${Date.now()}`,
                     role: 'user',
                     content: rawText,
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 }, {
                     id: `msg_a_${Date.now() + 1}`,
                     role: 'assistant',
@@ -19195,7 +19430,7 @@ export default function Whiteboard({
                     speechResponse: speech,
                     modelUsed: data.modelUsed,
                     suggestedFollowUps: data.suggestedFollowUps || [],
-                    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    timestamp: formatTime(new Date())
                 }]);
                 setVoiceFeedback(data.spokenFeedback || '🧠 AI Explanation Ready');
                 return;
@@ -20937,6 +21172,7 @@ export default function Whiteboard({
             src: dataUrl,
             title: title || 'Physics Simulation',
             rotation: 0,
+            opacity: 100,
             isLocked: false
         };
         setImageObjects(prev => [...prev, newImg]);
@@ -20973,7 +21209,8 @@ export default function Whiteboard({
                 const recognition = new SpeechRecognition();
                 recognition.continuous = true;
                 recognition.interimResults = true;
-                recognition.lang = 'en-US';
+                const { language, locale } = getActiveLocaleState();
+                recognition.lang = getSpeechLocale(language, locale);
 
                 recognition.onstart = () => {
                     setIsVoiceListening(true);
@@ -22005,8 +22242,8 @@ export default function Whiteboard({
                             title="Click to toggle 12h / 24h format"
                         >
                             {dateTimeUse24h
-                                ? currentDateTimeTick.toLocaleTimeString('en-US', { hour12: false })
-                                : currentDateTimeTick.toLocaleTimeString('en-US', { hour12: true })}
+                                ? formatTimeLocale(currentDateTimeTick, { hour12: false, second: '2-digit' })
+                                : formatTimeLocale(currentDateTimeTick, { hour12: true, second: '2-digit' })}
                         </button>
                         <button
                             type="button"
@@ -22133,7 +22370,7 @@ export default function Whiteboard({
                                 {/* Popovers rendered with dynamic positioning */}
                                 {tool === t.id && t.id === 'pen' && showStrokePicker && (
                                     <div
-                                        className={`absolute ${popoverPos} p-3.5 bg-slate-900 border-2 border-slate-700 rounded-2xl shadow-2xl z-60 flex flex-col gap-3 min-w-[250px] text-slate-200`}
+                                        className={`absolute ${popoverPos} p-3.5 bg-slate-900 border-2 border-slate-700 rounded-2xl shadow-2xl z-[60] flex flex-col gap-3 min-w-[250px] text-slate-200`}
                                         style={{ backgroundColor: '#0f172a', opacity: 1 }}
                                     >
                                         {/* Pen Mode Switcher (Normal vs Sparkle) */}
@@ -23138,7 +23375,7 @@ export default function Whiteboard({
 
                                 {showMathFlyout && (
                                     <div
-                                        className={`absolute ${popoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-60 flex flex-col gap-1 w-[min(272px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
+                                        className={`absolute ${popoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-[60] flex flex-col gap-1 w-[min(272px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
                                         style={{ backgroundColor: '#0f172a' }}
                                     >
                                         <div className="flex items-center justify-between px-2 py-1 border-b border-slate-800 mb-0.5 shrink-0">
@@ -23399,7 +23636,7 @@ export default function Whiteboard({
 
                                 {showMediaFlyout && (
                                     <div
-                                        className={`absolute ${popoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-60 flex flex-col gap-1 w-[min(256px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
+                                        className={`absolute ${popoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-[60] flex flex-col gap-1 w-[min(256px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
                                         style={{ backgroundColor: '#0f172a' }}
                                     >
                                         <div className="flex items-center justify-between px-2 py-1 border-b border-slate-800 mb-0.5 shrink-0">
@@ -23569,7 +23806,7 @@ export default function Whiteboard({
 
                                 {showToolsFlyout && (
                                     <div
-                                        className={`absolute ${rightAnchoredPopoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-60 flex flex-col gap-1 w-[min(248px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
+                                        className={`absolute ${rightAnchoredPopoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-[60] flex flex-col gap-1 w-[min(248px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
                                         style={{ backgroundColor: '#0f172a' }}
                                     >
                                         <div className="flex items-center justify-between px-2 py-1 border-b border-slate-800 mb-0.5 shrink-0">
@@ -24047,7 +24284,7 @@ export default function Whiteboard({
                         {/* Display Brightness & Audio Volume Controls Popover (Opened via Utilities Suite) */}
                         {showDisplayAudioControls && (
                             <div
-                                className={`absolute ${rightAnchoredPopoverPos} bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl p-3.5 z-60 flex flex-col gap-3 w-[min(240px,92vw)] text-xs text-slate-200 animate-in fade-in duration-100`}
+                                className={`absolute ${rightAnchoredPopoverPos} bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl p-3.5 z-[60] flex flex-col gap-3 w-[min(240px,92vw)] text-xs text-slate-200 animate-in fade-in duration-100`}
                                 onClick={(e) => e.stopPropagation()}
                             >
                                 <div className="flex items-center justify-between pb-1.5 border-b border-slate-800">
@@ -24122,7 +24359,6 @@ export default function Whiteboard({
                         type="button"
                         onClick={() => {
                             setAiSolutionData(null);
-                            setAiSpeakingText('');
                             setVoiceTranscript('');
                             setInterimVoiceTranscript('');
                             setVoiceFeedback('');
@@ -24248,7 +24484,7 @@ export default function Whiteboard({
                         {/* Interactive Page Switcher & Manager Dropdown Menu with Vertical Scroll Previews */}
                         {showPageNavMenu && (
                             <div
-                                className={`absolute z-60 w-[min(300px,94vw)] bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl p-3 text-xs text-slate-200 animate-in fade-in zoom-in-95 duration-150 ${rightAnchoredPopoverPos}`}
+                                className={`absolute z-[60] w-[min(300px,94vw)] bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl p-3 text-xs text-slate-200 animate-in fade-in zoom-in-95 duration-150 ${rightAnchoredPopoverPos}`}
                                 onClick={(e) => e.stopPropagation()}
                             >
                                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-700/80">
@@ -24487,7 +24723,7 @@ export default function Whiteboard({
 
                         {showShareFlyout && (
                             <div
-                                className={`absolute ${rightAnchoredPopoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-60 flex flex-col gap-1 w-[min(236px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
+                                className={`absolute ${rightAnchoredPopoverPos} p-2 bg-slate-900 border-2 border-slate-700/80 rounded-2xl shadow-2xl z-[60] flex flex-col gap-1 w-[min(236px,92vw)] max-h-[65dvh] overflow-y-auto text-slate-200 animate-in fade-in zoom-in-95 duration-100`}
                                 style={{ backgroundColor: '#0f172a' }}
                             >
                                 <div className="flex items-center justify-between px-2 py-1 border-b border-slate-800 mb-0.5 shrink-0">
@@ -25028,7 +25264,7 @@ export default function Whiteboard({
                                             ].map(({ anchor, label, style }) => (
                                                 <div
                                                     key={anchor}
-                                                    className="image-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-35 flex items-center justify-center cursor-crosshair group/imghook"
+                                                    className="image-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-[35] flex items-center justify-center cursor-crosshair group/imghook"
                                                     style={{ ...style, pointerEvents: 'auto' }}
                                                     title={`Connect from ${anchor.toUpperCase()} hook (Hover to select style, drag to link)`}
                                                     onPointerEnter={() => {
@@ -26187,7 +26423,7 @@ export default function Whiteboard({
                                             ].map(({ anchor, style }) => (
                                                 <div
                                                     key={anchor}
-                                                    className="shape-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-35 flex items-center justify-center cursor-crosshair group/hook"
+                                                    className="shape-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-[35] flex items-center justify-center cursor-crosshair group/hook"
                                                     style={{ ...style, pointerEvents: 'auto' }}
                                                     title={`Connect from text ${anchor.toUpperCase()} hook (Hover to select style, drag to link)`}
                                                     onPointerEnter={() => {
@@ -26259,7 +26495,7 @@ export default function Whiteboard({
                                 {/* Static Unrotated Floating Text Format Bar */}
                                 {(isSelected || isEditing) && (selectedTextIds.length <= 1) && (
                                     <div
-                                        className="absolute pointer-events-auto select-none"
+                                        className="text-format-bar absolute pointer-events-auto select-none"
                                         style={{
                                             left: cx,
                                             top: textMinY - (txtObj.isLocked ? 14 : 44) * invZoom,
@@ -26268,7 +26504,12 @@ export default function Whiteboard({
                                             zIndex: 90,
                                         }}
                                         onClick={(e) => e.stopPropagation()}
-                                        onMouseDown={(e) => e.stopPropagation()}
+                                        onMouseDown={(e) => {
+                                            if (e.target.tagName !== 'SELECT' && e.target.tagName !== 'INPUT') {
+                                                e.preventDefault();
+                                            }
+                                            e.stopPropagation();
+                                        }}
                                         onPointerDown={(e) => e.stopPropagation()}
                                     >
                                         {/* Floating Toolbar Pill */}
@@ -26277,7 +26518,7 @@ export default function Whiteboard({
                                             <select
                                                 value={txtObj.fontFamily || 'sans-serif'}
                                                 onChange={(e) => updateSelectedTextProps({ fontFamily: e.target.value })}
-                                                className="h-5 bg-slate-800 text-[10px] text-white rounded px-1 py-0 border border-slate-700 outline-none cursor-pointer hover:bg-slate-750 transition"
+                                                className="h-5 bg-slate-800 text-[10px] text-white rounded px-1 py-0 border border-slate-700 outline-none cursor-pointer hover:bg-slate-700 transition"
                                                 title="Font Family"
                                             >
                                                 <option value="sans-serif">Sans-serif</option>
@@ -27302,7 +27543,7 @@ export default function Whiteboard({
                                             strokeLinecap="round" 
                                             strokeLinejoin="round" 
                                             transform={`scale(${scaleX}, ${scaleY})`}
-                                            style={{ pointerEvents: (tool === 'select' || isSelected) ? (pathFill !== 'none' ? 'all' : 'stroke') : 'none' }}
+                                            style={{ pointerEvents: (tool === 'select' || tool === 'fill' || isSelected) ? (pathFill !== 'none' || isPathClosed ? 'all' : 'stroke') : 'none' }}
                                         />
                                         <path 
                                             d={renderedD} 
@@ -27311,7 +27552,8 @@ export default function Whiteboard({
                                             strokeWidth={shpObj.strokeWidth} 
                                             strokeLinecap="round" 
                                             strokeLinejoin="round" 
-                                            opacity={shpObj.isHighlighter ? (String(shpObj.color || '').includes('rgba') ? 1 : 0.45) : 1}
+                                            strokeDasharray={dashArray}
+                                            opacity={shpObj.isHighlighter ? (String(shpObj.color || '').includes('rgba') ? 1 : 0.45) : (shpObj.opacity !== undefined ? shpObj.opacity : 1)}
                                             transform={`scale(${scaleX}, ${scaleY})`}
                                             style={{
                                                 pointerEvents: 'none',
@@ -29145,7 +29387,7 @@ export default function Whiteboard({
                                         ].map(({ anchor, label, style }) => (
                                             <div
                                                 key={anchor}
-                                                className="shape-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-35 flex items-center justify-center cursor-crosshair group/hook"
+                                                className="shape-magnetic-hook absolute w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500 border-2 border-white shadow-md hover:bg-blue-600 hover:scale-125 transition-all z-[35] flex items-center justify-center cursor-crosshair group/hook"
                                                 style={{ ...style, pointerEvents: 'auto' }}
                                                 title={`Connect from ${anchor.toUpperCase()} hook (Hover to select style, drag to link)`}
                                                 onPointerEnter={() => {
@@ -29217,7 +29459,7 @@ export default function Whiteboard({
                                     const meas = getShapeMeasurementDetails(shpObj);
                                     return (
                                         <div
-                                            className="absolute -bottom-7 left-1/2 -translate-x-1/2 bg-slate-900/95 text-indigo-300 border border-indigo-500/60 px-2.5 py-0.5 rounded-full text-[10px] font-mono whitespace-nowrap shadow-xl pointer-events-none z-35 flex items-center gap-1.5 backdrop-blur-md select-none"
+                                            className="absolute -bottom-7 left-1/2 -translate-x-1/2 bg-slate-900/95 text-indigo-300 border border-indigo-500/60 px-2.5 py-0.5 rounded-full text-[10px] font-mono whitespace-nowrap shadow-xl pointer-events-none z-[35] flex items-center gap-1.5 backdrop-blur-md select-none"
                                         >
                                             <span className="font-semibold text-indigo-400">{meas.title}:</span>
                                             {meas.items.map((item, idx) => (
@@ -29338,7 +29580,7 @@ export default function Whiteboard({
                                                             {/* Start Endpoint Handle */}
                                                             <div
                                                                 data-handle="line-endpoint-start"
-                                                                className="absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-purple-600 shadow-lg hover:scale-125 transition-transform z-35 flex items-center justify-center cursor-move before:absolute before:-inset-2 before:content-['']"
+                                                                className="absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-purple-600 shadow-lg hover:scale-125 transition-transform z-[35] flex items-center justify-center cursor-move before:absolute before:-inset-2 before:content-['']"
                                                                 style={{ left: localStartX, top: localStartY, pointerEvents: 'auto', touchAction: 'none' }}
                                                                 title="Drag to reposition Start point"
                                                                 onPointerDown={(e) => {
@@ -29361,7 +29603,7 @@ export default function Whiteboard({
                                                             {/* End Endpoint Handle */}
                                                             <div
                                                                 data-handle="line-endpoint-end"
-                                                                className="absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-purple-600 shadow-lg hover:scale-125 transition-transform z-35 flex items-center justify-center cursor-move before:absolute before:-inset-2 before:content-['']"
+                                                                className="absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white border-2 border-purple-600 shadow-lg hover:scale-125 transition-transform z-[35] flex items-center justify-center cursor-move before:absolute before:-inset-2 before:content-['']"
                                                                 style={{ left: localEndX, top: localEndY, pointerEvents: 'auto', touchAction: 'none' }}
                                                                 title="Drag to reposition End point"
                                                                 onPointerDown={(e) => {
@@ -29387,7 +29629,7 @@ export default function Whiteboard({
                                                             </svg>
                                                             <div
                                                                 data-handle="rotate"
-                                                                className="absolute w-5 h-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-purple-500 hover:bg-purple-600 flex items-center justify-center cursor-grab shadow-md z-35 transition-transform hover:scale-110 before:absolute before:-inset-2 before:content-['']"
+                                                                className="absolute w-5 h-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-purple-500 hover:bg-purple-600 flex items-center justify-center cursor-grab shadow-md z-[35] transition-transform hover:scale-110 before:absolute before:-inset-2 before:content-['']"
                                                                 style={{ left: rotX, top: rotY, pointerEvents: 'auto', touchAction: 'none' }}
                                                                 title="Rotate Line"
                                                                 onPointerDown={(e) => {
@@ -29508,7 +29750,7 @@ export default function Whiteboard({
                                                         const sk = Math.max(5, Math.min(shpObj.width - 5, shpObj.skew !== undefined ? shpObj.skew : shpObj.width * 0.25));
                                                         return (
                                                             <>
-                                                                <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-35">
+                                                                <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-[35]">
                                                                     <line x1={sk} y1={0} x2={sk} y2={-22} stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="3,3" />
                                                                 </svg>
                                                                 <div
@@ -30321,7 +30563,7 @@ export default function Whiteboard({
 
                     {/* Simulated Teacher Live Drawing SVG Stroke Overlay */}
                     {teacherLiveDrawing && teacherLiveDrawing.active && (
-                        <svg className="absolute inset-0 w-full h-full pointer-events-none z-45 overflow-visible">
+                        <svg className="absolute inset-0 w-full h-full pointer-events-none z-[45] overflow-visible">
                             <path
                                 d={teacherLiveDrawing.currentPathD}
                                 fill="none"
@@ -30634,7 +30876,10 @@ export default function Whiteboard({
                             <ConnectorLine
                                 key={conn.id}
                                 connector={conn}
-                                shapes={(pageShapeObjects[currentPage] || []).filter(s => s.type !== 'connector')}
+                                shapes={[
+                                    ...(pageShapeObjects[currentPage] || []).filter(s => s.type !== 'connector'),
+                                    ...(page3DObjects[currentPage] || [])
+                                ]}
                                 images={pageImageObjects[currentPage] || []}
                                 texts={pageTextObjects[currentPage] || []}
                                 isSelected={selectedShapeIds.includes(conn.id)}
@@ -30785,6 +31030,7 @@ export default function Whiteboard({
                             obj={obj3d}
                             isSelected={selected3DIds.includes(obj3d.id)}
                             scale={currentZoom}
+                            onStartConnector={(targetObj, anchor, e) => startConnectorDrag(targetObj, anchor, activeConnectorPreset, e)}
                             onSelect={(id, e) => {
                                 const isMulti = e?.shiftKey || e?.ctrlKey || e?.metaKey || isShiftDown;
                                 if (isMulti) {
@@ -31322,6 +31568,7 @@ export default function Whiteboard({
                         imageObjects={imageObjects}
                         connectors={(pageShapeObjects[currentPage] || []).filter(s => s.type === 'connector')}
                         zoomLevel={zoomLevel}
+                        effectiveZoom={currentZoom}
                         setZoomLevel={setZoomLevel}
                         onZoomChange={setZoomLevel}
                         panOffset={panOffset}
@@ -31600,6 +31847,9 @@ export default function Whiteboard({
                     pageMediaObjects,
                     pageGraphObjects,
                     pageTableObjects,
+                    pageDocumentObjects,
+                    pageQuizObjects,
+                    pageAIPanels,
                     pages
                 }}
                 sessionId={sessionId}
@@ -31677,6 +31927,7 @@ export default function Whiteboard({
                     totalPages: totalPages,
                     pageThumbnails: Array.from({ length: totalPages }, (_, idx) => renderPageThumbnail(idx)),
                     pages: pages,
+                    pageBackgrounds: pageBackgrounds,
                     isLiveSession: true
                 }}
                 onClose={() => setShowPagesGridModal(false)}
@@ -31888,14 +32139,12 @@ export default function Whiteboard({
                     setInterimVoiceTranscript('');
                     setVoiceFeedback('');
                     setAiSolutionData(null);
-                    setAiSpeakingText('');
                     if (stopAiSpeech) stopAiSpeech();
                 }}
                 onExecuteCommand={(cmd, options) => executeVoiceCommand(cmd, false, options)}
                 audioLevel={audioInputLevel}
                 onNewChat={() => {
                     setAiSolutionData(null);
-                    setAiSpeakingText('');
                     setVoiceTranscript('');
                     setInterimVoiceTranscript('');
                     setVoiceFeedback('');
@@ -32296,7 +32545,7 @@ export default function Whiteboard({
                                                             <div className="min-w-0">
                                                                 <p className="text-xs font-semibold truncate">{rec.title}</p>
                                                                 <p className="text-[10px] text-slate-400">
-                                                                    {rec.duration ? `${Math.floor(rec.duration / 60)}m ${rec.duration % 60}s` : 'Recording'} • {new Date(rec.createdAt).toLocaleDateString()}
+                                                                    {rec.duration ? `${Math.floor(rec.duration / 60)}m ${rec.duration % 60}s` : 'Recording'} • {formatDate(rec.createdAt)}
                                                                 </p>
                                                             </div>
                                                         </div>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { formatTime } from '@/lib/dateUtils';
 import { MessageSquare, MessageSquareOff, X, Send, Users, User, Mic, MicOff, Video, VideoOff, Pencil, PencilOff, UserMinus, Circle, ChevronDown, Check, Minus, Maximize2 } from 'lucide-react';
 
 export default function WhiteboardChatWindow({
@@ -455,7 +456,7 @@ export default function WhiteboardChatWindow({
                                                     if (!m.timestamp) return '';
                                                     if (typeof m.timestamp === 'string' && m.timestamp.includes(':') && !m.timestamp.includes('T')) return m.timestamp;
                                                     const d = new Date(m.timestamp);
-                                                    return isNaN(d.getTime()) ? m.timestamp : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                                                    return isNaN(d.getTime()) ? m.timestamp : formatTime(d);
                                                 })()}
                                             </span>
                                         </div>

@@ -7,6 +7,7 @@ import { Monitor, Plus, Edit2, Trash2, X, Search, ArrowLeft, Building, Printer, 
 import { useAuthStore } from '@/lib/store';
 import { labsAPI, usersAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
+import { useTranslation } from 'react-i18next';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import LabInfrastructureTabs from '@/components/LabInfrastructureTabs';
@@ -28,6 +29,7 @@ const ITEM_TYPE_ICONS = {
 };
 
 export default function LabsPage() {
+    const { t } = useTranslation(['admin', 'common']);
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated } = useAuthStore();
     const [labs, setLabs] = useState([]);
@@ -202,7 +204,7 @@ export default function LabsPage() {
                         </Link>
                         <div className="flex items-center gap-2">
                             <Building className="w-6 h-6 text-primary-500" />
-                            <h1 className="text-xl font-semibold text-slate-900">Labs Management</h1>
+                            <h1 className="text-xl font-semibold text-slate-900">{t('labs.title', { defaultValue: 'Labs Management' })}</h1>
                         </div>
                     </div>
                 </div>

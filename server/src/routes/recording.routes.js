@@ -140,7 +140,9 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
     const schoolId = req.user.schoolId;
     const { page = 1, limit = 20 } = req.query;
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
     const isAdmin = ['admin', 'principal'].includes(req.user.role);
 
     let whereClause = { schoolId };
@@ -184,7 +186,7 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
             where: whereClause,
             orderBy: { createdAt: 'desc' },
             skip,
-            take: parseInt(limit),
+            take: limitNum,
             include: {
                 user: {
                     select: { firstName: true, lastName: true }
@@ -211,10 +213,10 @@ router.get('/', authenticate, asyncHandler(async (req, res) => {
         success: true,
         data: recordingsWithUrls,
         pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
+            page: pageNum,
+            limit: limitNum,
             total,
-            totalPages: Math.ceil(total / parseInt(limit))
+            totalPages: Math.ceil(total / limitNum)
         }
     });
 }));
@@ -450,6 +452,7 @@ router.post('/:id/share', authenticate, asyncHandler(async (req, res) => {
     const { id } = req.params;
     const { targets } = req.body; // Array of { type: 'class'|'group'|'student', id: string }
     const userId = req.user.id;
+    const schoolId = req.user.schoolId;
     const isAdmin = ['admin', 'principal'].includes(req.user.role);
 
     if (!targets || !Array.isArray(targets) || targets.length === 0) {
@@ -459,6 +462,7 @@ router.post('/:id/share', authenticate, asyncHandler(async (req, res) => {
     const recording = await prisma.whiteboardRecording.findFirst({
         where: {
             id,
+            schoolId,
             ...(isAdmin ? {} : { userId })
         }
     });
@@ -470,19 +474,43 @@ router.post('/:id/share', authenticate, asyncHandler(async (req, res) => {
     const shares = [];
     const notifications = [];
 
+    const classTargetIds = targets.filter(t => t?.type === 'class' && t?.id).map(t => t.id);
+    const groupTargetIds = targets.filter(t => t?.type === 'group' && t?.id).map(t => t.id);
+    const studentTargetIds = targets.filter(t => t?.type === 'student' && t?.id).map(t => t.id);
+
+    const [validClasses, validGroups, validStudents] = await Promise.all([
+        classTargetIds.length > 0
+            ? prisma.class.findMany({ where: { id: { in: classTargetIds }, ...(schoolId ? { schoolId } : {}) }, select: { id: true } })
+            : [],
+        groupTargetIds.length > 0
+            ? prisma.group.findMany({ where: { id: { in: groupTargetIds } }, select: { id: true } })
+            : [],
+        studentTargetIds.length > 0
+            ? prisma.user.findMany({ where: { id: { in: studentTargetIds }, ...(schoolId ? { schoolId } : {}) }, select: { id: true } })
+            : []
+    ]);
+
+    const allowedClassSet = new Set(validClasses.map(c => c.id));
+    const allowedGroupSet = new Set(validGroups.map(g => g.id));
+    const allowedStudentSet = new Set(validStudents.map(u => u.id));
+
     for (const target of targets) {
+        if (!target || !target.id) continue;
         const shareData = {
             recordingId: id,
             sharedById: userId,
             targetType: target.type
         };
 
-        if (target.type === 'class') {
+        if (target.type === 'class' && allowedClassSet.has(target.id)) {
             shareData.targetClassId = target.id;
-        } else if (target.type === 'group') {
+            shares.push(shareData);
+        } else if (target.type === 'group' && allowedGroupSet.has(target.id)) {
             shareData.targetGroupId = target.id;
-        } else if (target.type === 'student') {
+            shares.push(shareData);
+        } else if (target.type === 'student' && allowedStudentSet.has(target.id)) {
             shareData.targetUserId = target.id;
+            shares.push(shareData);
 
             notifications.push({
                 userId: target.id,
@@ -490,8 +518,10 @@ router.post('/:id/share', authenticate, asyncHandler(async (req, res) => {
                 message: `"${recording.title}" has been shared with you by ${req.user.firstName} ${req.user.lastName}.`
             });
         }
+    }
 
-        shares.push(shareData);
+    if (shares.length === 0) {
+        return res.status(400).json({ success: false, error: 'No valid in-school targets provided' });
     }
 
     const createdShares = await prisma.whiteboardRecordingShare.createMany({
@@ -519,11 +549,13 @@ router.post('/:id/share', authenticate, asyncHandler(async (req, res) => {
 router.delete('/:id/share/:shareId', authenticate, asyncHandler(async (req, res) => {
     const { id, shareId } = req.params;
     const userId = req.user.id;
+    const schoolId = req.user.schoolId;
     const isAdmin = ['admin', 'principal'].includes(req.user.role);
 
     const recording = await prisma.whiteboardRecording.findFirst({
         where: {
             id,
+            schoolId,
             ...(isAdmin ? {} : { userId })
         }
     });
@@ -532,9 +564,13 @@ router.delete('/:id/share/:shareId', authenticate, asyncHandler(async (req, res)
         return res.status(404).json({ success: false, error: 'Recording not found' });
     }
 
-    await prisma.whiteboardRecordingShare.delete({
-        where: { id: shareId }
+    const deleted = await prisma.whiteboardRecordingShare.deleteMany({
+        where: { id: shareId, recordingId: id }
     });
+
+    if (deleted.count === 0) {
+        return res.status(404).json({ success: false, error: 'Share not found' });
+    }
 
     res.json({ success: true, message: 'Share removed successfully' });
 }));

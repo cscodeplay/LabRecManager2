@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "অফিস ও মিডিয়া স্যুইট",
+    "docsTitle": "ল্যাবডক্স ওয়ার্ড",
+    "sheetsTitle": "ল্যাবশিটস এক্সেল",
+    "slidesTitle": "ল্যাবস্লাইডস",
+    "pdfTitle": "PDF স্টুডিও",
+    "converterTitle": "ইউনিভার্সাল কনভার্টার"
+  },
+  "menu": {
+    "file": "ফাইল",
+    "edit": "সম্পাদনা",
+    "view": "দৃশ্য",
+    "insert": "সন্নিবেশ",
+    "format": "ফরম্যাট",
+    "formulas": "সূত্র",
+    "review": "পর্যালোচনা",
+    "tools": "টুলস"
+  },
+  "actions": {
+    "newDoc": "নতুন নথি",
+    "save": "সংরক্ষণ",
+    "saving": "সংরক্ষণ হচ্ছে...",
+    "savedCloud": "ক্লাউডে সংরক্ষিত",
+    "printPreview": "প্রিন্ট প্রিভিউ",
+    "headerFooter": "হেডার ও ফুটার",
+    "export": "রপ্তানি",
+    "share": "শেয়ার",
+    "untitledDocument": "শিরোনামহীন নথি",
+    "untitledWorkbook": "শিরোনামহীন ওয়ার্কবুক",
+    "untitledPresentation": "শিরোনামহীন উপস্থাপনা"
+  },
+  "language": {
+    "docLanguage": "নথির ভাষা",
+    "writingDirection": "লেখার দিক",
+    "ltr": "বাম থেকে ডানে (LTR)",
+    "rtl": "ডান থেকে বামে (RTL)"
+  },
+  "sheets": {
+    "ready": "প্রস্তুত",
+    "addSheet": "শিট যোগ করুন"
+  },
+  "docs": {
+    "wordCount": "{{count}} শব্দ"
+  },
+  "slides": {
+    "newSlide": "নতুন স্লাইড",
+    "startSlideshow": "স্লাইডশো শুরু করুন"
+  }
+}

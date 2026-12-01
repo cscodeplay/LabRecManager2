@@ -98,9 +98,9 @@ export default function DividerTool({
             const dy = curCoords.y - pointA.y;
 
             const distPx = Math.hypot(dx, dy);
-            // Continuous scaling from 0.2 cm to 18.0 cm (maximum physical reach)
+            // Continuous scaling from 0.2 cm up to physical max arm reach (2 * ARM_LENGTH)
             const minPx = PX_PER_CM * 0.2;
-            const maxPx = PX_PER_CM * 18.0;
+            const maxPx = Math.min(PX_PER_CM * 18.0, ARM_LENGTH * 1.96);
             const clampedPx = Math.max(minPx, Math.min(maxPx, distPx));
             const newCm = Math.round((clampedPx / PX_PER_CM) * 10) / 10;
             setSpanCm(newCm);
@@ -137,9 +137,9 @@ export default function DividerTool({
             setAngle(snappedAngle);
 
             if (!isLocked) {
-                // Continuous scaling from 0.2 cm to 18.0 cm (maximum physical opening)
+                // Continuous scaling from 0.2 cm up to physical max arm reach
                 const minPx = PX_PER_CM * 0.2;
-                const maxPx = PX_PER_CM * 18.0;
+                const maxPx = Math.min(PX_PER_CM * 18.0, ARM_LENGTH * 1.96);
                 const clampedPx = Math.max(minPx, Math.min(maxPx, distPx));
                 const cm = Math.round((clampedPx / PX_PER_CM) * 10) / 10;
                 setSpanCm(cm);

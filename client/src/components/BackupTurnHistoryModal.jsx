@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { formatDateTime } from '@/lib/dateUtils';
 import { X, Ticket, CheckCircle2, AlertTriangle, KeyRound, Clock, ShieldCheck, Printer, Calendar } from 'lucide-react';
 
 /**
@@ -98,7 +99,7 @@ export default function BackupTurnHistoryModal({
                             </p>
                             {user.lastLogin && (
                                 <p className="text-[10px] text-slate-500 font-mono mt-1.5">
-                                    Last Login: {new Date(user.lastLogin).toLocaleString()}
+                                    Last Login: {formatDateTime(user.lastLogin)}
                                 </p>
                             )}
                         </div>
@@ -176,13 +177,7 @@ export default function BackupTurnHistoryModal({
                                                 </div>
                                                 {t.isUsed && t.usedAt && (
                                                     <div className="text-[10px] text-amber-800 font-mono">
-                                                        {new Date(t.usedAt).toLocaleString('en-US', {
-                                                            month: 'short',
-                                                            day: 'numeric',
-                                                            year: 'numeric',
-                                                            hour: 'numeric',
-                                                            minute: '2-digit'
-                                                        })}
+                                                        {formatDateTime(t.usedAt)}
                                                     </div>
                                                 )}
                                             </div>

@@ -69,6 +69,7 @@ export default function CompassTool({
     // Rotation / sweep drag ref
     const isRotatingPencilRef = useRef(false);
     const sweepStartAngleRef = useRef(0);
+    const prevDegRef = useRef(0);
     const currentSweepDegRef = useRef(0);
     const startAngleDegRef = useRef(0);
     const isAnimatingCircleRef = useRef(false);
@@ -120,9 +121,9 @@ export default function CompassTool({
             const coords = screenToCanvasCoords(moveEvt.clientX, moveEvt.clientY);
             const distPx = Math.hypot(coords.x - center.x, coords.y - center.y);
 
-            // Continuous scaling from 0.2 cm to 18.0 cm (maximum reach)
+            // Continuous scaling from 0.2 cm up to physical max arm reach (2 * ARM_LENGTH)
             const minPx = PX_PER_CM * 0.2;
-            const maxPx = PX_PER_CM * 18.0;
+            const maxPx = Math.min(PX_PER_CM * 18.0, ARM_LENGTH * 1.96);
             const clampedPx = Math.max(minPx, Math.min(maxPx, distPx));
             const newCm = Math.round((clampedPx / PX_PER_CM) * 10) / 10;
             setRadiusCm(newCm);
@@ -153,6 +154,7 @@ export default function CompassTool({
         if (startDeg < 0) startDeg += 360;
 
         sweepStartAngleRef.current = startDeg;
+        prevDegRef.current = startDeg;
         startAngleDegRef.current = startDeg;
         currentSweepDegRef.current = 0;
         setArcStartAngle(startDeg);
@@ -169,10 +171,11 @@ export default function CompassTool({
             setAngle(snapped);
 
             if (sweepMode) {
-                let diff = curDeg - sweepStartAngleRef.current;
-                if (diff < 0) diff += 360;
-                currentSweepDegRef.current = diff;
-                setArcSweepDeg(diff);
+                const stepDelta = ((curDeg - prevDegRef.current + 540) % 360) - 180;
+                prevDegRef.current = curDeg;
+                const nextSweep = Math.max(-360, Math.min(360, currentSweepDegRef.current + stepDelta));
+                currentSweepDegRef.current = nextSweep;
+                setArcSweepDeg(nextSweep);
             }
         };
 
@@ -181,17 +184,20 @@ export default function CompassTool({
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', onPointerUp);
 
-            const finalSweep = currentSweepDegRef.current;
-            const finalStartAngle = startAngleDegRef.current;
+            const rawSweep = currentSweepDegRef.current;
+            const absSweep = Math.abs(rawSweep);
+            const rawStart = startAngleDegRef.current;
 
-            if (sweepMode && finalSweep > 4 && onDrawArc) {
+            if (sweepMode && absSweep > 4 && onDrawArc) {
+                const startNorm = ((rawSweep < 0 ? rawStart + rawSweep : rawStart) % 360 + 360) % 360;
+                const endNorm = ((rawSweep < 0 ? rawStart : rawStart + rawSweep) % 360 + 360) % 360;
                 onDrawArc({
                     cx: Math.round(center.x),
                     cy: Math.round(center.y),
                     radius: radiusPx,
-                    startAngleDeg: finalStartAngle,
-                    endAngleDeg: (finalStartAngle + finalSweep) % 360,
-                    sweepDeg: Math.round(finalSweep)
+                    startAngleDeg: startNorm,
+                    endAngleDeg: endNorm,
+                    sweepDeg: Math.round(absSweep)
                 });
             }
             setIsSweepingArc(false);
@@ -319,10 +325,20 @@ export default function CompassTool({
                     opacity="0.35"
                 />
 
-                {/* Sweeping Arc Preview while dragging pen */}
-                {isSweepingArc && arcSweepDeg > 2 && (
+                {/* Sweeping Arc Preview while dragging pen (handles CW & CCW) */}
+                {isSweepingArc && Math.abs(arcSweepDeg) > 2 && (
                     <path
-                        d={describeArc(center.x, center.y, radiusPx, arcStartAngle, (arcStartAngle + arcSweepDeg) % 360)}
+                        d={
+                            Math.abs(arcSweepDeg) >= 359.5
+                                ? `M ${center.x - radiusPx} ${center.y} A ${radiusPx} ${radiusPx} 0 1 0 ${center.x + radiusPx} ${center.y} A ${radiusPx} ${radiusPx} 0 1 0 ${center.x - radiusPx} ${center.y}`
+                                : describeArc(
+                                    center.x,
+                                    center.y,
+                                    radiusPx,
+                                    ((arcSweepDeg < 0 ? arcStartAngle + arcSweepDeg : arcStartAngle) % 360 + 360) % 360,
+                                    ((arcSweepDeg < 0 ? arcStartAngle : arcStartAngle + arcSweepDeg) % 360 + 360) % 360
+                                )
+                        }
                         fill="none"
                         stroke="#0ea5e9"
                         strokeWidth="2.5"

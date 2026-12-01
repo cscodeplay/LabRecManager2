@@ -263,7 +263,7 @@ export default function CapacityPlanningPage() {
                                                 <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
                                                     <div className="text-3xs text-slate-500 uppercase">Allocated Chairs</div>
                                                     <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
-                                                        {lab?.allocatedChairsCount || 40} / {lab?.capacity || 40}
+                                                        {lab?.allocatedChairsCount ?? 0} / {lab?.capacity ?? 40}
                                                     </div>
                                                 </div>
                                                 <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">

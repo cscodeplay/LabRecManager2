@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const prisma = require('../config/database');
 const { authenticate, authorize } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
@@ -21,9 +22,9 @@ router.get('/personal', authenticate, authorize('admin', 'principal', 'instructo
     const userId = req.user.id;
     const schoolId = req.user.schoolId;
 
-    // Find a session representing their personal workspace (shared across school admins)
+    // Find this user's personal standalone workspace
     const session = await prisma.whiteboardSession.findFirst({
-        where: { schoolId, title: 'Personal Workspace' },
+        where: { schoolId, hostId: userId, title: 'Personal Workspace' },
         orderBy: { createdAt: 'desc' }
     });
 
@@ -45,7 +46,7 @@ router.put('/personal', authenticate, authorize('admin', 'principal', 'instructo
     const { canvasData } = req.body;
 
     const session = await prisma.whiteboardSession.findFirst({
-        where: { schoolId, title: 'Personal Workspace' },
+        where: { schoolId, hostId: userId, title: 'Personal Workspace' },
         orderBy: { createdAt: 'desc' }
     });
 
@@ -168,11 +169,12 @@ router.get('/files/:id', authenticate, asyncHandler(async (req, res) => {
         return res.status(404).json({ success: false, message: 'Whiteboard not found' });
     }
 
-    // Access check: owner can access; anyone in same school can view
+    // Access check: owner or same-school admin/principal
     const isOwner = file.ownerId === req.user.id;
     const sameSchool = file.schoolId && req.user.schoolId && file.schoolId === req.user.schoolId;
+    const isSchoolAdmin = sameSchool && ['admin', 'principal'].includes(req.user.role);
 
-    if (!isOwner && !sameSchool && req.user.role !== 'admin' && req.user.role !== 'principal') {
+    if (!isOwner && !isSchoolAdmin) {
         return res.status(403).json({ success: false, message: 'Not authorized to view this whiteboard' });
     }
     
@@ -351,7 +353,7 @@ router.get('/active-session', authenticate, asyncHandler(async (req, res) => {
                 where: { studentId: userId, status: 'active' },
                 select: { classId: true }
             }).catch(() => []),
-            prisma.studentGroupMember.findMany({
+            prisma.groupMember.findMany({
                 where: { studentId: userId },
                 select: { groupId: true }
             }).catch(() => [])
@@ -419,10 +421,11 @@ router.get('/active-session', authenticate, asyncHandler(async (req, res) => {
         }
     }
 
-    // Find any active session for this user in database
+    // Find any active session for this user in database (excluding Personal Workspace drafts)
     const sessionWhere = {
         schoolId,
-        status: 'active'
+        status: 'active',
+        title: { not: 'Personal Workspace' }
     };
 
     if (isStudent) {
@@ -482,11 +485,17 @@ router.get('/sessions', authenticate, authorize('admin', 'principal'), asyncHand
     const { status = 'active' } = req.query;
     const schoolId = req.user.schoolId;
 
+    const validEnumStatuses = ['active', 'paused', 'ended'];
+    const whereClause = { schoolId };
+    if (status === 'scheduled') {
+        whereClause.scheduledAt = { not: null };
+        whereClause.status = { not: 'ended' };
+    } else if (status !== 'all') {
+        whereClause.status = validEnumStatuses.includes(status) ? status : 'active';
+    }
+
     const sessions = await prisma.whiteboardSession.findMany({
-        where: {
-            schoolId,
-            status: status === 'all' ? undefined : status
-        },
+        where: whereClause,
         include: {
             host: {
                 select: { id: true, firstName: true, lastName: true, role: true }
@@ -523,7 +532,7 @@ router.get('/sessions', authenticate, authorize('admin', 'principal'), asyncHand
  * @desc    Upload a screenshot and save it to the Documents page under a Screenshot folder
  * @access  Admin/Instructor
  */
-router.post('/screenshot', authenticate, upload.single('file'), asyncHandler(async (req, res) => {
+router.post('/screenshot', authenticate, authorize('admin', 'principal', 'instructor'), upload.single('file'), asyncHandler(async (req, res) => {
     const userId = req.user.id;
     const schoolId = req.user.schoolId;
 
@@ -688,7 +697,7 @@ router.get('/meetings/:code', authenticate, asyncHandler(async (req, res) => {
  * @desc    Create a new whiteboard session (when instructor starts sharing)
  * @access  Instructor/Admin
  */
-router.post('/sessions', authenticate, authorize('instructor', 'admin', 'lab_assistant'), asyncHandler(async (req, res) => {
+router.post('/sessions', authenticate, authorize('instructor', 'admin', 'principal', 'lab_assistant'), asyncHandler(async (req, res) => {
     const { title, targetType, targetClassId, targetGroupId, scheduledAt, durationMinutes } = req.body;
     const hostId = req.user.id;
     const schoolId = req.user.schoolId;
@@ -707,7 +716,7 @@ router.post('/sessions', authenticate, authorize('instructor', 'admin', 'lab_ass
             meetingCode,
             scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
             durationMinutes: durationMinutes ? parseInt(durationMinutes, 10) : null,
-            status: scheduledAt ? 'scheduled' : 'active'
+            status: scheduledAt ? 'paused' : 'active'
         },
         include: {
             host: { select: { id: true, firstName: true, lastName: true } }
@@ -809,8 +818,10 @@ router.post('/sessions/:id/join', authenticate, asyncHandler(async (req, res) =>
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    const session = await prisma.whiteboardSession.findUnique({ where: { id } });
-    if (!session || session.status !== 'active') {
+    const session = await prisma.whiteboardSession.findFirst({
+        where: { id, schoolId: req.user.schoolId, status: 'active' }
+    });
+    if (!session) {
         return res.status(404).json({ success: false, message: 'Session not found or not active' });
     }
 
@@ -892,8 +903,8 @@ router.post('/recordings', authenticate, authorize('admin', 'principal', 'instru
             duration,
             fileSize,
             isPublic: isPublic !== undefined ? isPublic : true,
-            // Generate a random 16 char token for sharing
-            shareToken: Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10)
+            // Generate a cryptographically random 24 char hex token for sharing
+            shareToken: crypto.randomBytes(12).toString('hex')
         }
     });
 

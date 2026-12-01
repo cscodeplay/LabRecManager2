@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import api from '@/lib/api';
 import toast from 'react-hot-toast';
+import { formatDate } from '@/lib/dateUtils';
 
 export default function MultiSourcePdfPickerModal({
     isOpen,
@@ -237,7 +238,7 @@ export default function MultiSourcePdfPickerModal({
                                 const fileName = f.name || f.title || 'Untitled Document.pdf';
                                 const fileSize = formatFileSize(f.size || f.fileSize);
                                 const fileDate = f.updatedAt || f.modifiedTime || f.createdAt;
-                                const dateFormatted = fileDate ? new Date(fileDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+                                const dateFormatted = fileDate ? formatDate(fileDate, { day: '2-digit', month: 'short', year: 'numeric' }) : '';
 
                                 return (
                                     <div

@@ -1,8 +1,139 @@
 const express = require('express');
 const router = express.Router();
 const axios = require('axios');
+const dns = require('dns').promises;
+const net = require('net');
+const { URL } = require('url');
 const { asyncHandler } = require('../middleware/errorHandler');
+const { authenticate } = require('../middleware/auth');
 const aiService = require('../services/ai.service');
+
+function escapeHtml(value = '') {
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrl(raw = '') {
+    try {
+        const parsed = new URL(String(raw).trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch {}
+    return '#';
+}
+
+function isPrivateOrReservedIp(ip) {
+    if (!ip || typeof ip !== 'string') return true;
+    let addr = ip.trim().toLowerCase();
+
+    if (addr.startsWith('::ffff:')) {
+        const tail = addr.slice(7);
+        if (net.isIPv4(tail)) {
+            addr = tail;
+        } else {
+            const hexParts = tail.split(':');
+            if (hexParts.length === 2) {
+                const hi = parseInt(hexParts[0], 16);
+                const lo = parseInt(hexParts[1], 16);
+                if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+                    addr = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+                }
+            }
+        }
+    }
+
+    if (net.isIPv4(addr)) {
+        const p = addr.split('.').map(n => parseInt(n, 10));
+        if (p.length !== 4 || p.some(n => Number.isNaN(n) || n < 0 || n > 255)) return true;
+        const [a, b, c] = p;
+        if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        if (a === 169 && b === 254) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+        if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+        if (a === 203 && b === 0 && c === 113) return true;
+        return false;
+    }
+
+    if (net.isIPv6(addr)) {
+        const firstHextet = parseInt((addr.split(':')[0] || '0'), 16);
+        if (addr === '::' || addr === '::1') return true;
+        if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+        if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+        if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+        return false;
+    }
+
+    return true;
+}
+
+async function validatePublicHttpUrl(rawUrl) {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Only HTTP and HTTPS protocols are permitted');
+    }
+    if (parsed.username || parsed.password) {
+        throw new Error('URLs with embedded credentials are not permitted');
+    }
+
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === 'metadata' ||
+        host === 'metadata.google.internal'
+    ) {
+        throw new Error('Access to internal hostnames is restricted');
+    }
+
+    if (net.isIP(host)) {
+        if (isPrivateOrReservedIp(host)) {
+            throw new Error('Access to private or reserved IP addresses is restricted');
+        }
+        return parsed.href;
+    }
+
+    const records = await dns.lookup(host, { all: true });
+    if (!Array.isArray(records) || records.length === 0) {
+        throw new Error('Unable to resolve destination host');
+    }
+    for (const rec of records) {
+        if (isPrivateOrReservedIp(rec.address)) {
+            throw new Error('Destination resolves to a private or reserved network address');
+        }
+    }
+    return parsed.href;
+}
+
+async function fetchSafeExternal(targetUrl, axiosConfig = {}, maxHops = 5) {
+    let currentUrl = targetUrl;
+    for (let hop = 0; hop <= maxHops; hop++) {
+        const safeUrl = await validatePublicHttpUrl(currentUrl);
+        const response = await axios.get(safeUrl, {
+            ...axiosConfig,
+            maxRedirects: 0,
+            validateStatus: (status) => status < 600
+        });
+
+        const location = response.headers?.location;
+        if (response.status >= 300 && response.status < 400 && location) {
+            currentUrl = new URL(location, safeUrl).href;
+            continue;
+        }
+        return { response, finalUrl: safeUrl };
+    }
+    throw new Error('Too many redirects');
+}
 
 const BROWSER_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -681,7 +812,7 @@ JSON SCHEMA:
  * @desc    Search Google/Web, fetch Ultra-HD diagrams/images, YouTube educational videos, Wikipedia articles, and AI Overview
  * @access  Public
  */
-router.get('/search', asyncHandler(async (req, res) => {
+router.get('/search', authenticate, asyncHandler(async (req, res) => {
     const { q = '', type = 'all', includeAi = 'true' } = req.query;
 
     if (!q || !q.trim()) {
@@ -755,7 +886,7 @@ router.get('/search', asyncHandler(async (req, res) => {
  * @desc    Dedicated YouTube educational video search
  * @access  Public
  */
-router.get('/youtube', asyncHandler(async (req, res) => {
+router.get('/youtube', authenticate, asyncHandler(async (req, res) => {
     const { q = '' } = req.query;
     if (!q || !q.trim()) {
         return res.json({
@@ -781,7 +912,7 @@ router.get('/youtube', asyncHandler(async (req, res) => {
  * @desc    Dedicated Google Images & High-Res Diagram search
  * @access  Public
  */
-router.get('/images', asyncHandler(async (req, res) => {
+router.get('/images', authenticate, asyncHandler(async (req, res) => {
     const { q = '' } = req.query;
     if (!q || !q.trim()) {
         return res.json({
@@ -807,7 +938,7 @@ router.get('/images', asyncHandler(async (req, res) => {
  * @desc    Fetch complete Wikipedia article content with clean section text
  * @access  Public
  */
-router.get('/article', asyncHandler(async (req, res) => {
+router.get('/article', authenticate, asyncHandler(async (req, res) => {
     const { title = '' } = req.query;
 
     if (!title || !title.trim()) {
@@ -880,7 +1011,7 @@ router.get('/article', asyncHandler(async (req, res) => {
  * @desc    Generate AI presentation slide deck for the roll-down curtain module
  * @access  Public
  */
-router.post('/generate-slides', asyncHandler(async (req, res) => {
+router.post('/generate-slides', authenticate, asyncHandler(async (req, res) => {
     const {
         topic = '',
         slideCount = 5,
@@ -1032,13 +1163,13 @@ function renderGoogleHomePage(appOrigin = '') {
     </div>
     <div class="shortcuts-title">Academic & Lab Topics</div>
     <div class="shortcuts">
-        <a class="chip" onclick="searchTopic('Photosynthesis in plants')">🌿 Photosynthesis</a>
-        <a class="chip" onclick="searchTopic('Newton laws of motion')">🍎 Newton's Laws</a>
-        <a class="chip" onclick="searchTopic('Periodic table of elements')">🧪 Periodic Table</a>
-        <a class="chip" onclick="searchTopic('Human heart anatomy')">❤️ Heart Anatomy</a>
-        <a class="chip" onclick="searchTopic('Wave optics interference')">🌊 Wave Optics</a>
-        <a class="chip" onclick="searchTopic('Circle equation standard form')">⭕ Circle Conics</a>
-        <a class="chip" onclick="searchTopic('Quadratic formula derivation')">📐 Quadratic Roots</a>
+        <a class="chip" href="#" onclick="searchTopic('Photosynthesis in plants'); return false;">🌿 Photosynthesis</a>
+        <a class="chip" href="#" onclick="searchTopic('Newton laws of motion'); return false;">🍎 Newton's Laws</a>
+        <a class="chip" href="#" onclick="searchTopic('Periodic table of elements'); return false;">🧪 Periodic Table</a>
+        <a class="chip" href="#" onclick="searchTopic('Human heart anatomy'); return false;">❤️ Heart Anatomy</a>
+        <a class="chip" href="#" onclick="searchTopic('Wave optics interference'); return false;">🌊 Wave Optics</a>
+        <a class="chip" href="#" onclick="searchTopic('Circle equation standard form'); return false;">⭕ Circle Conics</a>
+        <a class="chip" href="#" onclick="searchTopic('Quadratic formula derivation'); return false;">📐 Quadratic Roots</a>
     </div>
     <div class="footer-note">⚡ In-Whiteboard Live Web Search & Reference Engine</div>
     <script>
@@ -1046,14 +1177,21 @@ function renderGoogleHomePage(appOrigin = '') {
         try {
             window.parent.postMessage({ type: 'BROWSER_URL_CHANGED', url: 'https://www.google.com', title: 'Google' }, '*');
         } catch(e) {}
+        function navigateTarget(url) {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: url }, '*');
+            } else {
+                window.location.href = BASE_PROXY + encodeURIComponent(url);
+            }
+        }
         function handleSearch(e) {
             e.preventDefault();
             var val = document.getElementById('search-input').value.trim();
             if (!val) return;
-            window.location.href = BASE_PROXY + encodeURIComponent('https://www.google.com/search?q=' + encodeURIComponent(val));
+            navigateTarget('https://www.google.com/search?q=' + encodeURIComponent(val));
         }
         function searchTopic(t) {
-            window.location.href = BASE_PROXY + encodeURIComponent('https://www.google.com/search?q=' + encodeURIComponent(t));
+            navigateTarget('https://www.google.com/search?q=' + encodeURIComponent(t));
         }
         function feelingLucky() {
             var topics = ['Photosynthesis', 'Newton laws of motion', 'Quantum mechanics', 'DNA replication', 'Euler formula'];
@@ -1069,29 +1207,36 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
     const isImages = !!options.isImages;
     const imagesList = options.images || [];
     const baseProxy = appOrigin ? `${appOrigin}/api/browser/proxy?url=` : '/api/browser/proxy?url=';
-    const escapedQuery = String(query).replace(/"/g, '&quot;');
-    const googleAllUrl = `${baseProxy}${encodeURIComponent('https://www.google.com/search?q=' + encodeURIComponent(query))}`;
-    const googleImagesUrl = `${baseProxy}${encodeURIComponent('https://www.google.com/search?q=' + encodeURIComponent(query) + '&tbm=isch')}`;
+    const escapedQuery = escapeHtml(query);
+    const targetAllUrl = 'https://www.google.com/search?q=' + encodeURIComponent(query);
+    const targetImagesUrl = 'https://www.google.com/search?q=' + encodeURIComponent(query) + '&tbm=isch';
+    const googleAllUrl = `${baseProxy}${encodeURIComponent(targetAllUrl)}`;
+    const googleImagesUrl = `${baseProxy}${encodeURIComponent(targetImagesUrl)}`;
 
     const resultsHtml = (webResults || []).map((r) => {
-        const proxyUrl = `${baseProxy}${encodeURIComponent(r.url)}`;
+        const safeUrl = sanitizeHttpUrl(r.url);
+        const escapedUrl = escapeHtml(safeUrl);
+        const escapedTitle = escapeHtml(r.title || safeUrl);
+        const escapedDomain = escapeHtml(r.domain || 'web');
+        const escapedSnippet = escapeHtml(r.snippet || 'No description preview available.');
+        const proxyUrl = escapeHtml(`${baseProxy}${encodeURIComponent(safeUrl)}`);
         return `
-        <div class="result-card" draggable="true" ondragstart="handleDrag(event, '${encodeURIComponent(r.title)}', '${encodeURIComponent(r.url)}')">
+        <div class="result-card" draggable="true" data-title="${escapedTitle}" data-url="${escapedUrl}" ondragstart="handleDragEl(event, this)">
             <div class="result-meta">
-                <span class="result-domain">${r.domain || 'web'}</span>
+                <span class="result-domain">${escapedDomain}</span>
                 <span class="meta-sep">&bull;</span>
-                <span class="result-raw-url">${r.url.slice(0, 50)}...</span>
+                <span class="result-raw-url">${escapeHtml((r.url || '').slice(0, 50))}...</span>
             </div>
             <h3 class="result-title">
-                <a href="${proxyUrl}">${r.title}</a>
+                <a href="${proxyUrl}" data-nav-url="${escapedUrl}" onclick="return navigateEl(event, this)">${escapedTitle}</a>
             </h3>
-            <p class="result-snippet">${r.snippet || 'No description preview available.'}</p>
+            <p class="result-snippet">${escapedSnippet}</p>
             <div class="result-actions">
-                <button class="action-btn" onclick="addToWhiteboard('${encodeURIComponent(r.title)}', '${encodeURIComponent(r.url)}', '${encodeURIComponent(r.snippet)}')">
+                <button class="action-btn" data-title="${escapedTitle}" data-url="${escapedUrl}" data-snippet="${escapedSnippet}" onclick="addToWhiteboardEl(this)">
                     <span>➕ Add to Board</span>
                 </button>
-                <a class="action-link" href="${proxyUrl}">In-Panel View &rarr;</a>
-                <a class="action-link" href="${r.url}" target="_blank" rel="noopener noreferrer">Live Site &nearr;</a>
+                <a class="action-link" href="${proxyUrl}" data-nav-url="${escapedUrl}" onclick="return navigateEl(event, this)">In-Panel View &rarr;</a>
+                <a class="action-link" href="${escapedUrl}" target="_blank" rel="noopener noreferrer">Live Site &nearr;</a>
             </div>
         </div>
         `;
@@ -1104,21 +1249,30 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
             <span class="images-hint">💡 Drag any image onto whiteboard canvas or click "Add to Board"</span>
         </div>
         <div class="images-grid">
-            ${imagesList.map(img => `
-                <div class="img-card" draggable="true" ondragstart="handleImageDrag(event, '${encodeURIComponent(img.url)}', '${encodeURIComponent(img.title)}')">
-                    <span class="img-badge">${img.resolution || 'HD'}</span>
+            ${imagesList.map(img => {
+                const safeImgUrl = sanitizeHttpUrl(img.url);
+                const safeThumbUrl = sanitizeHttpUrl(img.thumbnail || img.url);
+                const escImgUrl = escapeHtml(safeImgUrl);
+                const escThumbUrl = escapeHtml(safeThumbUrl);
+                const escImgTitle = escapeHtml(img.title || 'Web image');
+                const escSource = escapeHtml(img.source || 'Web');
+                const escRes = escapeHtml(img.resolution || 'HD');
+                return `
+                <div class="img-card" draggable="true" data-url="${escImgUrl}" data-title="${escImgTitle}" ondragstart="handleImageDragEl(event, this)">
+                    <span class="img-badge">${escRes}</span>
                     <div class="img-box">
-                        <img src="${img.thumbnail || img.url}" alt="${img.title}" loading="lazy" onerror="this.onerror=null;this.src='${img.url}'" />
+                        <img src="${escThumbUrl}" data-fallback="${escImgUrl}" alt="${escImgTitle}" loading="lazy" onerror="this.onerror=null;if(this.dataset.fallback)this.src=this.dataset.fallback" />
                     </div>
                     <div class="img-info">
-                        <div class="img-title" title="${img.title}">${img.title}</div>
+                        <div class="img-title" title="${escImgTitle}">${escImgTitle}</div>
                         <div class="img-sub">
-                            <span>${img.source || 'Web'}</span>
-                            <button class="img-add-btn" onclick="addImageToBoard('${encodeURIComponent(img.url)}')">➕ Add to Board</button>
+                            <span>${escSource}</span>
+                            <button class="img-add-btn" data-url="${escImgUrl}" onclick="addImageEl(this)">➕ Add to Board</button>
                         </div>
                     </div>
                 </div>
-            `).join('')}
+            `;
+            }).join('')}
         </div>
     </div>
     ` : `<p style="color:#9aa0a6; padding: 30px 0; text-align: center;">No high-resolution images found for "${escapedQuery}". Try a different topic or keyword.</p>`;
@@ -1128,16 +1282,16 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
         <div class="ai-header">
             <span class="ai-sparkle">✨</span>
             <span class="ai-title">AI Overview</span>
-            <button class="ai-add-btn" onclick="addAiToWhiteboard('${encodeURIComponent(aiOverview.title || query)}', '${encodeURIComponent(aiOverview.summary || '')}', '${encodeURIComponent((aiOverview.keyPoints || []).join(' • '))}')">➕ Add to Board</button>
+            <button class="ai-add-btn" data-title="${escapeHtml(aiOverview.title || query)}" data-summary="${escapeHtml(aiOverview.summary || '')}" data-points="${escapeHtml((aiOverview.keyPoints || []).join(' • '))}" onclick="addAiEl(this)">➕ Add to Board</button>
         </div>
-        <p class="ai-summary">${aiOverview.summary || ''}</p>
+        <p class="ai-summary">${escapeHtml(aiOverview.summary || '')}</p>
         ${(aiOverview.keyPoints && aiOverview.keyPoints.length > 0) ? `
             <ul class="ai-points">
-                ${aiOverview.keyPoints.map(p => `<li>${p}</li>`).join('')}
+                ${aiOverview.keyPoints.map(p => `<li>${escapeHtml(p)}</li>`).join('')}
             </ul>
         ` : ''}
         ${aiOverview.formulaOrEquation ? `
-            <div class="ai-formula">📐 <code>${aiOverview.formulaOrEquation}</code></div>
+            <div class="ai-formula">📐 <code>${escapeHtml(aiOverview.formulaOrEquation)}</code></div>
         ` : ''}
     </div>
     ` : '';
@@ -1207,7 +1361,7 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
 </head>
 <body>
     <div class="top-bar">
-        <a class="logo" href="${baseProxy}https://www.google.com">
+        <a class="logo" href="${baseProxy}https://www.google.com" data-nav-url="https://www.google.com" onclick="return navigateEl(event, this)">
             <span class="g-blue">G</span><span class="g-red">o</span><span class="g-yellow">o</span><span class="g-blue">g</span><span class="g-green">l</span><span class="g-red">e</span>
         </a>
         <form class="search-form" onsubmit="handleSearch(event)">
@@ -1215,11 +1369,11 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
         </form>
     </div>
     <div class="nav-tabs">
-        <a class="nav-tab ${isImages ? '' : 'active'}" href="${googleAllUrl}">
+        <a class="nav-tab ${isImages ? '' : 'active'}" href="${escapeHtml(googleAllUrl)}" data-nav-url="${escapeHtml(targetAllUrl)}" onclick="return navigateEl(event, this)">
             <svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
             All
         </a>
-        <a class="nav-tab ${isImages ? 'active' : ''}" href="${googleImagesUrl}">
+        <a class="nav-tab ${isImages ? 'active' : ''}" href="${escapeHtml(googleImagesUrl)}" data-nav-url="${escapeHtml(targetImagesUrl)}" onclick="return navigateEl(event, this)">
             <svg class="tab-icon" viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
             Images
         </a>
@@ -1233,54 +1387,63 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
         try {
             window.parent.postMessage({ type: 'BROWSER_URL_CHANGED', url: ${JSON.stringify(rawTargetUrl)}, title: ${JSON.stringify(`${query} - Google ${isImages ? 'Images' : 'Search'}`)} }, '*');
         } catch(e) {}
+        function navigateUrl(url) {
+            if (!url || url === '#') return;
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: url }, '*');
+            } else {
+                window.location.href = BASE_PROXY + encodeURIComponent(url);
+            }
+        }
+        function navigateEl(e, el) {
+            if (e) e.preventDefault();
+            navigateUrl(el.getAttribute('data-nav-url'));
+            return false;
+        }
         function handleSearch(e) {
             e.preventDefault();
             var val = document.getElementById('search-input').value.trim();
             if (!val) return;
-            var target = 'https://www.google.com/search?q=' + encodeURIComponent(val) + (IS_IMAGES ? '&tbm=isch' : '');
-            window.location.href = BASE_PROXY + encodeURIComponent(target);
+            navigateUrl('https://www.google.com/search?q=' + encodeURIComponent(val) + (IS_IMAGES ? '&tbm=isch' : ''));
         }
-        function addToWhiteboard(title, url, snippet) {
+        function addToWhiteboardEl(el) {
             try {
                 window.parent.postMessage({
                     type: 'BROWSER_ADD_TEXT',
-                    text: decodeURIComponent(title) + '\\n' + decodeURIComponent(url) + '\\n' + decodeURIComponent(snippet)
+                    text: (el.getAttribute('data-title') || '') + '\\n' + (el.getAttribute('data-url') || '') + '\\n' + (el.getAttribute('data-snippet') || '')
                 }, '*');
             } catch(e) {}
         }
-        function addAiToWhiteboard(title, summary, points) {
+        function addAiEl(el) {
             try {
+                var points = (el.getAttribute('data-points') || '').split(' • ').filter(Boolean).map(function(p){ return '• ' + p; }).join('\\n');
                 window.parent.postMessage({
                     type: 'BROWSER_ADD_TEXT',
-                    text: '📌 ' + decodeURIComponent(title) + '\\n\\n' + decodeURIComponent(summary) + '\\n\\n' + decodeURIComponent(points).split(' • ').map(function(p){ return '• ' + p; }).join('\\n')
+                    text: '📌 ' + (el.getAttribute('data-title') || '') + '\\n\\n' + (el.getAttribute('data-summary') || '') + (points ? '\\n\\n' + points : '')
                 }, '*');
             } catch(e) {}
         }
-        function addImageToBoard(imageUrl) {
+        function addImageEl(el) {
             try {
                 window.parent.postMessage({
                     type: 'BROWSER_ADD_IMAGE',
-                    url: decodeURIComponent(imageUrl)
+                    url: el.getAttribute('data-url') || ''
                 }, '*');
             } catch(e) {}
         }
-        function handleDrag(e, title, url) {
-            var decodedUrl = decodeURIComponent(url);
-            e.dataTransfer.setData('text/plain', decodedUrl);
-            e.dataTransfer.setData('text/uri-list', decodedUrl);
-            e.dataTransfer.setData('application/x-whiteboard-text', JSON.stringify({
-                text: decodeURIComponent(title) + '\\n' + decodedUrl
-            }));
+        function handleDragEl(e, el) {
+            var u = el.getAttribute('data-url') || '';
+            var t = el.getAttribute('data-title') || '';
+            e.dataTransfer.setData('text/plain', u);
+            e.dataTransfer.setData('text/uri-list', u);
+            e.dataTransfer.setData('application/x-whiteboard-text', JSON.stringify({ text: t + '\\n' + u }));
         }
-        function handleImageDrag(e, url, title) {
-            var decodedUrl = decodeURIComponent(url);
-            e.dataTransfer.setData('text/plain', decodedUrl);
-            e.dataTransfer.setData('text/uri-list', decodedUrl);
-            e.dataTransfer.setData('application/x-whiteboard-image', JSON.stringify({
-                type: 'image',
-                url: decodedUrl,
-                title: decodeURIComponent(title)
-            }));
+        function handleImageDragEl(e, el) {
+            var u = el.getAttribute('data-url') || '';
+            var t = el.getAttribute('data-title') || '';
+            e.dataTransfer.setData('text/plain', u);
+            e.dataTransfer.setData('text/uri-list', u);
+            e.dataTransfer.setData('application/x-whiteboard-image', JSON.stringify({ type: 'image', url: u, title: t }));
         }
     </script>
 </body>
@@ -1288,14 +1451,19 @@ function renderGoogleSearchPage(query, webResults, aiOverview, rawTargetUrl, app
 }
 
 function renderSmartSecurePortal(targetUrl, appOrigin = '', reason = '') {
+    const safeUrl = sanitizeHttpUrl(targetUrl);
     let domain = 'Destination website';
     try {
-        const u = new URL(targetUrl);
-        domain = u.hostname.replace(/^www\./, '');
+        if (safeUrl !== '#') {
+            const u = new URL(safeUrl);
+            domain = u.hostname.replace(/^www\./, '');
+        }
     } catch (e) {}
 
-    const escapedUrl = String(targetUrl).replace(/"/g, '&quot;');
-    const escapedDomain = String(domain).replace(/"/g, '&quot;');
+    const escapedUrl = escapeHtml(safeUrl !== '#' ? safeUrl : String(targetUrl || ''));
+    const escapedHref = escapeHtml(safeUrl);
+    const escapedDomain = escapeHtml(domain);
+    const escapedReason = escapeHtml(reason || '');
     const baseProxy = appOrigin ? `${appOrigin}/api/browser/proxy?url=` : '/api/browser/proxy?url=';
     const googleHomeUrl = `${baseProxy}https://www.google.com`;
 
@@ -1478,22 +1646,23 @@ function renderSmartSecurePortal(targetUrl, appOrigin = '', reason = '') {
         </div>
 
         <div class="url-box">${escapedUrl}</div>
+        ${escapedReason ? `<p class="domain-desc" style="margin-bottom:16px;font-size:12px;">${escapedReason}</p>` : ''}
 
         <div class="actions-primary">
-            <a class="btn-live" href="${escapedUrl}" target="_blank" rel="noopener noreferrer">
+            <a class="btn-live" href="${escapedHref}" target="_blank" rel="noopener noreferrer">
                 <span>🚀 Launch Live Site in Secure Tab</span>
                 <span>&nearr;</span>
             </a>
-            <button class="btn-popout" onclick="openPopout('${escapedUrl}')">
+            <button class="btn-popout" data-url="${escapedHref}" onclick="openPopoutEl(this)">
                 <span>🪟 Open Popout Window</span>
             </button>
-            <button class="btn-popout" onclick="addToWhiteboard('${encodeURIComponent(escapedDomain)}', '${encodeURIComponent(escapedUrl)}')">
+            <button class="btn-popout" data-domain="${escapedDomain}" data-url="${escapedUrl}" onclick="addPortalToBoard(this)">
                 <span>➕ Add Site Reference to Whiteboard</span>
             </button>
         </div>
 
         <div class="actions-secondary">
-            <a class="btn-sub" href="${googleHomeUrl}">🔍 Return to Google Search</a>
+            <a class="btn-sub" href="${escapeHtml(googleHomeUrl)}" onclick="return navigateHome(event)">🔍 Return to Google Search</a>
             <button class="btn-sub" onclick="window.history.back()">&larr; Back</button>
             <button class="btn-sub" onclick="window.location.reload()">↻ Retry</button>
         </div>
@@ -1503,26 +1672,39 @@ function renderSmartSecurePortal(targetUrl, appOrigin = '', reason = '') {
         try {
             window.parent.postMessage({
                 type: 'BROWSER_URL_CHANGED',
-                url: ${JSON.stringify(targetUrl)},
+                url: ${JSON.stringify(safeUrl !== '#' ? safeUrl : targetUrl)},
                 title: ${JSON.stringify(`${domain} (Secure Live Access)`)}
             }, '*');
         } catch(e) {}
 
-        function openPopout(url) {
-            window.open(url, 'LabRecLiveWindow', 'width=1100,height=800,menubar=no,toolbar=no,location=yes');
+        function navigateHome(e) {
+            if (e) e.preventDefault();
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: 'https://www.google.com' }, '*');
+                return false;
+            }
+            window.location.href = ${JSON.stringify(googleHomeUrl)};
+            return false;
         }
 
-        function addToWhiteboard(title, url) {
+        function openPopoutEl(el) {
+            var u = el.getAttribute('data-url');
+            if (u && u !== '#') {
+                window.open(u, 'LabRecLiveWindow', 'width=1100,height=800,menubar=no,toolbar=no,location=yes');
+            }
+        }
+
+        function addPortalToBoard(el) {
             try {
                 window.parent.postMessage({
                     type: 'BROWSER_ADD_TEXT',
-                    text: '🔗 ' + decodeURIComponent(title) + '\\n' + decodeURIComponent(url) + '\\nWeb Reference'
+                    text: '🔗 ' + (el.getAttribute('data-domain') || '') + '\\n' + (el.getAttribute('data-url') || '') + '\\nWeb Reference'
                 }, '*');
             } catch(e) {}
         }
 
         function handleDrag(e) {
-            var url = ${JSON.stringify(targetUrl)};
+            var url = ${JSON.stringify(safeUrl !== '#' ? safeUrl : targetUrl)};
             e.dataTransfer.setData('text/plain', url);
             e.dataTransfer.setData('text/uri-list', url);
             e.dataTransfer.setData('application/x-whiteboard-text', JSON.stringify({
@@ -1546,22 +1728,38 @@ router.get('/proxy-image', asyncHandler(async (req, res) => {
     }
 
     try {
-        const response = await axios.get(rawUrl, {
+        const { response } = await fetchSafeExternal(rawUrl, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
                 'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
             },
             responseType: 'arraybuffer',
             timeout: 10000,
-            maxRedirects: 5
+            maxContentLength: 15 * 1024 * 1024,
+            maxBodyLength: 15 * 1024 * 1024
         });
 
-        const contentType = response.headers['content-type'] || 'image/jpeg';
+        if (response.status >= 400) {
+            return res.status(502).send('Failed to fetch image');
+        }
+
+        const contentType = String(response.headers['content-type'] || 'image/jpeg');
+        if (!contentType.toLowerCase().startsWith('image/')) {
+            return res.status(415).send('Target URL did not return an image');
+        }
         res.setHeader('Content-Type', contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (contentType.toLowerCase().includes('svg')) {
+            res.setHeader('Content-Security-Policy', 'sandbox');
+        }
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cache-Control', 'public, max-age=86400');
         return res.send(Buffer.from(response.data));
     } catch (err) {
+        const isPolicyBlock = /restricted|not permitted|HTTP and HTTPS/i.test(err.message || '');
+        if (isPolicyBlock) {
+            return res.status(403).send(err.message);
+        }
         console.error('[Browser Proxy-Image] Failed to fetch image:', err.message);
         return res.status(502).send('Failed to fetch image');
     }
@@ -1631,16 +1829,16 @@ router.get('/proxy', asyncHandler(async (req, res) => {
 
     // 2. Proxy non-Google web pages with security headers stripped & anti-frame-busting shim injected
     try {
-        const response = await axios.get(targetUrl, {
+        const { response, finalUrl: resolvedFinalUrl } = await fetchSafeExternal(targetUrl, {
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
                 'Accept-Language': 'en-US,en;q=0.9',
             },
             timeout: 10000,
-            maxRedirects: 5,
             responseType: 'text',
-            validateStatus: () => true
+            maxContentLength: 10 * 1024 * 1024,
+            maxBodyLength: 10 * 1024 * 1024
         });
 
         // Strip framing restrictions
@@ -1670,7 +1868,7 @@ router.get('/proxy', asyncHandler(async (req, res) => {
 
         if (contentType.includes('text/html') && typeof response.data === 'string') {
             let html = response.data;
-            const finalUrl = response.request?.res?.responseUrl || targetUrl;
+            const finalUrl = resolvedFinalUrl || targetUrl;
 
             // Remove meta CSP, XFO, origin-trial tags
             html = html.replace(/<meta[^>]*http-equiv\s*=\s*["']?(?:Content-Security-Policy|X-Frame-Options|origin-trial)["']?[^>]*>/gi, '');
@@ -1680,7 +1878,7 @@ router.get('/proxy', asyncHandler(async (req, res) => {
             html = html.replace(/\b(window\.)?(top|parent)\s*!==?\s*(window\.)?self\b/g, 'false');
             html = html.replace(/\b(window\.)?(top|parent)\s*===?\s*(window\.)?self\b/g, 'true');
 
-            const baseTag = `<base href="${finalUrl}">`;
+            const baseTag = `<base href="${escapeHtml(sanitizeHttpUrl(finalUrl))}">`;
             const antiFrameBustScript = `
 <script>
 try {
@@ -1692,7 +1890,8 @@ try {
             const proxyScript = `
 <script>
 (function() {
-    var PROXY_ENDPOINT = ((typeof window !== 'undefined' && window.location && window.location.origin) ? window.location.origin : '') + '/api/browser/proxy?url=';
+    var SAFE_ORIGIN = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
+    var PROXY_ENDPOINT = SAFE_ORIGIN + '/api/browser/proxy?url=';
     var FINAL_URL = ${JSON.stringify(finalUrl)};
 
     try {
@@ -1727,14 +1926,15 @@ try {
             e.stopPropagation();
 
             try {
-                window.parent.postMessage({
-                    type: 'BROWSER_NAVIGATE',
-                    url: anchor.href
-                }, '*');
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({
+                        type: 'BROWSER_NAVIGATE',
+                        url: anchor.href
+                    }, '*');
+                } else {
+                    window.location.href = PROXY_ENDPOINT + encodeURIComponent(anchor.href);
+                }
             } catch(err) {}
-
-            // Navigate using ABSOLUTE proxy URL so <base href> never hijacks it to destination domain!
-            window.location.href = PROXY_ENDPOINT + encodeURIComponent(anchor.href);
         }
     }, true);
 
@@ -1753,13 +1953,15 @@ try {
                 var fullUrl = actionUrl + sep + params.toString();
 
                 try {
-                    window.parent.postMessage({
-                        type: 'BROWSER_NAVIGATE',
-                        url: fullUrl
-                    }, '*');
+                    if (window.parent && window.parent !== window) {
+                        window.parent.postMessage({
+                            type: 'BROWSER_NAVIGATE',
+                            url: fullUrl
+                        }, '*');
+                    } else {
+                        window.location.href = PROXY_ENDPOINT + encodeURIComponent(fullUrl);
+                    }
                 } catch(err) {}
-
-                window.location.href = PROXY_ENDPOINT + encodeURIComponent(fullUrl);
             }
         }
     }, true);
@@ -1794,6 +1996,9 @@ try {
 
         return res.send(response.data);
     } catch (err) {
+        if (/restricted|not permitted|HTTP and HTTPS|Unable to resolve/i.test(err.message || '')) {
+            return res.status(403).send(`<!DOCTYPE html><html><body style="font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:24px;"><h3>Blocked Request</h3><p>${escapeHtml(err.message)}</p></body></html>`);
+        }
         console.error('[BrowserProxy] Error loading URL:', targetUrl, err.message);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.send(renderSmartSecurePortal(targetUrl, appOrigin, err.message));

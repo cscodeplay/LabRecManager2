@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "ઓફિસ અને મીડિયા સ્યુટ",
+    "docsTitle": "લેબડોક્સ વર્ડ",
+    "sheetsTitle": "લેબશીટ્સ એક્સેલ",
+    "slidesTitle": "લેબસ્લાઇડ્સ",
+    "pdfTitle": "PDF સ્ટુડિયો",
+    "converterTitle": "યુનિવર્સલ કન્વર્ટર"
+  },
+  "menu": {
+    "file": "ફાઇલ",
+    "edit": "ફેરફાર",
+    "view": "જુઓ",
+    "insert": "દાખલ કરો",
+    "format": "ફોર્મેટ",
+    "formulas": "સૂત્રો",
+    "review": "સમીક્ષા",
+    "tools": "સાધનો"
+  },
+  "actions": {
+    "newDoc": "નવો દસ્તાવેજ",
+    "save": "સાચવો",
+    "saving": "સાચવી રહ્યું છે...",
+    "savedCloud": "ક્લાઉડમાં સાચવેલ",
+    "printPreview": "પ્રિન્ટ પૂર્વાવલોકન",
+    "headerFooter": "હેડર અને ફૂટર",
+    "export": "નિકાસ",
+    "share": "શેર",
+    "untitledDocument": "શીર્ષક વગરનો દસ્તાવેજ",
+    "untitledWorkbook": "શીર્ષક વગરની વર્કબુક",
+    "untitledPresentation": "શીર્ષક વગરનું પ્રેઝન્ટેશન"
+  },
+  "language": {
+    "docLanguage": "દસ્તાવેજની ભાષા",
+    "writingDirection": "લખાણની દિશા",
+    "ltr": "ડાબેથી જમણે (LTR)",
+    "rtl": "જમણેથી ડાબે (RTL)"
+  },
+  "sheets": {
+    "ready": "તૈયાર",
+    "addSheet": "શીટ ઉમેરો"
+  },
+  "docs": {
+    "wordCount": "{{count}} શબ્દો"
+  },
+  "slides": {
+    "newSlide": "નવી સ્લાઇડ",
+    "startSlideshow": "સ્લાઇડશો શરૂ કરો"
+  }
+}

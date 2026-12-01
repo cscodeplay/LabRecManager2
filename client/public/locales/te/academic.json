@@ -1,0 +1,22 @@
+{
+  "attendance": {
+    "title": "హాజరు",
+    "present": "హాజరు",
+    "absent": "గైరుహాజరు",
+    "late": "ఆలస్యం"
+  },
+  "timetable": {
+    "title": "టైమ్‌టేబుల్"
+  },
+  "quiz": {
+    "title": "క్విజ్‌లు & మూల్యాంకనం"
+  },
+  "practice": {
+    "title": "కోడింగ్ ప్రాక్టీస్ IDE",
+    "runCode": "కోడ్ రన్ చేయండి"
+  },
+  "notifications": {
+    "title": "నోటిఫికేషన్‌లు",
+    "markAllRead": "అన్నీ చదివినట్లు గుర్తించండి"
+  }
+}

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { documentsAPI, foldersAPI } from '@/lib/api';
+import { formatDateLocale, formatTimeLocale } from '@/lib/localeUtils';
 
 export default function DocumentCodeBrowserModal({
     isOpen,
@@ -112,8 +113,8 @@ export default function DocumentCodeBrowserModal({
             const d = new Date(isoString);
             if (isNaN(d.getTime())) return { date: '—', time: '' };
             return {
-                date: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-                time: d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+                date: formatDateLocale(d, { month: 'short', day: 'numeric', year: 'numeric' }),
+                time: formatTimeLocale(d)
             };
         } catch {
             return { date: '—', time: '' };
@@ -292,8 +293,8 @@ export default function DocumentCodeBrowserModal({
                 const isSqlFile = doc.name?.endsWith('.sql') || doc.fileName?.endsWith('.sql') || doc.category === 'sql';
                 const cleanName = doc.name || doc.fileName || (isSqlFile ? 'query.sql' : 'program.py');
                 codeText = isSqlFile
-                    ? `-- ===============================================================\n-- Script: ${cleanName}\n-- Created: ${new Date(doc.createdAt || Date.now()).toLocaleDateString()}\n-- Ready for SQL queries\n-- ===============================================================\n\n`
-                    : `\"\"\"\n===============================================================\nScript: ${cleanName}\nCreated: ${new Date(doc.createdAt || Date.now()).toLocaleDateString()}\nReady for Python code\n===============================================================\n\"\"\"\n\n`;
+                    ? `-- ===============================================================\n-- Script: ${cleanName}\n-- Created: ${formatDateLocale(doc.createdAt || Date.now())}\n-- Ready for SQL queries\n-- ===============================================================\n\n`
+                    : `\"\"\"\n===============================================================\nScript: ${cleanName}\nCreated: ${formatDateLocale(doc.createdAt || Date.now())}\nReady for Python code\n===============================================================\n\"\"\"\n\n`;
                 toast(`Opened "${doc.name}" with starter template`, { icon: 'ℹ️' });
             }
 

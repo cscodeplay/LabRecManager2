@@ -1,0 +1,50 @@
+{
+  "suite": {
+    "title": "Suite de oficina y medios",
+    "docsTitle": "LabDocs Documentos",
+    "sheetsTitle": "LabSheets Hojas",
+    "slidesTitle": "LabSlides Presentaciones",
+    "pdfTitle": "Estudio PDF",
+    "converterTitle": "Convertidor universal"
+  },
+  "menu": {
+    "file": "Archivo",
+    "edit": "Edición",
+    "view": "Ver",
+    "insert": "Insertar",
+    "format": "Formato",
+    "formulas": "Fórmulas",
+    "review": "Revisar",
+    "tools": "Herramientas"
+  },
+  "actions": {
+    "newDoc": "Nuevo documento",
+    "save": "Guardar",
+    "saving": "Guardando...",
+    "savedCloud": "Guardado en la nube",
+    "printPreview": "Vista previa de impresión",
+    "headerFooter": "Encabezado y pie",
+    "export": "Exportar",
+    "share": "Compartir",
+    "untitledDocument": "Documento sin título",
+    "untitledWorkbook": "Libro sin título",
+    "untitledPresentation": "Presentación sin título"
+  },
+  "language": {
+    "docLanguage": "Idioma del documento",
+    "writingDirection": "Dirección de escritura",
+    "ltr": "Izquierda a derecha (LTR)",
+    "rtl": "Derecha a izquierda (RTL)"
+  },
+  "sheets": {
+    "ready": "Listo",
+    "addSheet": "Agregar hoja"
+  },
+  "docs": {
+    "wordCount": "{{count}} palabras"
+  },
+  "slides": {
+    "newSlide": "Nueva diapositiva",
+    "startSlideshow": "Iniciar presentación"
+  }
+}

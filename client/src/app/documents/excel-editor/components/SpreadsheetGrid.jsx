@@ -1,0 +1,1144 @@
+'use client';
+
+import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import { Filter, Plus, Sparkles } from 'lucide-react';
+import GridCell from './GridCell';
+import {
+    colToLetter,
+    normalizeHiddenIndices,
+    parseCellCoord,
+    REFERENCE_COLORS,
+    getMatchingFormulaSuggestions,
+    getActiveFormulaFunctionHelp
+} from '../utils/sheetHelpers';
+
+const HEADER_COL_W = 46;
+const HEADER_ROW_H = 26;
+const DEFAULT_COL_W = 112;
+
+/**
+ * Virtualized high-FPS spreadsheet grid with multi-row/column sticky Freeze Panes,
+ * unified perimeter selection & enlarged fill handle with live preview, marching-ants
+ * copy/cut outlines, unique-color animated formula argument boxes, and cell-anchored
+ * formula autocomplete + syntax cards.
+ */
+export default function SpreadsheetGrid({
+    containerRef,
+    isDark,
+    canEdit,
+    activeSheet,
+    rowCount,
+    colCount,
+    freezeRows = 0,
+    freezeCols = 0,
+    densityMode = 'comfortable',
+    zoomLevel = 100,
+    showGridlines = true,
+    highlightFormulas = false,
+    autoFilterActive = false,
+    colFilters = {},
+    hiddenRows = [],
+    hiddenCols = [],
+    selectedCell,
+    selectionRange,
+    editingCell,
+    liveEditValue,
+    editCaretPos = 0,
+    isFormulaBarFocused = false,
+    inlineSugIdx = 0,
+    clipboardRange = null,
+    fillPreviewRange = null,
+    fillPreviewMap = {},
+    fillDragLastVal = '',
+    findMatches = [],
+    activeMatchIdx = 0,
+    highlightedRefs = [],
+    remoteCursorsMap = {},
+    editingLocksMap = {},
+    commentCountsMap = {},
+    condRules = [],
+    colWidths = {},
+    rowHeights = {},
+    validationRules = {},
+    cellInputRef,
+    // Handlers
+    onMouseDownCell,
+    onMouseEnterCell,
+    onDoubleClickCell,
+    onContextMenuCell,
+    onEditDraftChange,
+    onEditCaretChange,
+    onInlineInputKeyDown,
+    onSelectInlineSuggestion,
+    onStartFillDrag,
+    onDoubleClickFillHandle,
+    onToggleCheckbox,
+    onOpenValidationDropdown,
+    onStartColResize,
+    onStartRowResize,
+    onAutoFitCol,
+    onAutoFitRow,
+    onColHeaderClick,
+    onRowHeaderClick,
+    onColHeaderMouseDown,
+    onColHeaderMouseEnter,
+    onRowHeaderMouseDown,
+    onRowHeaderMouseEnter,
+    onSelectAllGrid,
+    onAppendColumns,
+    onAppendRows,
+    onApplyColFilter,
+    onClearColFilter,
+    evaluateCondStyle,
+    childrenOverlay = null
+}) {
+    const baseRowH = densityMode === 'compact' ? 22 : 28;
+    const scale = Math.max(0.5, Math.min(2, Number(zoomLevel) / 100));
+
+    const [scrollTop, setScrollTop] = useState(0);
+    const [scrollLeft, setScrollLeft] = useState(0);
+    const [viewportSize, setViewportSize] = useState({ width: 1200, height: 680 });
+    const [openFilterCol, setOpenFilterCol] = useState(null);
+    const [filterSearch, setFilterSearch] = useState('');
+    const rafRef = useRef(null);
+
+    useEffect(() => {
+        const el = containerRef?.current;
+        if (!el || typeof ResizeObserver === 'undefined') return undefined;
+        const update = () => {
+            setViewportSize({
+                width: el.clientWidth || 1200,
+                height: el.clientHeight || 680
+            });
+        };
+        update();
+        const obs = new ResizeObserver(update);
+        obs.observe(el);
+        return () => obs.disconnect();
+    }, [containerRef]);
+
+    const handleScroll = useCallback((e) => {
+        const el = e.currentTarget;
+        if (rafRef.current) return;
+        rafRef.current = requestAnimationFrame(() => {
+            rafRef.current = null;
+            setScrollTop(el.scrollTop);
+            setScrollLeft(el.scrollLeft);
+        });
+    }, []);
+
+    useEffect(() => () => {
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    }, []);
+
+    const hiddenRowSet = useMemo(() => new Set(normalizeHiddenIndices(hiddenRows)), [hiddenRows]);
+    const hiddenColSet = useMemo(() => new Set(normalizeHiddenIndices(hiddenCols)), [hiddenCols]);
+
+    const visibleRowNumbers = useMemo(() => {
+        const cells = activeSheet?.cells || {};
+        const filterEntries = Object.entries(colFilters || {}).filter(([, allowed]) => Array.isArray(allowed));
+        const list = [];
+        for (let r = 1; r <= rowCount; r++) {
+            if (hiddenRowSet.has(r)) continue;
+            if (r > 1 && filterEntries.length > 0) {
+                let passes = true;
+                for (const [colIdxStr, allowedVals] of filterEntries) {
+                    const colL = colToLetter(Number(colIdxStr));
+                    const raw = cells[`${colL}${r}`]?.val ?? '';
+                    const str = String(raw);
+                    if (!allowedVals.includes(str)) {
+                        passes = false;
+                        break;
+                    }
+                }
+                if (!passes) continue;
+            }
+            list.push(r);
+        }
+        return list;
+    }, [rowCount, hiddenRowSet, colFilters, activeSheet?.cells]);
+
+    const visibleColIndices = useMemo(() => {
+        const list = [];
+        for (let c = 0; c < colCount; c++) {
+            if (!hiddenColSet.has(c)) list.push(c);
+        }
+        return list;
+    }, [colCount, hiddenColSet]);
+
+    const getColWidth = useCallback((cIdx) => {
+        return Number(colWidths[colToLetter(cIdx)]) || DEFAULT_COL_W;
+    }, [colWidths]);
+
+    const getRowHeight = useCallback((rNum) => {
+        return Number(rowHeights[rNum]) || baseRowH;
+    }, [rowHeights, baseRowH]);
+
+    const frozenColOffsets = useMemo(() => {
+        const map = {};
+        let left = HEADER_COL_W;
+        for (let i = 0; i < visibleColIndices.length; i++) {
+            const c = visibleColIndices[i];
+            if (c < freezeCols) {
+                map[c] = left;
+                left += getColWidth(c);
+            } else break;
+        }
+        return map;
+    }, [visibleColIndices, freezeCols, getColWidth]);
+
+    const frozenRowOffsets = useMemo(() => {
+        const map = {};
+        let top = HEADER_ROW_H;
+        for (let i = 0; i < visibleRowNumbers.length; i++) {
+            const r = visibleRowNumbers[i];
+            if (r <= freezeRows) {
+                map[r] = top;
+                top += getRowHeight(r);
+            } else break;
+        }
+        return map;
+    }, [visibleRowNumbers, freezeRows, getRowHeight]);
+
+    // Cumulative visual geometry maps for overlay alignment and instant scroll-into-view
+    const { colGeomMap, frozenHeaderW } = useMemo(() => {
+        const map = {};
+        let x = HEADER_COL_W;
+        let fW = HEADER_COL_W;
+        for (let i = 0; i < visibleColIndices.length; i++) {
+            const c = visibleColIndices[i];
+            const w = getColWidth(c);
+            map[c] = { left: x, width: w };
+            x += w;
+            if (c < freezeCols) fW += w;
+        }
+        return { colGeomMap: map, frozenHeaderW: fW };
+    }, [visibleColIndices, getColWidth, freezeCols]);
+
+    const { rowGeomMap, frozenHeaderH } = useMemo(() => {
+        const map = {};
+        let y = HEADER_ROW_H;
+        let fH = HEADER_ROW_H;
+        for (let i = 0; i < visibleRowNumbers.length; i++) {
+            const r = visibleRowNumbers[i];
+            const h = getRowHeight(r);
+            map[r] = { top: y, height: h };
+            y += h;
+            if (r <= freezeRows) fH += h;
+        }
+        return { rowGeomMap: map, frozenHeaderH: fH };
+    }, [visibleRowNumbers, getRowHeight, freezeRows]);
+
+    const getRangePixelRect = useCallback((minC, maxC, minR, maxR) => {
+        let firstC = -1;
+        let lastC = -1;
+        for (let c = minC; c <= maxC; c++) {
+            if (colGeomMap[c]) {
+                if (firstC === -1) firstC = c;
+                lastC = c;
+            }
+        }
+        let firstR = -1;
+        let lastR = -1;
+        for (let r = minR; r <= maxR; r++) {
+            if (rowGeomMap[r]) {
+                if (firstR === -1) firstR = r;
+                lastR = r;
+            }
+        }
+        if (firstC === -1 || firstR === -1) return null;
+
+        const cStart = colGeomMap[firstC];
+        const cEnd = colGeomMap[lastC];
+        const rStart = rowGeomMap[firstR];
+        const rEnd = rowGeomMap[lastR];
+
+        const left = frozenColOffsets[firstC] !== undefined ? frozenColOffsets[firstC] + scrollLeft / scale : cStart.left;
+        const right = frozenColOffsets[lastC] !== undefined
+            ? frozenColOffsets[lastC] + cEnd.width + scrollLeft / scale
+            : cEnd.left + cEnd.width;
+        const top = frozenRowOffsets[firstR] !== undefined ? frozenRowOffsets[firstR] + scrollTop / scale : rStart.top;
+        const bottom = frozenRowOffsets[lastR] !== undefined
+            ? frozenRowOffsets[lastR] + rEnd.height + scrollTop / scale
+            : rEnd.top + rEnd.height;
+
+        return {
+            left,
+            top,
+            width: Math.max(4, right - left),
+            height: Math.max(4, bottom - top)
+        };
+    }, [colGeomMap, rowGeomMap, frozenColOffsets, frozenRowOffsets, scrollLeft, scrollTop, scale]);
+
+    // Auto-scroll selectedCell smoothly into view on keyboard navigation
+    useEffect(() => {
+        if (!selectedCell) return;
+        const el = containerRef?.current;
+        if (!el) return;
+        const parsed = parseCellCoord(selectedCell);
+        if (!parsed) return;
+        const cGeom = colGeomMap[parsed.col];
+        const rGeom = rowGeomMap[parsed.row];
+        if (!cGeom || !rGeom) return;
+
+        if (parsed.col >= freezeCols) {
+            const leftPx = cGeom.left * scale;
+            const rightPx = (cGeom.left + cGeom.width) * scale;
+            const minVisibleX = el.scrollLeft + frozenHeaderW * scale;
+            const maxVisibleX = el.scrollLeft + el.clientWidth;
+            if (leftPx < minVisibleX) {
+                el.scrollLeft = Math.max(0, leftPx - frozenHeaderW * scale);
+            } else if (rightPx > maxVisibleX) {
+                el.scrollLeft = Math.max(0, rightPx - el.clientWidth + 12);
+            }
+        }
+
+        if (parsed.row > freezeRows) {
+            const topPx = rGeom.top * scale;
+            const bottomPx = (rGeom.top + rGeom.height) * scale;
+            const minVisibleY = el.scrollTop + frozenHeaderH * scale;
+            const maxVisibleY = el.scrollTop + el.clientHeight;
+            if (topPx < minVisibleY) {
+                el.scrollTop = Math.max(0, topPx - frozenHeaderH * scale);
+            } else if (bottomPx > maxVisibleY) {
+                el.scrollTop = Math.max(0, bottomPx - el.clientHeight + 12);
+            }
+        }
+    }, [selectedCell, containerRef, colGeomMap, rowGeomMap, freezeCols, freezeRows, frozenHeaderW, frozenHeaderH, scale]);
+
+    // Vertical viewport window over visibleRowNumbers
+    const {
+        frozenRowsSlice,
+        renderBodyRows,
+        topSpacerHeight,
+        bottomSpacerHeight
+    } = useMemo(() => {
+        const frozen = [];
+        const scrollables = [];
+        for (const r of visibleRowNumbers) {
+            if (r <= freezeRows) frozen.push(r);
+            else scrollables.push(r);
+        }
+
+        const effectiveViewH = viewportSize.height / scale;
+        const effectiveScrollT = scrollTop / scale;
+        const bufferPx = 220;
+
+        let acc = 0;
+        let startIdx = 0;
+        let topPad = 0;
+        while (startIdx < scrollables.length) {
+            const h = getRowHeight(scrollables[startIdx]);
+            if (acc + h >= effectiveScrollT - bufferPx) break;
+            acc += h;
+            topPad = acc;
+            startIdx++;
+        }
+
+        let endIdx = startIdx;
+        while (endIdx < scrollables.length && acc < effectiveScrollT + effectiveViewH + bufferPx) {
+            acc += getRowHeight(scrollables[endIdx]);
+            endIdx++;
+        }
+
+        let bottomPad = 0;
+        for (let i = endIdx; i < scrollables.length; i++) {
+            bottomPad += getRowHeight(scrollables[i]);
+        }
+
+        return {
+            frozenRowsSlice: frozen,
+            renderBodyRows: scrollables.slice(startIdx, endIdx),
+            topSpacerHeight: topPad,
+            bottomSpacerHeight: bottomPad
+        };
+    }, [visibleRowNumbers, freezeRows, viewportSize.height, scale, scrollTop, getRowHeight]);
+
+    // Horizontal viewport window when visibleColIndices > 32
+    const {
+        frozenColsSlice,
+        renderScrollCols,
+        leftSpacerWidth,
+        rightSpacerWidth
+    } = useMemo(() => {
+        const frozen = [];
+        const scrollables = [];
+        for (const c of visibleColIndices) {
+            if (c < freezeCols) frozen.push(c);
+            else scrollables.push(c);
+        }
+
+        if (visibleColIndices.length <= 32) {
+            return {
+                frozenColsSlice: frozen,
+                renderScrollCols: scrollables,
+                leftSpacerWidth: 0,
+                rightSpacerWidth: 0
+            };
+        }
+
+        const effectiveViewW = viewportSize.width / scale;
+        const effectiveScrollL = scrollLeft / scale;
+        const bufferPx = 260;
+
+        let acc = 0;
+        let startIdx = 0;
+        let leftPad = 0;
+        while (startIdx < scrollables.length) {
+            const w = getColWidth(scrollables[startIdx]);
+            if (acc + w >= effectiveScrollL - bufferPx) break;
+            acc += w;
+            leftPad = acc;
+            startIdx++;
+        }
+
+        let endIdx = startIdx;
+        while (endIdx < scrollables.length && acc < effectiveScrollL + effectiveViewW + bufferPx) {
+            acc += getColWidth(scrollables[endIdx]);
+            endIdx++;
+        }
+
+        let rightPad = 0;
+        for (let i = endIdx; i < scrollables.length; i++) {
+            rightPad += getColWidth(scrollables[i]);
+        }
+
+        return {
+            frozenColsSlice: frozen,
+            renderScrollCols: scrollables.slice(startIdx, endIdx),
+            leftSpacerWidth: leftPad,
+            rightSpacerWidth: rightPad
+        };
+    }, [visibleColIndices, freezeCols, viewportSize.width, scale, scrollLeft, getColWidth]);
+
+    const activeCols = useMemo(() => [...frozenColsSlice, ...renderScrollCols], [frozenColsSlice, renderScrollCols]);
+    const activeRows = useMemo(() => [...frozenRowsSlice, ...renderBodyRows], [frozenRowsSlice, renderBodyRows]);
+
+    const selBounds = useMemo(() => {
+        if (!selectionRange?.start || !selectionRange?.end) return null;
+        const a = parseCellCoord(selectionRange.start);
+        const b = parseCellCoord(selectionRange.end);
+        if (!a || !b) return null;
+        return {
+            minC: Math.min(a.col, b.col),
+            maxC: Math.max(a.col, b.col),
+            minR: Math.min(a.row, b.row),
+            maxR: Math.max(a.row, b.row)
+        };
+    }, [selectionRange]);
+
+    const hasMultiSelection = Boolean(selBounds && (selBounds.maxC > selBounds.minC || selBounds.maxR > selBounds.minR));
+    const selectedParsed = useMemo(() => parseCellCoord(selectedCell), [selectedCell]);
+    const matchSet = useMemo(() => new Set(findMatches || []), [findMatches]);
+    const currentMatchCoord = findMatches?.[activeMatchIdx] || null;
+
+    // Selection perimeter box
+    const selRect = useMemo(() => {
+        if (selBounds) {
+            return getRangePixelRect(selBounds.minC, selBounds.maxC, selBounds.minR, selBounds.maxR);
+        }
+        if (selectedParsed) {
+            return getRangePixelRect(selectedParsed.col, selectedParsed.col, selectedParsed.row, selectedParsed.row);
+        }
+        return null;
+    }, [selBounds, selectedParsed, getRangePixelRect]);
+
+    // Copy / Cut animated marching-ants rectangle
+    const clipboardRect = useMemo(() => {
+        if (!clipboardRange) return null;
+        const curName = String(activeSheet?.name || '').trim().toLowerCase();
+        if (clipboardRange.sheetName && String(clipboardRange.sheetName).trim().toLowerCase() !== curName) {
+            return null;
+        }
+        return getRangePixelRect(
+            clipboardRange.startCol,
+            clipboardRange.endCol,
+            clipboardRange.startRow,
+            clipboardRange.endRow
+        );
+    }, [clipboardRange, activeSheet?.name, getRangePixelRect]);
+
+    // Auto-fill preview perimeter
+    const fillPreviewRect = useMemo(() => {
+        if (!fillPreviewRange) return null;
+        return getRangePixelRect(
+            fillPreviewRange.minC,
+            fillPreviewRange.maxC,
+            fillPreviewRange.minR,
+            fillPreviewRange.maxR
+        );
+    }, [fillPreviewRange, getRangePixelRect]);
+
+    // Unique-color animated dashed rectangles for every referenced argument in an active formula
+    const formulaRefOverlays = useMemo(() => {
+        const curName = String(activeSheet?.name || '').trim().toLowerCase();
+        const out = [];
+        (highlightedRefs || []).forEach((refItem, idx) => {
+            if (!refItem) return;
+            if (typeof refItem === 'object') {
+                if (refItem.sheetName && String(refItem.sheetName).trim().toLowerCase() !== curName) return;
+                const r = getRangePixelRect(refItem.startCol, refItem.endCol, refItem.startRow, refItem.endRow);
+                if (!r) return;
+                const colObj = refItem.color || REFERENCE_COLORS[idx % REFERENCE_COLORS.length];
+                out.push({ key: `${idx}-${refItem.raw}`, label: refItem.raw, rect: r, color: colObj });
+            } else {
+                const rawStr = String(refItem);
+                const clean = rawStr.includes('!') ? rawStr.split('!').pop() : rawStr;
+                const colObj = REFERENCE_COLORS[idx % REFERENCE_COLORS.length];
+                if (clean.includes(':')) {
+                    const [s, e] = clean.split(':');
+                    const p1 = parseCellCoord(s);
+                    const p2 = parseCellCoord(e);
+                    if (p1 && p2) {
+                        const r = getRangePixelRect(
+                            Math.min(p1.col, p2.col),
+                            Math.max(p1.col, p2.col),
+                            Math.min(p1.row, p2.row),
+                            Math.max(p1.row, p2.row)
+                        );
+                        if (r) out.push({ key: `${idx}-${rawStr}`, label: rawStr, rect: r, color: colObj });
+                    }
+                } else {
+                    const p = parseCellCoord(clean);
+                    if (p) {
+                        const r = getRangePixelRect(p.col, p.col, p.row, p.row);
+                        if (r) out.push({ key: `${idx}-${rawStr}`, label: rawStr, rect: r, color: colObj });
+                    }
+                }
+            }
+        });
+        return out;
+    }, [highlightedRefs, activeSheet?.name, getRangePixelRect]);
+
+    // Inline cell-anchored formula autocomplete + syntax card (suppressed when FormulaBar has focus)
+    const inlineSuggestions = useMemo(() => {
+        if (!editingCell || isFormulaBarFocused) return [];
+        return getMatchingFormulaSuggestions(liveEditValue, editCaretPos);
+    }, [editingCell, isFormulaBarFocused, liveEditValue, editCaretPos]);
+
+    const inlineFnHelp = useMemo(() => {
+        if (!editingCell || isFormulaBarFocused) return null;
+        return getActiveFormulaFunctionHelp(liveEditValue, editCaretPos);
+    }, [editingCell, isFormulaBarFocused, liveEditValue, editCaretPos]);
+
+    const editCellAnchorRect = useMemo(() => {
+        if (!editingCell || isFormulaBarFocused) return null;
+        const p = parseCellCoord(editingCell);
+        if (!p) return null;
+        return getRangePixelRect(p.col, p.col, p.row, p.row);
+    }, [editingCell, isFormulaBarFocused, getRangePixelRect]);
+
+    // AutoFilter unique values
+    const filterColValues = useMemo(() => {
+        if (openFilterCol === null) return [];
+        const colL = colToLetter(openFilterCol);
+        const cells = activeSheet?.cells || {};
+        const uniq = new Set();
+        for (let r = 2; r <= rowCount; r++) {
+            const v = cells[`${colL}${r}`]?.val;
+            if (v !== undefined && v !== null && v !== '') uniq.add(String(v));
+        }
+        const sorted = Array.from(uniq).sort((a, b) => a.localeCompare(b));
+        if (!filterSearch.trim()) return sorted;
+        const q = filterSearch.trim().toLowerCase();
+        return sorted.filter((s) => s.toLowerCase().includes(q));
+    }, [openFilterCol, activeSheet?.cells, rowCount, filterSearch]);
+
+    const cellsMap = activeSheet?.cells || {};
+    const clampedInlineSugIdx = inlineSuggestions.length > 0 ? Math.max(0, Math.min(inlineSugIdx, inlineSuggestions.length - 1)) : 0;
+    const highlightedInlineFunc = inlineSuggestions[clampedInlineSugIdx] || null;
+
+    return (
+        <div
+            ref={containerRef}
+            tabIndex={0}
+            onScroll={handleScroll}
+            className={`relative flex-1 overflow-auto select-none outline-none ${
+                isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+            }`}
+        >
+            <div
+                style={{
+                    transform: scale !== 1 ? `scale(${scale})` : undefined,
+                    transformOrigin: 'top left',
+                    width: scale !== 1 ? `${100 / scale}%` : undefined
+                }}
+                className="relative min-w-max"
+            >
+                <table className="border-collapse table-fixed">
+                    <thead>
+                        <tr>
+                            <th
+                                onClick={onSelectAllGrid}
+                                style={{
+                                    width: `${HEADER_COL_W}px`,
+                                    minWidth: `${HEADER_COL_W}px`,
+                                    height: `${HEADER_ROW_H}px`,
+                                    position: 'sticky',
+                                    top: 0,
+                                    left: 0,
+                                    zIndex: 40
+                                }}
+                                title="Select all cells (Ctrl+A)"
+                                className={`border-b border-r text-[10px] font-bold cursor-pointer select-none ${
+                                    isDark
+                                        ? 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800'
+                                        : 'bg-slate-100 border-slate-300 text-slate-500 hover:bg-slate-200'
+                                }`}
+                            >
+                                #
+                            </th>
+
+                            {leftSpacerWidth > 0 && (
+                                <th style={{ width: `${leftSpacerWidth}px`, minWidth: `${leftSpacerWidth}px`, padding: 0, border: 0 }} />
+                            )}
+
+                            {activeCols.map((cIdx) => {
+                                const colL = colToLetter(cIdx);
+                                const w = getColWidth(cIdx);
+                                const isColHighlighted = selBounds ? (cIdx >= selBounds.minC && cIdx <= selBounds.maxC) : selectedParsed?.col === cIdx;
+                                const isFrozenC = frozenColOffsets[cIdx] !== undefined;
+                                const hasColFilter = Boolean(colFilters[cIdx]);
+
+                                return (
+                                    <th
+                                        key={cIdx}
+                                        data-col-idx={cIdx}
+                                        onMouseDown={(e) => {
+                                            if (onColHeaderMouseDown) onColHeaderMouseDown(cIdx, e);
+                                            else onColHeaderClick?.(cIdx, e);
+                                        }}
+                                        onMouseEnter={() => onColHeaderMouseEnter?.(cIdx)}
+                                        style={{
+                                            width: `${w}px`,
+                                            minWidth: `${w}px`,
+                                            height: `${HEADER_ROW_H}px`,
+                                            position: 'sticky',
+                                            top: 0,
+                                            left: isFrozenC ? `${frozenColOffsets[cIdx]}px` : undefined,
+                                            zIndex: isFrozenC ? 35 : 30
+                                        }}
+                                        className={`relative border-b border-r text-[11px] font-semibold cursor-pointer select-none transition-colors ${
+                                            isColHighlighted
+                                                ? isDark
+                                                    ? 'bg-emerald-950/70 text-emerald-300 border-slate-700'
+                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                : isDark
+                                                    ? 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
+                                                    : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-center px-2">
+                                            <span>{colL}</span>
+                                            {autoFilterActive && (
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Filter column ${colL}`}
+                                                    onMouseDown={(e) => e.stopPropagation()}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setFilterSearch('');
+                                                        setOpenFilterCol(openFilterCol === cIdx ? null : cIdx);
+                                                    }}
+                                                    className={`ml-1 p-0.5 rounded ${
+                                                        hasColFilter
+                                                            ? 'bg-emerald-600 text-white'
+                                                            : isDark ? 'hover:bg-slate-700 text-slate-400' : 'hover:bg-slate-300 text-slate-500'
+                                                    }`}
+                                                >
+                                                    <Filter size={10} />
+                                                </button>
+                                            )}
+                                        </div>
+
+                                        {openFilterCol === cIdx && (
+                                            <div
+                                                onMouseDown={(e) => e.stopPropagation()}
+                                                onClick={(e) => e.stopPropagation()}
+                                                className={`absolute left-0 top-full mt-1 w-52 rounded-xl border shadow-2xl p-2 z-50 text-left font-normal ${
+                                                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                                                }`}
+                                            >
+                                                <input
+                                                    type="text"
+                                                    value={filterSearch}
+                                                    onChange={(e) => setFilterSearch(e.target.value)}
+                                                    placeholder="Search values..."
+                                                    className={`w-full px-2 py-1 rounded border text-[11px] mb-1.5 ${
+                                                        isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'
+                                                    }`}
+                                                />
+                                                <div className="max-h-36 overflow-y-auto space-y-1 text-[11px]">
+                                                    {filterColValues.length === 0 ? (
+                                                        <div className="opacity-60 py-1">No non-empty values</div>
+                                                    ) : (
+                                                        filterColValues.map((val) => {
+                                                            const checked = !colFilters[cIdx] || colFilters[cIdx].includes(val);
+                                                            return (
+                                                                <label key={val} className="flex items-center gap-1.5 cursor-pointer truncate">
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={checked}
+                                                                        onChange={(e) => {
+                                                                            const base = colFilters[cIdx] ? [...colFilters[cIdx]] : [...filterColValues];
+                                                                            const next = e.target.checked
+                                                                                ? Array.from(new Set([...base, val]))
+                                                                                : base.filter((x) => x !== val);
+                                                                            onApplyColFilter?.(cIdx, next);
+                                                                        }}
+                                                                    />
+                                                                    <span className="truncate">{val}</span>
+                                                                </label>
+                                                            );
+                                                        })
+                                                    )}
+                                                </div>
+                                                <div className="flex items-center justify-between pt-2 mt-1.5 border-t border-slate-200 dark:border-slate-800">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            onClearColFilter?.(cIdx);
+                                                            setOpenFilterCol(null);
+                                                        }}
+                                                        className="text-[10px] text-rose-500 font-semibold hover:underline"
+                                                    >
+                                                        Clear Filter
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setOpenFilterCol(null)}
+                                                        className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold"
+                                                    >
+                                                        Done
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {canEdit && (
+                                            <div
+                                                onMouseDown={(e) => {
+                                                    e.stopPropagation();
+                                                    onStartColResize?.(e, cIdx);
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onAutoFitCol?.(cIdx);
+                                                }}
+                                                title="Drag to resize • Double-click to auto-fit column"
+                                                className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-emerald-500/70 transition"
+                                            />
+                                        )}
+                                    </th>
+                                );
+                            })}
+
+                            {rightSpacerWidth > 0 && (
+                                <th style={{ width: `${rightSpacerWidth}px`, minWidth: `${rightSpacerWidth}px`, padding: 0, border: 0 }} />
+                            )}
+
+                            {canEdit && (
+                                <th
+                                    style={{ width: '40px', minWidth: '40px', height: `${HEADER_ROW_H}px`, position: 'sticky', top: 0, zIndex: 25 }}
+                                    className={`border-b border-r ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-300'}`}
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => onAppendColumns?.(26)}
+                                        title="Add 26 more columns"
+                                        aria-label="Add 26 more columns"
+                                        className={`w-full h-full flex items-center justify-center transition ${
+                                            isDark ? 'text-slate-400 hover:text-emerald-400' : 'text-slate-500 hover:text-emerald-600'
+                                        }`}
+                                    >
+                                        <Plus size={13} />
+                                    </button>
+                                </th>
+                            )}
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {topSpacerHeight > 0 && (
+                            <tr>
+                                <td
+                                    colSpan={activeCols.length + 3}
+                                    style={{ height: `${topSpacerHeight}px`, padding: 0, border: 0 }}
+                                />
+                            </tr>
+                        )}
+
+                        {activeRows.map((rNum) => {
+                            const h = getRowHeight(rNum);
+                            const isRowHighlighted = selBounds ? (rNum >= selBounds.minR && rNum <= selBounds.maxR) : selectedParsed?.row === rNum;
+                            const isFrozenR = frozenRowOffsets[rNum] !== undefined;
+
+                            return (
+                                <tr key={rNum} style={{ height: `${h}px` }}>
+                                    <th
+                                        onMouseDown={(e) => {
+                                            if (onRowHeaderMouseDown) onRowHeaderMouseDown(rNum, e);
+                                            else onRowHeaderClick?.(rNum, e);
+                                        }}
+                                        onMouseEnter={() => onRowHeaderMouseEnter?.(rNum)}
+                                        style={{
+                                            width: `${HEADER_COL_W}px`,
+                                            minWidth: `${HEADER_COL_W}px`,
+                                            height: `${h}px`,
+                                            position: 'sticky',
+                                            left: 0,
+                                            top: isFrozenR ? `${frozenRowOffsets[rNum]}px` : undefined,
+                                            zIndex: isFrozenR ? 26 : 20
+                                        }}
+                                        className={`relative border-b border-r text-[11px] font-medium cursor-pointer select-none transition-colors ${
+                                            isRowHighlighted
+                                                ? isDark
+                                                    ? 'bg-emerald-950/70 text-emerald-300 border-slate-700'
+                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                : isDark
+                                                    ? 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
+                                                    : 'bg-slate-100 text-slate-500 border-slate-300 hover:bg-slate-200'
+                                        }`}
+                                    >
+                                        <span>{rNum}</span>
+                                        {canEdit && (
+                                            <div
+                                                onMouseDown={(e) => {
+                                                    e.stopPropagation();
+                                                    onStartRowResize?.(e, rNum);
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onAutoFitRow?.(rNum);
+                                                }}
+                                                title="Drag to resize • Double-click to auto-fit row"
+                                                className="absolute bottom-0 left-0 w-full h-1 cursor-row-resize hover:bg-emerald-500/70 transition"
+                                            />
+                                        )}
+                                    </th>
+
+                                    {leftSpacerWidth > 0 && (
+                                        <td style={{ width: `${leftSpacerWidth}px`, minWidth: `${leftSpacerWidth}px`, padding: 0, border: 0 }} />
+                                    )}
+
+                                    {activeCols.map((cIdx) => {
+                                        const colL = colToLetter(cIdx);
+                                        const coord = `${colL}${rNum}`;
+                                        const cellData = cellsMap[coord];
+                                        const isSelected = selectedCell === coord;
+                                        const isInSel = selBounds
+                                            ? cIdx >= selBounds.minC && cIdx <= selBounds.maxC && rNum >= selBounds.minR && rNum <= selBounds.maxR
+                                            : isSelected;
+                                        const isCellEditing = editingCell === coord;
+                                        const condStyle = cellData && condRules?.length > 0 ? evaluateCondStyle?.(cellData.val) : null;
+                                        const remoteCursor = remoteCursorsMap[coord]?.[0] || null;
+                                        const editingLock = editingLocksMap[`${activeSheet?.name || 'Sheet1'}::${coord}`] || null;
+                                        const commentCount = commentCountsMap[coord] || 0;
+                                        const valRule = validationRules[coord];
+                                        const valList = valRule?.type === 'list' ? valRule.items : null;
+
+                                        return (
+                                            <GridCell
+                                                key={coord}
+                                                coord={coord}
+                                                cellData={cellData}
+                                                condStyle={condStyle}
+                                                isDark={isDark}
+                                                canEdit={canEdit && !editingLock}
+                                                isSelected={isSelected}
+                                                isInSelection={isInSel}
+                                                hasMultiSelection={hasMultiSelection}
+                                                isEditing={isCellEditing}
+                                                editDraftValue={isCellEditing ? liveEditValue : ''}
+                                                fillPreviewVal={fillPreviewMap[coord]}
+                                                isMatch={matchSet.has(coord)}
+                                                isCurrentMatch={currentMatchCoord === coord}
+                                                remoteCursor={remoteCursor}
+                                                editingLock={editingLock}
+                                                commentCount={commentCount}
+                                                showGridlines={showGridlines}
+                                                highlightFormulas={highlightFormulas}
+                                                isRowSelected={isRowHighlighted}
+                                                isColSelected={selBounds ? (cIdx >= selBounds.minC && cIdx <= selBounds.maxC) : selectedParsed?.col === cIdx}
+                                                frozenLeftPx={frozenColOffsets[cIdx] !== undefined ? frozenColOffsets[cIdx] : null}
+                                                frozenTopPx={frozenRowOffsets[rNum] !== undefined ? frozenRowOffsets[rNum] : null}
+                                                validationList={valList}
+                                                widthPx={getColWidth(cIdx)}
+                                                heightPx={h}
+                                                cellInputRef={cellInputRef}
+                                                onMouseDownCell={onMouseDownCell}
+                                                onMouseEnterCell={onMouseEnterCell}
+                                                onDoubleClickCell={onDoubleClickCell}
+                                                onContextMenuCell={onContextMenuCell}
+                                                onEditDraftChange={onEditDraftChange}
+                                                onEditCaretChange={onEditCaretChange}
+                                                onInlineInputKeyDown={onInlineInputKeyDown}
+                                                onToggleCheckbox={onToggleCheckbox}
+                                                onOpenValidationDropdown={onOpenValidationDropdown}
+                                            />
+                                        );
+                                    })}
+
+                                    {rightSpacerWidth > 0 && (
+                                        <td style={{ width: `${rightSpacerWidth}px`, minWidth: `${rightSpacerWidth}px`, padding: 0, border: 0 }} />
+                                    )}
+                                </tr>
+                            );
+                        })}
+
+                        {bottomSpacerHeight > 0 && (
+                            <tr>
+                                <td
+                                    colSpan={activeCols.length + 3}
+                                    style={{ height: `${bottomSpacerHeight}px`, padding: 0, border: 0 }}
+                                />
+                            </tr>
+                        )}
+                    </tbody>
+                </table>
+
+                {/* 1. Clipboard Copy/Cut Animated Marching-Ants Rectangle */}
+                {clipboardRect && (
+                    <div
+                        data-overlay="clipboard-marching-ants"
+                        style={{
+                            position: 'absolute',
+                            left: `${clipboardRect.left}px`,
+                            top: `${clipboardRect.top}px`,
+                            width: `${clipboardRect.width}px`,
+                            height: `${clipboardRect.height}px`,
+                            backgroundColor: clipboardRange?.isCut ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.06)',
+                            zIndex: 24,
+                            pointerEvents: 'none'
+                        }}
+                    >
+                        <svg className="w-full h-full overflow-visible">
+                            <rect
+                                x="1"
+                                y="1"
+                                width={Math.max(1, clipboardRect.width - 2)}
+                                height={Math.max(1, clipboardRect.height - 2)}
+                                fill="none"
+                                stroke={clipboardRange?.isCut ? '#f59e0b' : '#10b981'}
+                                strokeWidth="2"
+                                className="lab-marching-ants-rect"
+                            />
+                        </svg>
+                    </div>
+                )}
+
+                {/* 2. Auto-Fill Drag Preview Perimeter + Floating Value Badge */}
+                {fillPreviewRect && (
+                    <div
+                        data-overlay="autofill-preview"
+                        style={{
+                            position: 'absolute',
+                            left: `${fillPreviewRect.left}px`,
+                            top: `${fillPreviewRect.top}px`,
+                            width: `${fillPreviewRect.width}px`,
+                            height: `${fillPreviewRect.height}px`,
+                            border: '2px dashed #10b981',
+                            backgroundColor: 'rgba(16, 185, 129, 0.06)',
+                            zIndex: 25,
+                            pointerEvents: 'none'
+                        }}
+                    >
+                        {fillDragLastVal !== '' && fillDragLastVal !== undefined && (
+                            <div className="absolute -bottom-6 right-0 px-2 py-0.5 rounded-md bg-slate-900 text-emerald-300 border border-emerald-500/60 shadow-lg text-[10px] font-mono font-bold whitespace-nowrap">
+                                {String(fillDragLastVal)}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* 3. Unified Active Selection Perimeter & Enlarged Bottom-Right Fill Handle */}
+                {selRect && (
+                    <div
+                        data-overlay="selection-perimeter"
+                        style={{
+                            position: 'absolute',
+                            left: `${selRect.left}px`,
+                            top: `${selRect.top}px`,
+                            width: `${selRect.width}px`,
+                            height: `${selRect.height}px`,
+                            border: '2px solid #10b981',
+                            boxShadow: 'inset 0 0 0 1px rgba(16, 185, 129, 0.15)',
+                            zIndex: 23,
+                            pointerEvents: 'none'
+                        }}
+                    >
+                        {canEdit && (!editingCell || editingCell !== selectedCell) && (
+                            <div
+                                onMouseDown={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    onStartFillDrag?.(e);
+                                }}
+                                onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    onDoubleClickFillHandle?.();
+                                }}
+                                title="Drag to auto-fill series • Double-click to fill down • Hold Alt to toggle sequence"
+                                className="absolute -right-[7px] -bottom-[7px] w-[14px] h-[14px] flex items-center justify-center cursor-crosshair group"
+                                style={{ pointerEvents: 'auto', zIndex: 27 }}
+                            >
+                                <span className="w-[9px] h-[9px] bg-emerald-600 border-2 border-white rounded-[2px] shadow-sm group-hover:scale-125 transition-transform" />
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* 4. Unique-Color Animated Dashed Formula Argument Rectangles */}
+                {formulaRefOverlays.map((ov) => {
+                    const placeBadgeInside = ov.rect.top <= HEADER_ROW_H + 14;
+                    return (
+                        <div
+                            key={ov.key}
+                            data-overlay="formula-arg-rect"
+                            style={{
+                                position: 'absolute',
+                                left: `${ov.rect.left}px`,
+                                top: `${ov.rect.top}px`,
+                                width: `${ov.rect.width}px`,
+                                height: `${ov.rect.height}px`,
+                                backgroundColor: ov.color?.bg || 'rgba(37, 99, 235, 0.12)',
+                                zIndex: 26,
+                                pointerEvents: 'none'
+                            }}
+                        >
+                            <svg className="w-full h-full overflow-visible">
+                                <rect
+                                    x="1"
+                                    y="1"
+                                    width={Math.max(1, ov.rect.width - 2)}
+                                    height={Math.max(1, ov.rect.height - 2)}
+                                    fill="none"
+                                    stroke={ov.color?.border || '#2563eb'}
+                                    strokeWidth="2"
+                                    className="lab-formula-ref-rect"
+                                />
+                            </svg>
+                            <span
+                                style={{ backgroundColor: ov.color?.border || '#2563eb' }}
+                                className={`absolute left-0 px-1 py-0.2 rounded text-[9px] font-mono font-bold text-white shadow-sm leading-tight whitespace-nowrap ${
+                                    placeBadgeInside ? 'top-0.5' : '-top-4'
+                                }`}
+                            >
+                                {ov.label}
+                            </span>
+                        </div>
+                    );
+                })}
+
+                {/* 5. Cell-Anchored Formula Autocomplete + Syntax Card */}
+                {editCellAnchorRect && (inlineSuggestions.length > 0 || inlineFnHelp) && (
+                    <div
+                        data-overlay="inline-formula-autocomplete"
+                        onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                        }}
+                        style={{
+                            position: 'absolute',
+                            left: `${editCellAnchorRect.left}px`,
+                            top: `${editCellAnchorRect.top + editCellAnchorRect.height + 4}px`,
+                            zIndex: 45
+                        }}
+                    >
+                        {inlineSuggestions.length > 0 ? (
+                            <div
+                                className={`w-[440px] max-w-[90vw] rounded-xl border shadow-2xl overflow-hidden grid grid-cols-12 ${
+                                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                                }`}
+                            >
+                                <div className="col-span-6 max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border-r border-slate-200 dark:border-slate-800">
+                                    {inlineSuggestions.map((f, idx) => {
+                                        const isHighlighted = idx === clampedInlineSugIdx;
+                                        return (
+                                            <button
+                                                key={f.name}
+                                                type="button"
+                                                onMouseDown={(e) => {
+                                                    e.preventDefault();
+                                                    onSelectInlineSuggestion?.(f);
+                                                }}
+                                                className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 transition ${
+                                                    isHighlighted
+                                                        ? isDark
+                                                            ? 'bg-emerald-950/70 text-emerald-300'
+                                                            : 'bg-emerald-50 text-emerald-800'
+                                                        : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                                                }`}
+                                            >
+                                                <span className="font-mono font-bold text-[11px] text-emerald-600 dark:text-emerald-400">
+                                                    {f.name}
+                                                </span>
+                                                <span className="text-[10px] font-mono opacity-55 truncate">
+                                                    {f.syntax}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                <div className={`col-span-6 p-2.5 flex flex-col justify-between gap-1.5 ${isDark ? 'bg-slate-950/60' : 'bg-slate-50/80'}`}>
+                                    {highlightedInlineFunc && (
+                                        <div className="space-y-1">
+                                            <div className="flex items-center justify-between">
+                                                <span className="font-mono font-bold text-xs text-emerald-500">
+                                                    {highlightedInlineFunc.name}
+                                                </span>
+                                                <Sparkles size={11} className="text-emerald-500 opacity-75" />
+                                            </div>
+                                            <div className="font-mono text-[10px] px-1.5 py-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 break-words">
+                                                {highlightedInlineFunc.syntax}
+                                            </div>
+                                            <p className="text-[11px] leading-snug opacity-80">
+                                                {highlightedInlineFunc.desc}
+                                            </p>
+                                        </div>
+                                    )}
+                                    <div className="text-[10px] opacity-55 pt-1 border-t border-slate-200 dark:border-slate-800">
+                                        `Tab` insert • `↑`/`↓` choose • click cells to pick refs
+                                    </div>
+                                </div>
+                            </div>
+                        ) : inlineFnHelp ? (
+                            <div
+                                className={`px-2.5 py-1.5 rounded-lg border shadow-xl text-[11px] max-w-md ${
+                                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                                }`}
+                            >
+                                <div className="flex items-center gap-2">
+                                    <span className="font-mono font-bold text-emerald-500 shrink-0">
+                                        {inlineFnHelp.funcMeta.syntax}
+                                    </span>
+                                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-500 font-semibold shrink-0">
+                                        Arg #{inlineFnHelp.argIndex + 1}
+                                    </span>
+                                </div>
+                                <div className="text-[10px] opacity-75 mt-0.5">{inlineFnHelp.funcMeta.desc}</div>
+                            </div>
+                        ) : null}
+                    </div>
+                )}
+
+                {childrenOverlay}
+            </div>
+
+            {canEdit && (
+                <div className="p-3 flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => onAppendRows?.(100)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition ${
+                            isDark ? 'bg-slate-900 border-slate-800 hover:bg-slate-800 text-slate-300' : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
+                        }`}
+                    >
+                        <Plus size={12} /> Add 100 Rows
+                    </button>
+                </div>
+            )}
+        </div>
+    );
+}
