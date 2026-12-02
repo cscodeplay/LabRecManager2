@@ -20,6 +20,58 @@ const FILL_SWATCHES = [
     '#fef3c7', '#dcfce7', '#d1fae5', '#e0f2fe', '#e0e7ff', '#ede9fe', '#fce7f3'
 ];
 
+const BORDER_SWATCHES = [
+    '#0f172a', '#334155', '#64748b', '#94a3b8', '#ffffff',
+    '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#2563eb', '#7c3aed'
+];
+
+function BorderPresetSvg({ preset }) {
+    const faint = 'currentColor';
+    const faintOp = 0.22;
+    const stroke = 'currentColor';
+    return (
+        <svg viewBox="0 0 18 18" className="w-[18px] h-[18px]" fill="none">
+            {/* Faint inner guide */}
+            <rect x="2" y="2" width="14" height="14" stroke={faint} strokeOpacity={faintOp} strokeWidth="1" strokeDasharray="1.5 1.5" />
+            <line x1="9" y1="2" x2="9" y2="16" stroke={faint} strokeOpacity={faintOp} strokeWidth="1" strokeDasharray="1.5 1.5" />
+            <line x1="2" y1="9" x2="16" y2="9" stroke={faint} strokeOpacity={faintOp} strokeWidth="1" strokeDasharray="1.5 1.5" />
+
+            {preset === 'all' && (
+                <>
+                    <rect x="2" y="2" width="14" height="14" stroke={stroke} strokeWidth="1.5" />
+                    <line x1="9" y1="2" x2="9" y2="16" stroke={stroke} strokeWidth="1.3" />
+                    <line x1="2" y1="9" x2="16" y2="9" stroke={stroke} strokeWidth="1.3" />
+                </>
+            )}
+            {preset === 'inner' && (
+                <>
+                    <line x1="9" y1="2" x2="9" y2="16" stroke={stroke} strokeWidth="1.5" />
+                    <line x1="2" y1="9" x2="16" y2="9" stroke={stroke} strokeWidth="1.5" />
+                </>
+            )}
+            {preset === 'inside-h' && <line x1="2" y1="9" x2="16" y2="9" stroke={stroke} strokeWidth="1.6" />}
+            {preset === 'inside-v' && <line x1="9" y1="2" x2="9" y2="16" stroke={stroke} strokeWidth="1.6" />}
+            {preset === 'outer' && <rect x="2" y="2" width="14" height="14" stroke={stroke} strokeWidth="1.6" />}
+            {preset === 'thick-outer' && <rect x="2" y="2" width="14" height="14" stroke={stroke} strokeWidth="2.4" />}
+            {preset === 'left' && <line x1="2.5" y1="2" x2="2.5" y2="16" stroke={stroke} strokeWidth="1.8" />}
+            {preset === 'top' && <line x1="2" y1="2.5" x2="16" y2="2.5" stroke={stroke} strokeWidth="1.8" />}
+            {preset === 'right' && <line x1="15.5" y1="2" x2="15.5" y2="16" stroke={stroke} strokeWidth="1.8" />}
+            {preset === 'bottom' && <line x1="2" y1="15.5" x2="16" y2="15.5" stroke={stroke} strokeWidth="1.8" />}
+            {preset === 'thick-bottom' && <line x1="2" y1="15" x2="16" y2="15" stroke={stroke} strokeWidth="2.5" />}
+            {preset === 'top-double-bottom' && (
+                <>
+                    <line x1="2" y1="2.5" x2="16" y2="2.5" stroke={stroke} strokeWidth="1.4" />
+                    <line x1="2" y1="13.5" x2="16" y2="13.5" stroke={stroke} strokeWidth="1.2" />
+                    <line x1="2" y1="16" x2="16" y2="16" stroke={stroke} strokeWidth="1.2" />
+                </>
+            )}
+            {preset === 'none' && (
+                <line x1="3" y1="15" x2="15" y2="3" stroke="#ef4444" strokeWidth="1.6" />
+            )}
+        </svg>
+    );
+}
+
 /**
  * Viewport-aware popover anchored beneath a trigger button so right-side
  * ribbon menus never clip horizontally off-screen.
@@ -76,6 +128,7 @@ export default function MinimalIconRibbon({
     formatPainterActive,
     showGridlines,
     autoFilterActive,
+    activeFilterCount = 0,
     freezeRows,
     freezeCols,
     hasDocId,
@@ -93,6 +146,7 @@ export default function MinimalIconRibbon({
     onFreezeToSelection,
     onToggleGridlines,
     onToggleAutoFilter,
+    onClearAllFilters,
     onSortColumn,
     onAutoSum,
     onCreateChartFromSelection,
@@ -273,7 +327,7 @@ export default function MinimalIconRibbon({
                 <Eye size={14} />
             </button>
 
-            {/* AutoFilter toggle */}
+            {/* AutoFilter toggle + active filter clear pill */}
             <button
                 type="button"
                 aria-label="Toggle Row 1 AutoFilter"
@@ -283,7 +337,22 @@ export default function MinimalIconRibbon({
                 className={`${btnBase} ${autoFilterActive ? btnActive : ''}`}
             >
                 <Filter size={14} />
+                {activeFilterCount > 0 && (
+                    <span className="ml-0.5 px-1 rounded-full bg-emerald-600 text-white text-[9px] font-bold leading-tight">
+                        {activeFilterCount}
+                    </span>
+                )}
             </button>
+            {activeFilterCount > 0 && onClearAllFilters && (
+                <button
+                    type="button"
+                    onClick={onClearAllFilters}
+                    title="Clear all active column filters"
+                    className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[10px] font-bold transition"
+                >
+                    Reset Filter
+                </button>
+            )}
 
             {/* Grouped Sort Popover */}
             <div className="relative">
@@ -589,93 +658,136 @@ export default function MinimalIconRibbon({
                         onClose={closePop}
                         triggerRef={{ current: triggerRefs.current.borders }}
                         isDark={isDark}
-                        widthClass="w-64"
+                        widthClass="w-72"
                     >
-                        <div className="space-y-2 text-xs">
-                            <div>
-                                <div className="text-[10px] font-bold uppercase opacity-60 mb-1">Border Placement</div>
-                                <div className="grid grid-cols-2 gap-1 text-[11px]">
-                                    {[
-                                        ['all', 'All Borders'],
-                                        ['outer', 'Outside Box'],
-                                        ['thick-outer', 'Thick Box'],
-                                        ['inside-h', 'Inside Horiz.'],
-                                        ['inside-v', 'Inside Vert.'],
-                                        ['top', 'Top Border'],
-                                        ['bottom', 'Bottom Border'],
-                                        ['left', 'Left Border'],
-                                        ['right', 'Right Border'],
-                                        ['top-bottom', 'Top & Bottom'],
-                                        ['thick-bottom', 'Thick Bottom'],
-                                        ['top-double-bottom', 'Top & Double']
-                                    ].map(([preset, label]) => (
-                                        <button
-                                            key={preset}
-                                            type="button"
-                                            onClick={() => {
-                                                onApplyBorders(preset, { color: borderColor, lineStyle: borderStyle });
-                                                closePop();
-                                            }}
-                                            className={`text-left px-2 py-1 rounded border text-[11px] truncate ${
-                                                isDark ? 'border-slate-800 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
-                                            }`}
-                                        >
-                                            {label}
-                                        </button>
-                                    ))}
-                                </div>
+                        <div className="space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-bold uppercase opacity-60">Borders</span>
+                                <span className="text-[10px] font-mono opacity-55">
+                                    {borderStyle} • {borderColor}
+                                </span>
                             </div>
 
+                            {/* Google Sheets 2x5 Visual Icon Placement Grid */}
+                            <div className="grid grid-cols-5 gap-1">
+                                {[
+                                    ['all', 'All Borders'],
+                                    ['inner', 'Inner Borders'],
+                                    ['inside-h', 'Inner Horizontal'],
+                                    ['inside-v', 'Inner Vertical'],
+                                    ['outer', 'Outer Box'],
+                                    ['left', 'Left Border'],
+                                    ['top', 'Top Border'],
+                                    ['right', 'Right Border'],
+                                    ['bottom', 'Bottom Border'],
+                                    ['none', 'Clear Borders']
+                                ].map(([preset, title]) => (
+                                    <button
+                                        key={preset}
+                                        type="button"
+                                        title={title}
+                                        aria-label={title}
+                                        onClick={() => {
+                                            onApplyBorders(preset, { color: borderColor, lineStyle: borderStyle });
+                                            closePop();
+                                        }}
+                                        className={`h-8 rounded-lg border flex items-center justify-center transition ${
+                                            isDark
+                                                ? 'border-slate-700 hover:bg-slate-800 hover:border-emerald-500/60 text-slate-200'
+                                                : 'border-slate-200 hover:bg-emerald-50 hover:border-emerald-400 text-slate-700'
+                                        }`}
+                                    >
+                                        <BorderPresetSvg preset={preset} />
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* Excel Signature Edge Presets */}
+                            <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-200 dark:border-slate-800">
+                                {[
+                                    ['thick-outer', 'Thick Box'],
+                                    ['thick-bottom', 'Thick Bottom'],
+                                    ['top-double-bottom', 'Top & Double']
+                                ].map(([preset, label]) => (
+                                    <button
+                                        key={preset}
+                                        type="button"
+                                        title={label}
+                                        onClick={() => {
+                                            onApplyBorders(preset, { color: borderColor, lineStyle: borderStyle });
+                                            closePop();
+                                        }}
+                                        className={`px-1.5 py-1 rounded-md border flex items-center justify-center gap-1 text-[10px] font-medium ${
+                                            isDark ? 'border-slate-800 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        <BorderPresetSvg preset={preset} />
+                                        <span className="truncate">{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* Line Style Visual Stroke Previews */}
                             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800">
-                                <div className="text-[10px] font-bold uppercase opacity-60 mb-1">Line Style</div>
-                                <div className="grid grid-cols-3 gap-1 text-[10px]">
+                                <div className="text-[10px] font-bold uppercase opacity-60 mb-1.5">Border Style</div>
+                                <div className="grid grid-cols-3 gap-1">
                                     {[
-                                        ['thin', 'Thin'],
-                                        ['medium', 'Medium'],
-                                        ['thick', 'Thick'],
-                                        ['dashed', 'Dashed'],
-                                        ['dotted', 'Dotted'],
-                                        ['double', 'Double']
-                                    ].map(([st, lbl]) => (
+                                        ['thin', 'Thin', '1px solid'],
+                                        ['medium', 'Medium', '2px solid'],
+                                        ['thick', 'Thick', '3px solid'],
+                                        ['dashed', 'Dashed', '1.5px dashed'],
+                                        ['dotted', 'Dotted', '1.5px dotted'],
+                                        ['double', 'Double', '3px double']
+                                    ].map(([st, lbl, cssLine]) => (
                                         <button
                                             key={st}
                                             type="button"
+                                            title={lbl}
                                             onClick={() => setBorderStyle(st)}
-                                            className={`px-1.5 py-1 rounded font-semibold ${
+                                            className={`px-2 py-1.5 rounded-md border flex flex-col items-center gap-1 text-[10px] transition ${
                                                 borderStyle === st
-                                                    ? 'bg-emerald-600 text-white'
-                                                    : isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'
+                                                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-500 font-bold'
+                                                    : isDark ? 'border-slate-800 hover:bg-slate-800' : 'border-slate-200 hover:bg-slate-100'
                                             }`}
                                         >
-                                            {lbl}
+                                            <span className="w-full block" style={{ borderTop: cssLine, borderColor: 'currentColor', height: '3px' }} />
+                                            <span>{lbl}</span>
                                         </button>
                                     ))}
                                 </div>
                             </div>
 
+                            {/* Border Color Palette + Custom Hex Picker */}
                             <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800">
-                                <div className="text-[10px] font-bold uppercase opacity-60 mb-1">Border Color</div>
-                                <div className="flex items-center gap-1.5">
-                                    {['#0f172a', '#334155', '#64748b', '#2563eb', '#059669', '#dc2626', '#d97706'].map((hex) => (
+                                <div className="flex items-center justify-between mb-1.5">
+                                    <span className="text-[10px] font-bold uppercase opacity-60">Border Color</span>
+                                    <label className="inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer hover:text-emerald-500">
+                                        <span>Custom</span>
+                                        <input
+                                            type="color"
+                                            value={borderColor}
+                                            onChange={(e) => setBorderColor(e.target.value)}
+                                            className="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+                                        />
+                                    </label>
+                                </div>
+                                <div className="grid grid-cols-6 gap-1.5">
+                                    {BORDER_SWATCHES.map((hex) => (
                                         <button
                                             key={hex}
                                             type="button"
                                             aria-label={`Border color ${hex}`}
                                             style={{ backgroundColor: hex }}
                                             onClick={() => setBorderColor(hex)}
-                                            className={`w-4 h-4 rounded-full border ${borderColor === hex ? 'ring-2 ring-emerald-500 scale-110' : 'border-slate-300 dark:border-slate-700'}`}
+                                            className={`h-4 rounded-sm border transition ${
+                                                borderColor.toLowerCase() === hex.toLowerCase()
+                                                    ? 'ring-2 ring-emerald-500 scale-110'
+                                                    : 'border-slate-300 dark:border-slate-700 hover:scale-105'
+                                            }`}
                                         />
                                     ))}
                                 </div>
                             </div>
-
-                            <button
-                                type="button"
-                                onClick={() => { onApplyBorders('none'); closePop(); }}
-                                className={`w-full text-center px-2.5 py-1.5 rounded-md text-rose-500 font-semibold border border-rose-500/20 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-rose-50'}`}
-                            >
-                                Clear All Borders
-                            </button>
                         </div>
                     </ToolbarPopover>
                 </div>

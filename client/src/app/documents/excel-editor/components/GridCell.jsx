@@ -33,6 +33,12 @@ const GridCell = React.memo(function GridCell({
     isColSelected,
     frozenLeftPx,
     frozenTopPx,
+    isFirstVisibleRow = false,
+    isFirstVisibleCol = false,
+    isFreezeRowEdge = false,
+    isFreezeColEdge = false,
+    showTopBorderOverlay = true,
+    showLeftBorderOverlay = true,
     validationList,
     widthPx,
     heightPx,
@@ -84,29 +90,32 @@ const GridCell = React.memo(function GridCell({
 
     // Structured per-edge Excel borders + legacy flag compatibility
     const borderCss = {};
+    let topEdgeStroke = null;
+    let leftEdgeStroke = null;
     if (cellData?.borders && typeof cellData.borders === 'object') {
-        if (cellData.borders.top) borderCss.borderTop = cellData.borders.top;
+        if (cellData.borders.top) topEdgeStroke = cellData.borders.top;
         if (cellData.borders.right) borderCss.borderRight = cellData.borders.right;
         if (cellData.borders.bottom) borderCss.borderBottom = cellData.borders.bottom;
-        if (cellData.borders.left) borderCss.borderLeft = cellData.borders.left;
+        if (cellData.borders.left) leftEdgeStroke = cellData.borders.left;
     }
-    if (cellData?.borderAll && !borderCss.borderTop) {
-        borderCss.borderTop = '1px solid #64748b';
-        borderCss.borderBottom = '1px solid #64748b';
-        borderCss.borderLeft = '1px solid #64748b';
-        borderCss.borderRight = '1px solid #64748b';
-    } else if (cellData?.borderOuter && !borderCss.borderTop) {
-        borderCss.borderTop = '1.5px solid #475569';
-        borderCss.borderBottom = '1.5px solid #475569';
-        borderCss.borderLeft = '1.5px solid #475569';
-        borderCss.borderRight = '1.5px solid #475569';
+    if (cellData?.borderAll && !topEdgeStroke) {
+        topEdgeStroke = '1px solid #64748b';
+        borderCss.borderBottom = borderCss.borderBottom || '1px solid #64748b';
+        leftEdgeStroke = '1px solid #64748b';
+        borderCss.borderRight = borderCss.borderRight || '1px solid #64748b';
+    } else if (cellData?.borderOuter && !topEdgeStroke) {
+        topEdgeStroke = '1.5px solid #475569';
+        borderCss.borderBottom = borderCss.borderBottom || '1.5px solid #475569';
+        leftEdgeStroke = '1.5px solid #475569';
+        borderCss.borderRight = borderCss.borderRight || '1.5px solid #475569';
     } else if (cellData?.borderBottom && !borderCss.borderBottom) {
         borderCss.borderBottom = '1.5px solid #475569';
     } else if (cellData?.borderThickBottom && !borderCss.borderBottom) {
-        borderCss.borderBottom = '2.5px solid #0f172a';
+        borderCss.borderBottom = '2px solid #0f172a';
     }
 
     const isFrozen = frozenLeftPx !== null || frozenTopPx !== null;
+    const isCornerFrozen = frozenLeftPx !== null && frozenTopPx !== null;
     const stickyStyle = {};
     if (frozenLeftPx !== null) {
         stickyStyle.position = 'sticky';
@@ -119,26 +128,51 @@ const GridCell = React.memo(function GridCell({
 
     const displayText = formatCellDisplayValue(cellData);
 
-    const outlineStyle = isSelected && !hasMultiSelection && !isEditing
-        ? { boxShadow: 'inset 0 0 0 2px #10b981' }
-        : isSelected && hasMultiSelection && !isEditing
-            ? { backgroundColor: effectiveBg || (isDark ? 'rgba(255,255,255,0.06)' : '#ffffff') }
-            : remoteCursor
-                ? { boxShadow: `inset 0 0 0 2px ${remoteCursor.color}` }
-                : isCurrentMatch
-                    ? { boxShadow: 'inset 0 0 0 2px #f59e0b', backgroundColor: isDark ? 'rgba(245, 158, 11, 0.25)' : 'rgba(254, 240, 138, 0.85)' }
-                    : isMatch
-                        ? { backgroundColor: isDark ? 'rgba(245, 158, 11, 0.14)' : 'rgba(254, 240, 138, 0.45)' }
-                        : {};
+    // Composited box-shadow stack (active focus ring, collaborator/find ring, freeze pane dividers)
+    const shadows = [];
+    if (isSelected && !isEditing) {
+        shadows.push('inset 0 0 0 2px #10b981');
+    } else if (remoteCursor) {
+        shadows.push(`inset 0 0 0 2px ${remoteCursor.color}`);
+    } else if (isCurrentMatch) {
+        shadows.push('inset 0 0 0 2px #f59e0b');
+    }
 
-    const selectionTint = !isSelected && isInSelection
-        ? isDark ? 'bg-emerald-500/15' : 'bg-emerald-50/75'
-        : (isRowSelected || isColSelected) && !effectiveBg
-            ? isDark ? 'bg-slate-800/30' : 'bg-slate-100/50'
-            : '';
+    const dividerColor = isDark ? '#475569' : '#94a3b8';
+    if (isFreezeRowEdge && !borderCss.borderBottom) {
+        shadows.push(`inset 0 -2px 0 ${dividerColor}`);
+        shadows.push(isDark ? '0 2px 5px rgba(0,0,0,0.45)' : '0 2px 5px rgba(15,23,42,0.08)');
+    }
+    if (isFreezeColEdge && !borderCss.borderRight) {
+        shadows.push(`inset -2px 0 0 ${dividerColor}`);
+        shadows.push(isDark ? '2px 0 5px rgba(0,0,0,0.45)' : '2px 0 5px rgba(15,23,42,0.08)');
+    }
+
+    // Translucent selection wash layered over any cell fill color or frozen background
+    const selectionOverlayGradient = isInSelection && !isSelected
+        ? (isDark
+            ? 'linear-gradient(rgba(16, 185, 129, 0.22), rgba(16, 185, 129, 0.22))'
+            : 'linear-gradient(rgba(16, 185, 129, 0.14), rgba(16, 185, 129, 0.14))')
+        : isCurrentMatch
+            ? (isDark ? 'linear-gradient(rgba(245, 158, 11, 0.25), rgba(245, 158, 11, 0.25))' : 'linear-gradient(rgba(254, 240, 138, 0.85), rgba(254, 240, 138, 0.85))')
+            : isMatch
+                ? (isDark ? 'linear-gradient(rgba(245, 158, 11, 0.14), rgba(245, 158, 11, 0.14))' : 'linear-gradient(rgba(254, 240, 138, 0.45), rgba(254, 240, 138, 0.45))')
+                : (isRowSelected || isColSelected) && !effectiveBg && !isSelected
+                    ? (isDark ? 'linear-gradient(rgba(30, 41, 59, 0.32), rgba(30, 41, 59, 0.32))' : 'linear-gradient(rgba(241, 245, 249, 0.6), rgba(241, 245, 249, 0.6))')
+                    : undefined;
+
+    const resolvedBaseBg = effectiveBg || (
+        isFrozen
+            ? (isDark ? '#020617' : '#ffffff')
+            : isSelected && hasMultiSelection
+                ? (isDark ? '#0f172a' : '#ffffff')
+                : undefined
+    );
 
     const gridBorderClass = showGridlines
-        ? isDark ? 'border-b border-r border-slate-800/80' : 'border-b border-r border-slate-200'
+        ? isInSelection
+            ? (isDark ? 'border-b border-r border-emerald-500/35' : 'border-b border-r border-emerald-600/25')
+            : (isDark ? 'border-b border-r border-slate-800/80' : 'border-b border-r border-slate-200')
         : '';
 
     return (
@@ -154,19 +188,35 @@ const GridCell = React.memo(function GridCell({
                 width: `${widthPx}px`,
                 minWidth: `${widthPx}px`,
                 height: `${heightPx}px`,
-                backgroundColor: effectiveBg || (isFrozen ? (isDark ? '#020617' : '#ffffff') : undefined),
+                backgroundColor: resolvedBaseBg,
+                backgroundImage: selectionOverlayGradient,
                 color: effectiveColor,
                 fontSize: cellData?.fontSize ? `${cellData.fontSize}px` : undefined,
                 fontWeight: cellData?.bold ? '700' : undefined,
                 fontStyle: cellData?.italic ? 'italic' : undefined,
                 textDecoration: [cellData?.underline ? 'underline' : '', cellData?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
-                zIndex: isEditing ? 38 : (frozenLeftPx !== null && frozenTopPx !== null ? 24 : isFrozen ? 18 : isSelected ? 12 : undefined),
+                zIndex: isEditing ? 42 : (isCornerFrozen ? 24 : isFrozen ? 20 : isSelected ? 10 : undefined),
                 ...stickyStyle,
                 ...borderCss,
-                ...outlineStyle
+                ...(shadows.length > 0 ? { boxShadow: shadows.join(', ') } : {})
             }}
-            className={`relative p-0 select-none text-xs ${gridBorderClass} ${selectionTint}`}
+            className={`relative p-0 select-none text-xs box-border ${gridBorderClass}`}
         >
+            {/* Inner Top & Left border overlays (ensures Row 1 top & Col A left borders render crisply above sticky headers/scroll) */}
+            {topEdgeStroke && (showTopBorderOverlay || isFirstVisibleRow || isFreezeRowEdge) && (
+                <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 right-0"
+                    style={{ borderTop: topEdgeStroke, height: 0, zIndex: 7 }}
+                />
+            )}
+            {leftEdgeStroke && (showLeftBorderOverlay || isFirstVisibleCol || isFreezeColEdge) && (
+                <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 bottom-0 left-0"
+                    style={{ borderLeft: leftEdgeStroke, width: 0, zIndex: 7 }}
+                />
+            )}
             {/* Collaborator cursor / editing soft-lock floating label */}
             {(remoteCursor || editingLock) && (
                 <div
@@ -187,9 +237,9 @@ const GridCell = React.memo(function GridCell({
             )}
 
             {isEditing ? (
-                <input
+                <textarea
                     ref={localInputRef}
-                    type="text"
+                    rows={Math.max(1, Math.min(6, String(editDraftValue || '').split('\n').length))}
                     value={editDraftValue}
                     onMouseDown={(e) => e.stopPropagation()}
                     onChange={(e) => {
@@ -201,9 +251,17 @@ const GridCell = React.memo(function GridCell({
                     onKeyDown={(e) => onInlineInputKeyDown?.(e)}
                     style={{
                         minWidth: '100%',
-                        width: `${Math.max(widthPx, Math.min(440, (editDraftValue?.length || 8) * 8 + 24))}px`
+                        width: `${Math.max(
+                            widthPx,
+                            Math.min(
+                                460,
+                                Math.max(...String(editDraftValue || '').split('\n').map((l) => l.length), 8) * 8 + 24
+                            )
+                        )}px`,
+                        minHeight: `${heightPx}px`,
+                        height: `${Math.max(heightPx, Math.min(160, String(editDraftValue || '').split('\n').length * 18 + 10))}px`
                     }}
-                    className={`absolute left-0 top-0 h-full px-1.5 text-xs font-mono focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
+                    className={`absolute left-0 top-0 px-1.5 py-1 text-xs font-mono leading-[1.35] resize-none overflow-y-auto focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
                         isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
                     }`}
                 />
@@ -236,7 +294,9 @@ const GridCell = React.memo(function GridCell({
             ) : (
                 <div
                     className={`w-full h-full px-1.5 py-0.5 flex ${vFlex} ${hJustify} ${
-                        cellData?.wrap === 'wrap' ? 'whitespace-pre-wrap break-words leading-tight' : 'whitespace-nowrap overflow-hidden text-ellipsis'
+                        cellData?.wrap === 'wrap' || String(displayText).includes('\n')
+                            ? 'whitespace-pre-wrap break-words leading-tight'
+                            : 'whitespace-nowrap overflow-hidden text-ellipsis'
                     }`}
                 >
                     {cellData?.hyperlink ? (
@@ -252,7 +312,9 @@ const GridCell = React.memo(function GridCell({
                             <ExternalLink size={10} className="shrink-0" />
                         </a>
                     ) : (
-                        <span className="truncate w-full">{displayText}</span>
+                        <span className={`w-full ${cellData?.wrap === 'wrap' || String(displayText).includes('\n') ? '' : 'truncate'}`}>
+                            {displayText}
+                        </span>
                     )}
 
                     {validationList && isSelected && canEdit && (
@@ -295,6 +357,12 @@ const GridCell = React.memo(function GridCell({
     prev.isColSelected === next.isColSelected &&
     prev.frozenLeftPx === next.frozenLeftPx &&
     prev.frozenTopPx === next.frozenTopPx &&
+    prev.isFirstVisibleRow === next.isFirstVisibleRow &&
+    prev.isFirstVisibleCol === next.isFirstVisibleCol &&
+    prev.isFreezeRowEdge === next.isFreezeRowEdge &&
+    prev.isFreezeColEdge === next.isFreezeColEdge &&
+    prev.showTopBorderOverlay === next.showTopBorderOverlay &&
+    prev.showLeftBorderOverlay === next.showLeftBorderOverlay &&
     prev.validationList === next.validationList &&
     prev.widthPx === next.widthPx &&
     prev.heightPx === next.heightPx

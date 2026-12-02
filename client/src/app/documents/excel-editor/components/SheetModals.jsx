@@ -4,12 +4,16 @@ import React, { useState, useEffect } from 'react';
 import {
     X, Search, Trash2, Plus, Database, Clock, Printer,
     Keyboard, BookOpen, ShieldCheck, Layers, Tags, ScissorsLineDashed,
-    Link2, Image as ImageIcon, Upload, RotateCcw
+    Link2, Image as ImageIcon, Upload, RotateCcw,
+    Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
+    Snowflake, ArrowUpAZ, ArrowDownZA, Filter, Eye, EyeOff, Eraser
 } from 'lucide-react';
 import {
     EXCEL_SHORTCUT_CATALOG,
     FORMULA_SUGGESTIONS,
     colToLetter,
+    parseCellCoord,
+    parseTypedCellInput,
     formatCellDisplayValue
 } from '../utils/sheetHelpers';
 
@@ -43,6 +47,18 @@ export default function SheetModals({
     onDeleteActiveCol,
     onHideActiveRow,
     onHideActiveCol,
+    onUnhideRowsCols,
+    onAutoFitRow,
+    onAutoFitCol,
+    onResizeSelectedRows,
+    onResizeSelectedCols,
+    onSortColumn,
+    onToggleAutoFilter,
+    onSetFreeze,
+    freezeRows = 0,
+    freezeCols = 0,
+    onApplyCellStyle,
+    onApplyBorders,
     onAddCommentAtCell,
     // Validation Dropdown
     validationDropdown,
@@ -94,6 +110,11 @@ export default function SheetModals({
     showSplitText,
     onCloseSplitText,
     onExecuteSplitText,
+    // Data Entry Form
+    showDataEntryForm,
+    onCloseDataEntryForm,
+    onCommitCellChanges,
+    selectedCell = 'A1',
     // Hyperlink Modal
     hyperlinkModal,
     setHyperlinkModal,
@@ -140,6 +161,37 @@ export default function SheetModals({
     const [linkForm, setLinkForm] = useState({ text: '', url: 'https://' });
     const [imgUrlDraft, setImgUrlDraft] = useState('');
     const [shortcutTab, setShortcutTab] = useState('shortcuts'); // 'shortcuts' | 'formulas'
+    const [valDropdownQuery, setValDropdownQuery] = useState('');
+    const [valActiveIdx, setValActiveIdx] = useState(0);
+    const [formRowIdx, setFormRowIdx] = useState(2);
+    const [formDrafts, setFormDrafts] = useState({});
+
+    useEffect(() => {
+        if (validationDropdown) {
+            setValDropdownQuery('');
+            setValActiveIdx(0);
+        }
+    }, [validationDropdown]);
+
+    useEffect(() => {
+        if (showDataEntryForm) {
+            const p = parseCellCoord(selectedCell);
+            const r = p && p.row >= 2 ? p.row : 2;
+            setFormRowIdx(r);
+        }
+    }, [showDataEntryForm, selectedCell]);
+
+    useEffect(() => {
+        if (!showDataEntryForm || !activeSheet) return;
+        const cells = activeSheet.cells || {};
+        const drafts = {};
+        for (let c = 0; c < Math.min(colCount || 26, 26); c++) {
+            const colL = colToLetter(c);
+            const cell = cells[`${colL}${formRowIdx}`];
+            drafts[colL] = cell?.formula || (cell?.val !== undefined && cell?.val !== null ? String(cell.val) : '');
+        }
+        setFormDrafts(drafts);
+    }, [showDataEntryForm, formRowIdx, activeSheet, colCount]);
 
     useEffect(() => {
         if (showNamedRanges) {
@@ -162,6 +214,18 @@ export default function SheetModals({
         }
     }, [imageModal]);
 
+    const [resizePxDraft, setResizePxDraft] = useState('');
+    const [showResizeBox, setShowResizeBox] = useState(false);
+
+    useEffect(() => {
+        setShowResizeBox(false);
+        if (contextMenu?.headerKind === 'row') {
+            setResizePxDraft(String(activeSheet?.rowHeights?.[contextMenu.headerStart] || 28));
+        } else if (contextMenu?.headerKind === 'col') {
+            setResizePxDraft(String(activeSheet?.colWidths?.[colToLetter(contextMenu.headerStart)] || 112));
+        }
+    }, [contextMenu, activeSheet?.rowHeights, activeSheet?.colWidths]);
+
     const overlayCls = 'fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4';
     const cardCls = `w-full rounded-2xl border shadow-2xl overflow-hidden ${
         isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
@@ -170,35 +234,280 @@ export default function SheetModals({
         isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
     }`;
 
+    const hiddenRowsList = Array.isArray(activeSheet?.hiddenRows) ? activeSheet.hiddenRows : [];
+    const hiddenColsList = Array.isArray(activeSheet?.hiddenCols) ? activeSheet.hiddenCols : [];
+
     return (
         <>
-            {/* 1. Floating Cell Context Menu */}
+            {/* 1. Floating Cell / Row Header / Column Header Context Menu */}
             {contextMenu && (
                 <div
                     onMouseDown={(e) => e.stopPropagation()}
                     style={{
-                        left: typeof window !== 'undefined' ? `${Math.min(contextMenu.x, window.innerWidth - 210)}px` : '100px',
-                        top: typeof window !== 'undefined' ? `${Math.min(contextMenu.y, window.innerHeight - 320)}px` : '100px'
+                        left: typeof window !== 'undefined' ? `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - 260))}px` : '100px',
+                        top: typeof window !== 'undefined' ? `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - 400))}px` : '100px'
                     }}
-                    className={`fixed z-[120] w-48 rounded-xl border shadow-2xl py-1 text-xs ${
+                    className={`fixed z-[120] w-60 max-h-[82vh] overflow-y-auto rounded-xl border shadow-2xl py-1 text-xs ${
                         isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
                     }`}
                 >
+                    {/* Header Badge or Cell Mini-Format Toolbar */}
+                    {contextMenu.headerKind ? (
+                        <div className={`px-3 py-1.5 border-b text-[10px] font-bold uppercase tracking-wider flex items-center justify-between ${
+                            isDark ? 'border-slate-800 bg-slate-950/60 text-emerald-400' : 'border-slate-100 bg-slate-50 text-emerald-700'
+                        }`}>
+                            <span>
+                                {contextMenu.headerKind === 'row'
+                                    ? (contextMenu.count > 1
+                                        ? `Rows ${contextMenu.headerStart}–${contextMenu.headerEnd} (${contextMenu.count})`
+                                        : `Row ${contextMenu.headerStart}`)
+                                    : (contextMenu.count > 1
+                                        ? `Columns ${colToLetter(contextMenu.headerStart)}–${colToLetter(contextMenu.headerEnd)} (${contextMenu.count})`
+                                        : `Column ${colToLetter(contextMenu.headerStart)}`)}
+                            </span>
+                            <span className="opacity-65 font-normal">Header Menu</span>
+                        </div>
+                    ) : canEdit && onApplyCellStyle ? (
+                        <div className={`px-2 py-1.5 border-b flex items-center justify-between gap-1 ${
+                            isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-100 bg-slate-50/80'
+                        }`}>
+                            <button
+                                type="button"
+                                title="Bold (Ctrl+B)"
+                                onClick={() => { onApplyCellStyle({ bold: !activeSheet?.cells?.[contextMenu.coord]?.bold }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${activeSheet?.cells?.[contextMenu.coord]?.bold ? 'bg-emerald-600 text-white' : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <Bold size={12} />
+                            </button>
+                            <button
+                                type="button"
+                                title="Italic (Ctrl+I)"
+                                onClick={() => { onApplyCellStyle({ italic: !activeSheet?.cells?.[contextMenu.coord]?.italic }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${activeSheet?.cells?.[contextMenu.coord]?.italic ? 'bg-emerald-600 text-white' : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <Italic size={12} />
+                            </button>
+                            <button
+                                type="button"
+                                title="Underline (Ctrl+U)"
+                                onClick={() => { onApplyCellStyle({ underline: !activeSheet?.cells?.[contextMenu.coord]?.underline }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${activeSheet?.cells?.[contextMenu.coord]?.underline ? 'bg-emerald-600 text-white' : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <Underline size={12} />
+                            </button>
+                            <span className={`w-px h-3.5 ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+                            <button
+                                type="button"
+                                title="Align Left"
+                                onClick={() => { onApplyCellStyle({ align: 'left' }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <AlignLeft size={12} />
+                            </button>
+                            <button
+                                type="button"
+                                title="Align Center"
+                                onClick={() => { onApplyCellStyle({ align: 'center' }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <AlignCenter size={12} />
+                            </button>
+                            <button
+                                type="button"
+                                title="Align Right"
+                                onClick={() => { onApplyCellStyle({ align: 'right' }); onCloseContextMenu(); }}
+                                className={`p-1 rounded ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                            >
+                                <AlignRight size={12} />
+                            </button>
+                            {onApplyBorders && (
+                                <>
+                                    <span className={`w-px h-3.5 ${isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
+                                    <button
+                                        type="button"
+                                        title="Apply All Borders"
+                                        onClick={() => { onApplyBorders('all'); onCloseContextMenu(); }}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-200'}`}
+                                    >
+                                        Box
+                                    </button>
+                                    <button
+                                        type="button"
+                                        title="Clear Borders"
+                                        onClick={() => { onApplyBorders('none'); onCloseContextMenu(); }}
+                                        className="p-1 rounded text-rose-500 hover:bg-rose-500/10"
+                                    >
+                                        <Eraser size={12} />
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    ) : null}
+
                     {canEdit && (
                         <>
-                            <button type="button" onClick={() => { onCut(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Cut</button>
-                            <button type="button" onClick={() => { onCopy(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Copy</button>
-                            <button type="button" onClick={() => { onPaste(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Paste</button>
+                            <button type="button" onClick={() => { onCut(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}><span>Cut</span><span className="text-[10px] opacity-45 font-mono">Ctrl+X</span></button>
+                            <button type="button" onClick={() => { onCopy(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}><span>Copy</span><span className="text-[10px] opacity-45 font-mono">Ctrl+C</span></button>
+                            <button type="button" onClick={() => { onPaste(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}><span>Paste</span><span className="text-[10px] opacity-45 font-mono">Ctrl+V</span></button>
                             <button type="button" onClick={() => { onPasteSpecial('values'); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Paste Values Only</button>
                             <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
-                            <button type="button" onClick={() => { onInsertRow(0); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Row Above</button>
-                            <button type="button" onClick={() => { onInsertCol(0); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Column Left</button>
-                            <button type="button" onClick={() => { onHideActiveRow(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Hide Active Row</button>
-                            <button type="button" onClick={() => { onHideActiveCol(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Hide Active Column</button>
-                            <button type="button" onClick={() => { onDeleteActiveRow(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Delete Active Row</button>
-                            <button type="button" onClick={() => { onDeleteActiveCol(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Delete Active Column</button>
-                            <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
-                            <button type="button" onClick={() => { onClearSelection(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Clear Cell Contents</button>
+
+                            {contextMenu.headerKind === 'row' ? (
+                                <>
+                                    <button type="button" onClick={() => { onInsertRow(0, { startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Insert {contextMenu.count > 1 ? `${contextMenu.count} Rows` : '1 Row'} Above
+                                    </button>
+                                    <button type="button" onClick={() => { onInsertRow(1, { startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Insert {contextMenu.count > 1 ? `${contextMenu.count} Rows` : '1 Row'} Below
+                                    </button>
+                                    <button type="button" onClick={() => { onDeleteActiveRow({ startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        {contextMenu.count > 1 ? `Delete Rows ${contextMenu.headerStart}–${contextMenu.headerEnd} (${contextMenu.count})` : `Delete Row ${contextMenu.headerStart}`}
+                                    </button>
+                                    <button type="button" onClick={() => { onClearSelection(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Clear Row{contextMenu.count > 1 ? 's' : ''} Contents
+                                    </button>
+                                    <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                    <button type="button" onClick={() => { onHideActiveRow({ startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        <EyeOff size={12} /> Hide {contextMenu.count > 1 ? `Rows ${contextMenu.headerStart}–${contextMenu.headerEnd}` : `Row ${contextMenu.headerStart}`}
+                                    </button>
+                                    {hiddenRowsList.length > 0 && onUnhideRowsCols && (
+                                        <button type="button" onClick={() => { onUnhideRowsCols(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 text-emerald-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                            <Eye size={12} /> Unhide All Hidden Rows ({hiddenRowsList.length})
+                                        </button>
+                                    )}
+                                    <button type="button" onClick={() => { for (let r = contextMenu.headerStart; r <= contextMenu.headerEnd; r++) onAutoFitRow?.(r); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Auto-Fit Row Height{contextMenu.count > 1 ? 's' : ''}
+                                    </button>
+                                    <button type="button" onClick={() => setShowResizeBox((v) => !v)} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Resize Row{contextMenu.count > 1 ? 's' : ''} Height...
+                                    </button>
+                                    {showResizeBox && (
+                                        <div className="px-3 py-1.5 flex items-center gap-1.5">
+                                            <input
+                                                type="number"
+                                                min={20}
+                                                max={240}
+                                                value={resizePxDraft}
+                                                onChange={(e) => setResizePxDraft(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        onResizeSelectedRows?.(resizePxDraft, { startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd });
+                                                        onCloseContextMenu();
+                                                    }
+                                                }}
+                                                className={`w-20 px-2 py-1 rounded border text-xs ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    onResizeSelectedRows?.(resizePxDraft, { startRow: contextMenu.headerStart, endRow: contextMenu.headerEnd });
+                                                    onCloseContextMenu();
+                                                }}
+                                                className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold"
+                                            >
+                                                Set px
+                                            </button>
+                                        </div>
+                                    )}
+                                    {onSetFreeze && (
+                                        <button type="button" onClick={() => { onSetFreeze(contextMenu.headerEnd, freezeCols); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                            <Snowflake size={12} className="text-sky-500" /> Freeze Up To Row {contextMenu.headerEnd}
+                                        </button>
+                                    )}
+                                </>
+                            ) : contextMenu.headerKind === 'col' ? (
+                                <>
+                                    <button type="button" onClick={() => { onInsertCol(0, { startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Insert {contextMenu.count > 1 ? `${contextMenu.count} Columns` : '1 Column'} Left
+                                    </button>
+                                    <button type="button" onClick={() => { onInsertCol(1, { startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Insert {contextMenu.count > 1 ? `${contextMenu.count} Columns` : '1 Column'} Right
+                                    </button>
+                                    <button type="button" onClick={() => { onDeleteActiveCol({ startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        {contextMenu.count > 1 ? `Delete Columns ${colToLetter(contextMenu.headerStart)}–${colToLetter(contextMenu.headerEnd)} (${contextMenu.count})` : `Delete Column ${colToLetter(contextMenu.headerStart)}`}
+                                    </button>
+                                    <button type="button" onClick={() => { onClearSelection(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Clear Column{contextMenu.count > 1 ? 's' : ''} Contents
+                                    </button>
+                                    <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                    {onSortColumn && (
+                                        <>
+                                            <button type="button" onClick={() => { onSortColumn('asc'); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                                <ArrowUpAZ size={12} /> Sort Column A → Z
+                                            </button>
+                                            <button type="button" onClick={() => { onSortColumn('desc'); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                                <ArrowDownZA size={12} /> Sort Column Z → A
+                                            </button>
+                                        </>
+                                    )}
+                                    {onToggleAutoFilter && (
+                                        <button type="button" onClick={() => { onToggleAutoFilter(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                            <Filter size={12} /> Toggle AutoFilter (Row 1)
+                                        </button>
+                                    )}
+                                    <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                    <button type="button" onClick={() => { onHideActiveCol({ startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd }); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        <EyeOff size={12} /> Hide {contextMenu.count > 1 ? `Cols ${colToLetter(contextMenu.headerStart)}–${colToLetter(contextMenu.headerEnd)}` : `Column ${colToLetter(contextMenu.headerStart)}`}
+                                    </button>
+                                    {hiddenColsList.length > 0 && onUnhideRowsCols && (
+                                        <button type="button" onClick={() => { onUnhideRowsCols(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 text-emerald-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                            <Eye size={12} /> Unhide Hidden Columns ({hiddenColsList.length})
+                                        </button>
+                                    )}
+                                    <button type="button" onClick={() => { for (let c = contextMenu.headerStart; c <= contextMenu.headerEnd; c++) onAutoFitCol?.(c); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Auto-Fit Column Width{contextMenu.count > 1 ? 's' : ''}
+                                    </button>
+                                    <button type="button" onClick={() => setShowResizeBox((v) => !v)} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                        Resize Column{contextMenu.count > 1 ? 's' : ''} Width...
+                                    </button>
+                                    {showResizeBox && (
+                                        <div className="px-3 py-1.5 flex items-center gap-1.5">
+                                            <input
+                                                type="number"
+                                                min={44}
+                                                max={520}
+                                                value={resizePxDraft}
+                                                onChange={(e) => setResizePxDraft(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        onResizeSelectedCols?.(resizePxDraft, { startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd });
+                                                        onCloseContextMenu();
+                                                    }
+                                                }}
+                                                className={`w-20 px-2 py-1 rounded border text-xs ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'}`}
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    onResizeSelectedCols?.(resizePxDraft, { startCol: contextMenu.headerStart, endCol: contextMenu.headerEnd });
+                                                    onCloseContextMenu();
+                                                }}
+                                                className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold"
+                                            >
+                                                Set px
+                                            </button>
+                                        </div>
+                                    )}
+                                    {onSetFreeze && (
+                                        <button type="button" onClick={() => { onSetFreeze(freezeRows, contextMenu.headerEnd + 1); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                            <Snowflake size={12} className="text-sky-500" /> Freeze Up To Column {colToLetter(contextMenu.headerEnd)}
+                                        </button>
+                                    )}
+                                </>
+                            ) : (
+                                <>
+                                    <button type="button" onClick={() => { onInsertRow(0); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Row(s) Above</button>
+                                    <button type="button" onClick={() => { onInsertRow(1); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Row(s) Below</button>
+                                    <button type="button" onClick={() => { onInsertCol(0); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Column(s) Left</button>
+                                    <button type="button" onClick={() => { onInsertCol(1); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Insert Column(s) Right</button>
+                                    <button type="button" onClick={() => { onHideActiveRow(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Hide Selected Row(s)</button>
+                                    <button type="button" onClick={() => { onHideActiveCol(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Hide Selected Column(s)</button>
+                                    <button type="button" onClick={() => { onDeleteActiveRow(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Delete Selected Row(s)</button>
+                                    <button type="button" onClick={() => { onDeleteActiveCol(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left text-rose-500 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Delete Selected Column(s)</button>
+                                    <div className={`my-1 h-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+                                    <button type="button" onClick={() => { onClearSelection(); onCloseContextMenu(); }} className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>Clear Cell Contents</button>
+                                </>
+                            )}
                         </>
                     )}
                     {!canEdit && (
@@ -208,33 +517,77 @@ export default function SheetModals({
                 </div>
             )}
 
-            {/* 2. Data Validation Cell Dropdown Picker */}
-            {validationDropdown && (
-                <div
-                    onMouseDown={(e) => e.stopPropagation()}
-                    style={{
-                        left: `${Math.min(validationDropdown.x, (typeof window !== 'undefined' ? window.innerWidth : 1000) - 180)}px`,
-                        top: `${Math.min(validationDropdown.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 220)}px`
-                    }}
-                    className={`fixed z-[120] w-44 max-h-52 overflow-y-auto rounded-xl border shadow-2xl py-1 text-xs ${
-                        isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
-                    }`}
-                >
-                    {validationDropdown.items.map((item) => (
-                        <button
-                            key={item}
-                            type="button"
-                            onClick={() => {
-                                onSelectValidationItem(validationDropdown.coord, item);
+            {/* 2. Searchable & Keyboard-Navigable Data Validation Cell Dropdown Picker */}
+            {validationDropdown && (() => {
+                const filteredItems = (validationDropdown.items || []).filter((item) =>
+                    !valDropdownQuery.trim() || String(item).toLowerCase().includes(valDropdownQuery.trim().toLowerCase())
+                );
+                const clampedIdx = Math.max(0, Math.min(valActiveIdx, filteredItems.length - 1));
+                return (
+                    <div
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                                e.stopPropagation();
                                 onCloseValidationDropdown();
-                            }}
-                            className={`w-full px-3 py-1.5 text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
-                        >
-                            {item}
-                        </button>
-                    ))}
-                </div>
-            )}
+                            } else if (e.key === 'ArrowDown' && filteredItems.length > 0) {
+                                e.preventDefault();
+                                setValActiveIdx((i) => (i + 1) % filteredItems.length);
+                            } else if (e.key === 'ArrowUp' && filteredItems.length > 0) {
+                                e.preventDefault();
+                                setValActiveIdx((i) => (i - 1 + filteredItems.length) % filteredItems.length);
+                            } else if (e.key === 'Enter' && filteredItems[clampedIdx] !== undefined) {
+                                e.preventDefault();
+                                onSelectValidationItem(validationDropdown.coord, filteredItems[clampedIdx]);
+                                onCloseValidationDropdown();
+                            }
+                        }}
+                        style={{
+                            left: `${Math.min(validationDropdown.x, (typeof window !== 'undefined' ? window.innerWidth : 1000) - 210)}px`,
+                            top: `${Math.min(validationDropdown.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 260)}px`
+                        }}
+                        className={`fixed z-[120] w-52 rounded-xl border shadow-2xl p-1.5 text-xs ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                    >
+                        {validationDropdown.items.length > 5 && (
+                            <input
+                                type="text"
+                                autoFocus
+                                value={valDropdownQuery}
+                                onChange={(e) => { setValDropdownQuery(e.target.value); setValActiveIdx(0); }}
+                                placeholder="Filter options..."
+                                className={`w-full px-2 py-1 mb-1 rounded-md border text-[11px] focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
+                                    isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'
+                                }`}
+                            />
+                        )}
+                        <div className="max-h-48 overflow-y-auto space-y-0.5">
+                            {filteredItems.length === 0 ? (
+                                <div className="px-2 py-2 text-center opacity-60 text-[11px]">No matching items</div>
+                            ) : (
+                                filteredItems.map((item, idx) => (
+                                    <button
+                                        key={item}
+                                        type="button"
+                                        onClick={() => {
+                                            onSelectValidationItem(validationDropdown.coord, item);
+                                            onCloseValidationDropdown();
+                                        }}
+                                        className={`w-full px-2.5 py-1.5 text-left rounded-md truncate ${
+                                            idx === clampedIdx
+                                                ? isDark ? 'bg-emerald-600/30 text-emerald-300 font-semibold' : 'bg-emerald-50 text-emerald-700 font-semibold'
+                                                : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        {item}
+                                    </button>
+                                ))
+                            )}
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* 3. Find & Replace Floating Panel */}
             {showFindReplace && (
@@ -825,6 +1178,147 @@ export default function SheetModals({
                     </div>
                 </div>
             )}
+
+            {/* 14. Excel-Style Row Record Data Entry Form */}
+            {showDataEntryForm && (() => {
+                const cells = activeSheet?.cells || {};
+                const headers = [];
+                for (let c = 0; c < Math.min(colCount || 26, 26); c++) {
+                    const colL = colToLetter(c);
+                    const hdrVal = cells[`${colL}1`]?.val;
+                    const hasDataInCol = Object.keys(cells).some((k) => {
+                        const cp = parseCellCoord(k);
+                        return cp && cp.col === c && cells[k]?.val !== undefined && cells[k]?.val !== '';
+                    });
+                    if (hdrVal || hasDataInCol || c < 6) {
+                        headers.push({ c, colL, label: hdrVal ? String(hdrVal) : `Column ${colL}` });
+                    }
+                }
+                let lastUsedRow = 2;
+                Object.keys(cells).forEach((k) => {
+                    const cp = parseCellCoord(k);
+                    if (cp && cp.row > lastUsedRow && cells[k]?.val !== undefined && cells[k]?.val !== '') {
+                        lastUsedRow = cp.row;
+                    }
+                });
+
+                const commitFormRecord = () => {
+                    if (!onCommitCellChanges) return;
+                    const patch = {};
+                    headers.forEach(({ colL }) => {
+                        const coord = `${colL}${formRowIdx}`;
+                        const existing = cells[coord];
+                        const draft = formDrafts[colL] ?? '';
+                        const parsed = parseTypedCellInput(draft, existing);
+                        if (parsed.cleared) {
+                            if (existing) {
+                                const cleared = { ...existing, val: '', textPrefixQuote: false };
+                                delete cleared.formula;
+                                patch[coord] = cleared;
+                            }
+                        } else if (parsed.formula) {
+                            patch[coord] = { formula: parsed.formula, textPrefixQuote: false };
+                        } else {
+                            patch[coord] = parsed;
+                        }
+                    });
+                    if (Object.keys(patch).length > 0) onCommitCellChanges(patch);
+                };
+
+                return (
+                    <div className={overlayCls} onClick={onCloseDataEntryForm}>
+                        <div className={`${cardCls} max-w-lg`} onClick={(e) => e.stopPropagation()}>
+                            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                                <span className="font-bold text-sm flex items-center gap-2">
+                                    <Layers size={15} className="text-emerald-500" />
+                                    {activeSheet?.name || 'Sheet1'} — Data Entry Form
+                                </span>
+                                <div className="flex items-center gap-2 text-xs">
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-mono font-bold">
+                                        Row {formRowIdx} / {Math.max(lastUsedRow, formRowIdx)}
+                                    </span>
+                                    <button type="button" onClick={onCloseDataEntryForm}><X size={15} /></button>
+                                </div>
+                            </div>
+
+                            <div className="p-4 max-h-[60vh] overflow-y-auto space-y-2.5 text-xs">
+                                {headers.map(({ colL, label }) => {
+                                    const coord = `${colL}${formRowIdx}`;
+                                    const valRule = activeSheet?.validation?.[coord] || activeSheet?.validation?.[`${colL}2`];
+                                    return (
+                                        <div key={colL} className="grid grid-cols-12 items-center gap-2">
+                                            <label className="col-span-4 font-semibold truncate text-right pr-2 opacity-80" title={label}>
+                                                {label}
+                                            </label>
+                                            <div className="col-span-8">
+                                                {valRule?.type === 'list' && Array.isArray(valRule.items) ? (
+                                                    <select
+                                                        value={formDrafts[colL] ?? ''}
+                                                        onChange={(e) => setFormDrafts((p) => ({ ...p, [colL]: e.target.value }))}
+                                                        className={inputCls}
+                                                    >
+                                                        <option value="">-- Select --</option>
+                                                        {valRule.items.map((opt) => (
+                                                            <option key={opt} value={opt}>{opt}</option>
+                                                        ))}
+                                                    </select>
+                                                ) : (
+                                                    <input
+                                                        type="text"
+                                                        value={formDrafts[colL] ?? ''}
+                                                        onChange={(e) => setFormDrafts((p) => ({ ...p, [colL]: e.target.value }))}
+                                                        placeholder={`${coord}...`}
+                                                        className={inputCls}
+                                                    />
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+
+                            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={formRowIdx <= 2}
+                                        onClick={() => { commitFormRecord(); setFormRowIdx((r) => Math.max(2, r - 1)); }}
+                                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                                    >
+                                        Find Prev
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => { commitFormRecord(); setFormRowIdx((r) => Math.min(rowCount || 1000, r + 1)); }}
+                                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+                                    >
+                                        Find Next
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => { commitFormRecord(); setFormRowIdx(Math.min(rowCount || 1000, lastUsedRow + 1)); }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold"
+                                    >
+                                        New Record
+                                    </button>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            commitFormRecord();
+                                            onCloseDataEntryForm?.();
+                                        }}
+                                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                                    >
+                                        Save &amp; Close
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </>
     );
 }

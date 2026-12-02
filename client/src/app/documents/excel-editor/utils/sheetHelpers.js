@@ -275,20 +275,324 @@ export function adjustFormulaReferences(formula, deltaCol, deltaRow) {
     });
 }
 
-export function shiftFormulaForStructuralEdit(formula, kind, atIndex, delta) {
-    if (!formula || typeof formula !== 'string' || !formula.startsWith('=')) return formula;
-    return formula.replace(/(?<![A-Za-z0-9_!])(\$?[A-Za-z]+)(\$?[0-9]+)(?!\w|\()/gi, (match, colPart, rowPart) => {
-        const isColAbs = colPart.startsWith('$');
-        const isRowAbs = rowPart.startsWith('$');
-        let colIdx = letterToCol(colPart.replace(/\$/g, '').toUpperCase());
-        let rowNum = parseInt(rowPart.replace(/\$/g, ''), 10);
-        if (kind === 'row' && !isRowAbs && rowNum >= atIndex) {
-            rowNum = Math.max(1, rowNum + delta);
-        } else if (kind === 'col' && !isColAbs && colIdx >= atIndex) {
-            colIdx = Math.max(0, colIdx + delta);
-        }
-        return `${isColAbs ? '$' : ''}${colToLetter(colIdx)}${isRowAbs ? '$' : ''}${rowNum}`;
+export function shiftFormulaForStructuralEdit(formula, kind, atIndex, delta, { editedSheetName = null, isCurrentSheet = true } = {}) {
+    if (!formula || typeof formula !== 'string' || !formula.startsWith('=') || !delta) return formula;
+    const editedNorm = editedSheetName ? String(editedSheetName).trim().toLowerCase() : null;
+
+    // Mask string literals while rewriting cell/range references
+    const literals = [];
+    const masked = formula.replace(/"(?:[^"\\]|\\.)*"/g, (m) => {
+        literals.push(m);
+        return `@@STR${literals.length - 1}@@`;
     });
+
+    const shiftIndex = (idx, baseMin) => {
+        if (delta > 0) {
+            return idx >= atIndex ? idx + delta : idx;
+        }
+        const delCount = Math.abs(delta);
+        const delEnd = atIndex + delCount - 1;
+        if (idx >= atIndex && idx <= delEnd) return null; // deleted
+        if (idx > delEnd) return Math.max(baseMin, idx - delCount);
+        return idx;
+    };
+
+    const refRegex = /(?:(?:'([^']+)'|([A-Za-z0-9_]+))!)?(?<![A-Za-z0-9_!])(\$?[A-Za-z]+)(\$?[0-9]+)(?::(\$?[A-Za-z]+)(\$?[0-9]+))?(?!\w|\()/gi;
+    const rewritten = masked.replace(refRegex, (full, qSheet, uSheet, c1, r1, c2, r2) => {
+        const refSheet = qSheet || uSheet || null;
+        if (refSheet) {
+            if (editedNorm && refSheet.trim().toLowerCase() !== editedNorm) return full;
+        } else if (!isCurrentSheet) {
+            return full;
+        }
+
+        const sheetPrefix = refSheet ? (qSheet ? `'${qSheet}'!` : `${uSheet}!`) : '';
+        const isC1Abs = c1.startsWith('$');
+        const isR1Abs = r1.startsWith('$');
+        const c1Idx = letterToCol(c1.replace(/\$/g, '').toUpperCase());
+        const r1Num = parseInt(r1.replace(/\$/g, ''), 10);
+
+        if (c2 && r2) {
+            const isC2Abs = c2.startsWith('$');
+            const isR2Abs = r2.startsWith('$');
+            const c2Idx = letterToCol(c2.replace(/\$/g, '').toUpperCase());
+            const r2Num = parseInt(r2.replace(/\$/g, ''), 10);
+
+            if (delta > 0) {
+                const nc1 = kind === 'col' ? shiftIndex(c1Idx, 0) : c1Idx;
+                const nc2 = kind === 'col' ? shiftIndex(c2Idx, 0) : c2Idx;
+                const nr1 = kind === 'row' ? shiftIndex(r1Num, 1) : r1Num;
+                const nr2 = kind === 'row' ? shiftIndex(r2Num, 1) : r2Num;
+                return `${sheetPrefix}${isC1Abs ? '$' : ''}${colToLetter(nc1)}${isR1Abs ? '$' : ''}${nr1}:${isC2Abs ? '$' : ''}${colToLetter(nc2)}${isR2Abs ? '$' : ''}${nr2}`;
+            }
+
+            const delCount = Math.abs(delta);
+            const delEnd = atIndex + delCount - 1;
+            if (kind === 'row') {
+                const low = Math.min(r1Num, r2Num);
+                const high = Math.max(r1Num, r2Num);
+                if (low >= atIndex && high <= delEnd) return '#REF!';
+                const nextLow = low > delEnd ? low - delCount : low >= atIndex ? atIndex : low;
+                const nextHigh = high > delEnd ? high - delCount : high >= atIndex ? atIndex - 1 : high;
+                const outR1 = r1Num <= r2Num ? nextLow : nextHigh;
+                const outR2 = r1Num <= r2Num ? nextHigh : nextLow;
+                return `${sheetPrefix}${c1}${isR1Abs ? '$' : ''}${Math.max(1, outR1)}:${c2}${isR2Abs ? '$' : ''}${Math.max(1, outR2)}`;
+            } else {
+                const low = Math.min(c1Idx, c2Idx);
+                const high = Math.max(c1Idx, c2Idx);
+                if (low >= atIndex && high <= delEnd) return '#REF!';
+                const nextLow = low > delEnd ? low - delCount : low >= atIndex ? atIndex : low;
+                const nextHigh = high > delEnd ? high - delCount : high >= atIndex ? atIndex - 1 : high;
+                const outC1 = c1Idx <= c2Idx ? nextLow : nextHigh;
+                const outC2 = c1Idx <= c2Idx ? nextHigh : nextLow;
+                return `${sheetPrefix}${isC1Abs ? '$' : ''}${colToLetter(Math.max(0, outC1))}${r1}:${isC2Abs ? '$' : ''}${colToLetter(Math.max(0, outC2))}${r2}`;
+            }
+        }
+
+        if (kind === 'row') {
+            const nextR = shiftIndex(r1Num, 1);
+            if (nextR === null) return '#REF!';
+            return `${sheetPrefix}${c1}${isR1Abs ? '$' : ''}${nextR}`;
+        }
+        const nextC = shiftIndex(c1Idx, 0);
+        if (nextC === null) return '#REF!';
+        return `${sheetPrefix}${isC1Abs ? '$' : ''}${colToLetter(nextC)}${r1}`;
+    });
+
+    return rewritten.replace(/@@STR(\d+)@@/g, (_, idx) => literals[Number(idx)] ?? '');
+}
+
+/**
+ * Resolves any coordinate (including an `isMergedChild` cell) to its merge parent anchor coord.
+ */
+export function resolveMergeAnchor(cellsMap = {}, coord) {
+    const p = parseCellCoord(coord);
+    if (!p) return coord;
+    const upper = `${colToLetter(p.col)}${p.row}`;
+    if (!cellsMap?.[upper]?.isMergedChild) return upper;
+    for (const [k, cell] of Object.entries(cellsMap)) {
+        if (!cell || (!cell.rowSpan && !cell.colSpan)) continue;
+        const ap = parseCellCoord(k);
+        if (!ap) continue;
+        const rSpan = Math.max(1, Number(cell.rowSpan) || 1);
+        const cSpan = Math.max(1, Number(cell.colSpan) || 1);
+        if (p.row >= ap.row && p.row < ap.row + rSpan && p.col >= ap.col && p.col < ap.col + cSpan) {
+            return `${colToLetter(ap.col)}${ap.row}`;
+        }
+    }
+    return upper;
+}
+
+function applyStructuralAxisEdit(sheets, sheetIdx, { kind, mode, atIndex, count = 1, colFilters = {} }) {
+    const qty = Math.max(1, Math.floor(Number(count) || 1));
+    const delta = mode === 'delete' ? -qty : qty;
+    const nextSheets = cloneSheetsShallow(sheets);
+    const cur = nextSheets[sheetIdx];
+    if (!cur) return { sheets: nextSheets, colFilters };
+
+    const editedName = cur.name || 'Sheet1';
+    const isRow = kind === 'row';
+    const delEnd = atIndex + qty - 1;
+
+    // 1. Shift formulas on all OTHER sheets referencing the edited sheet
+    nextSheets.forEach((sh, idx) => {
+        if (idx === sheetIdx || !sh?.cells) return;
+        const updated = {};
+        Object.entries(sh.cells).forEach(([k, cell]) => {
+            if (cell?.formula) {
+                updated[k] = {
+                    ...cell,
+                    formula: shiftFormulaForStructuralEdit(cell.formula, kind, atIndex, delta, {
+                        editedSheetName: editedName,
+                        isCurrentSheet: false
+                    })
+                };
+            } else {
+                updated[k] = cell;
+            }
+        });
+        sh.cells = updated;
+    });
+
+    // 2. Shift cells & preserve/adjust merge anchors on active sheet
+    const newCells = {};
+    const oldCells = cur.cells || {};
+    const survivingMerges = [];
+
+    // Record existing merged regions before remapping
+    Object.entries(oldCells).forEach(([k, cell]) => {
+        if (!cell) return;
+        const rSpan = Math.max(1, Number(cell.rowSpan) || 1);
+        const cSpan = Math.max(1, Number(cell.colSpan) || 1);
+        if (rSpan > 1 || cSpan > 1) {
+            const ap = parseCellCoord(k);
+            if (ap) survivingMerges.push({ col: ap.col, row: ap.row, colSpan: cSpan, rowSpan: rSpan, anchorCell: cell });
+        }
+    });
+
+    Object.entries(oldCells).forEach(([k, cell]) => {
+        const cp = parseCellCoord(k);
+        if (!cp || !cell) return;
+        const axisVal = isRow ? cp.row : cp.col;
+        if (mode === 'delete' && axisVal >= atIndex && axisVal <= delEnd) {
+            return;
+        }
+        const shiftedAxis = mode === 'insert'
+            ? (axisVal >= atIndex ? axisVal + qty : axisVal)
+            : (axisVal > delEnd ? axisVal - qty : axisVal);
+        const destCoord = isRow
+            ? `${colToLetter(cp.col)}${shiftedAxis}`
+            : `${colToLetter(shiftedAxis)}${cp.row}`;
+
+        const nextCell = { ...cell };
+        delete nextCell.colSpan;
+        delete nextCell.rowSpan;
+        delete nextCell.isMergedChild;
+        if (nextCell.formula) {
+            nextCell.formula = shiftFormulaForStructuralEdit(nextCell.formula, kind, atIndex, delta, {
+                editedSheetName: editedName,
+                isCurrentSheet: true
+            });
+        }
+        newCells[destCoord] = nextCell;
+    });
+
+    // Re-apply adjusted merged blocks safely (expanding across inserts / shrinking across deletes)
+    survivingMerges.forEach((m) => {
+        const startA = isRow ? m.row : m.col;
+        const spanA = isRow ? m.rowSpan : m.colSpan;
+        const endA = startA + spanA - 1;
+
+        let newStartA = startA;
+        let newSpanA = spanA;
+        if (mode === 'insert') {
+            if (startA >= atIndex) {
+                newStartA = startA + qty;
+            } else if (endA >= atIndex) {
+                newSpanA = spanA + qty;
+            }
+        } else {
+            // Delete [atIndex .. delEnd]
+            const overlapStart = Math.max(startA, atIndex);
+            const overlapEnd = Math.min(endA, delEnd);
+            const overlap = overlapStart <= overlapEnd ? overlapEnd - overlapStart + 1 : 0;
+            newSpanA = spanA - overlap;
+            if (newSpanA <= 0) return;
+            newStartA = startA > delEnd ? startA - qty : Math.min(startA, atIndex);
+        }
+
+        const anchorR = isRow ? newStartA : m.row;
+        const anchorC = isRow ? m.col : newStartA;
+        const finalRSpan = isRow ? newSpanA : m.rowSpan;
+        const finalCSpan = isRow ? m.colSpan : newSpanA;
+        const anchorKey = `${colToLetter(anchorC)}${anchorR}`;
+
+        const basePayload = newCells[anchorKey] || (() => {
+            const cloned = { ...m.anchorCell };
+            delete cloned.colSpan;
+            delete cloned.rowSpan;
+            delete cloned.isMergedChild;
+            return cloned;
+        })();
+
+        if (finalRSpan > 1 || finalCSpan > 1) {
+            newCells[anchorKey] = { ...basePayload, rowSpan: finalRSpan, colSpan: finalCSpan };
+            for (let r = anchorR; r < anchorR + finalRSpan; r++) {
+                for (let c = anchorC; c < anchorC + finalCSpan; c++) {
+                    if (r === anchorR && c === anchorC) continue;
+                    const ck = `${colToLetter(c)}${r}`;
+                    newCells[ck] = { ...(newCells[ck] || {}), isMergedChild: true };
+                }
+            }
+        } else {
+            newCells[anchorKey] = basePayload;
+        }
+    });
+    cur.cells = newCells;
+
+    // 3. Shift rowHeights or colWidths
+    if (isRow) {
+        const nextHeights = {};
+        Object.entries(cur.rowHeights || {}).forEach(([rKey, hVal]) => {
+            const r = Number(rKey);
+            if (!Number.isFinite(r)) return;
+            if (mode === 'delete' && r >= atIndex && r <= delEnd) return;
+            const nr = mode === 'insert' ? (r >= atIndex ? r + qty : r) : (r > delEnd ? r - qty : r);
+            nextHeights[nr] = hVal;
+        });
+        cur.rowHeights = nextHeights;
+    } else {
+        const nextWidths = {};
+        Object.entries(cur.colWidths || {}).forEach(([cKey, wVal]) => {
+            const c = letterToCol(cKey);
+            if (mode === 'delete' && c >= atIndex && c <= delEnd) return;
+            const nc = mode === 'insert' ? (c >= atIndex ? c + qty : c) : (c > delEnd ? c - qty : c);
+            nextWidths[colToLetter(nc)] = wVal;
+        });
+        cur.colWidths = nextWidths;
+    }
+
+    // 4. Shift validation rules
+    const nextValidation = {};
+    Object.entries(cur.validation || {}).forEach(([k, rule]) => {
+        const vp = parseCellCoord(k);
+        if (!vp) return;
+        const axisVal = isRow ? vp.row : vp.col;
+        if (mode === 'delete' && axisVal >= atIndex && axisVal <= delEnd) return;
+        const shiftedAxis = mode === 'insert'
+            ? (axisVal >= atIndex ? axisVal + qty : axisVal)
+            : (axisVal > delEnd ? axisVal - qty : axisVal);
+        const dk = isRow ? `${colToLetter(vp.col)}${shiftedAxis}` : `${colToLetter(shiftedAxis)}${vp.row}`;
+        nextValidation[dk] = rule;
+    });
+    cur.validation = nextValidation;
+
+    // 5. Shift hiddenRows / hiddenCols & freeze boundaries
+    if (isRow) {
+        cur.hiddenRows = normalizeHiddenIndices(cur.hiddenRows)
+            .filter((r) => !(mode === 'delete' && r >= atIndex && r <= delEnd))
+            .map((r) => (mode === 'insert' ? (r >= atIndex ? r + qty : r) : (r > delEnd ? r - qty : r)));
+        const curFreezeR = Number(cur.freezeRows || 0);
+        if (curFreezeR > 0) {
+            if (mode === 'insert' && curFreezeR >= atIndex) cur.freezeRows = curFreezeR + qty;
+            else if (mode === 'delete') {
+                const deletedFrozen = Math.max(0, Math.min(curFreezeR, delEnd) - atIndex + 1);
+                cur.freezeRows = Math.max(0, curFreezeR - deletedFrozen);
+            }
+        }
+        return { sheets: nextSheets, colFilters, freezeRows: cur.freezeRows };
+    }
+
+    cur.hiddenCols = normalizeHiddenIndices(cur.hiddenCols)
+        .filter((c) => !(mode === 'delete' && c >= atIndex && c <= delEnd))
+        .map((c) => (mode === 'insert' ? (c >= atIndex ? c + qty : c) : (c > delEnd ? c - qty : c)));
+    const curFreezeC = Number(cur.freezeCols || 0);
+    if (curFreezeC > 0) {
+        if (mode === 'insert' && curFreezeC >= atIndex + 1) cur.freezeCols = curFreezeC + qty;
+        else if (mode === 'delete') {
+            const deletedFrozen = Math.max(0, Math.min(curFreezeC - 1, delEnd) - atIndex + 1);
+            cur.freezeCols = Math.max(0, curFreezeC - deletedFrozen);
+        }
+    }
+
+    const nextFilters = {};
+    Object.entries(colFilters || {}).forEach(([cStr, vals]) => {
+        const c = Number(cStr);
+        if (!Number.isFinite(c)) return;
+        if (mode === 'delete' && c >= atIndex && c <= delEnd) return;
+        const nc = mode === 'insert' ? (c >= atIndex ? c + qty : c) : (c > delEnd ? c - qty : c);
+        nextFilters[nc] = vals;
+    });
+
+    return { sheets: nextSheets, colFilters: nextFilters, freezeCols: cur.freezeCols };
+}
+
+export function applyStructuralRowEdit(sheets, sheetIdx, { mode = 'insert', atRow = 1, count = 1, colFilters = {} } = {}) {
+    return applyStructuralAxisEdit(sheets, sheetIdx, { kind: 'row', mode, atIndex: atRow, count, colFilters });
+}
+
+export function applyStructuralColEdit(sheets, sheetIdx, { mode = 'insert', atCol = 0, count = 1, colFilters = {} } = {}) {
+    return applyStructuralAxisEdit(sheets, sheetIdx, { kind: 'col', mode, atIndex: atCol, count, colFilters });
 }
 
 export function normalizeHiddenIndices(raw) {
@@ -316,18 +620,44 @@ export function cloneSheetsShallow(sheetsArr = []) {
     }));
 }
 
-export function cycleFormulaAbsoluteRef(formulaStr = '') {
-    if (!formulaStr || !formulaStr.startsWith('=')) return formulaStr;
-    return formulaStr.replace(/(\$?[A-Za-z]+)(\$?[0-9]+)$/i, (_, colPart, rowPart) => {
-        const hasCol = colPart.startsWith('$');
-        const hasRow = rowPart.startsWith('$');
-        const cleanCol = colPart.replace(/\$/g, '').toUpperCase();
-        const cleanRow = rowPart.replace(/\$/g, '');
-        if (!hasCol && !hasRow) return `$${cleanCol}$${cleanRow}`;
-        if (hasCol && hasRow) return `${cleanCol}$${cleanRow}`;
-        if (!hasCol && hasRow) return `$${cleanCol}${cleanRow}`;
-        return `${cleanCol}${cleanRow}`;
-    });
+export function cycleFormulaAbsoluteRef(formulaStr = '', caretPos = null) {
+    if (!formulaStr || !formulaStr.startsWith('=')) {
+        return caretPos !== null ? { formula: formulaStr, caretPos: caretPos || 0 } : formulaStr;
+    }
+    const regex = /(?<![A-Za-z0-9_!])(\$?[A-Za-z]+)(\$?[0-9]+)(?!\w|\()/gi;
+    const matches = [];
+    let m;
+    while ((m = regex.exec(formulaStr)) !== null) {
+        matches.push({
+            start: m.index,
+            end: m.index + m[0].length,
+            colPart: m[1],
+            rowPart: m[2]
+        });
+    }
+    if (matches.length === 0) {
+        return caretPos !== null ? { formula: formulaStr, caretPos } : formulaStr;
+    }
+
+    let picked = matches[matches.length - 1];
+    if (typeof caretPos === 'number') {
+        const atCaret = matches.find((tok) => caretPos >= tok.start && caretPos <= tok.end)
+            || [...matches].reverse().find((tok) => tok.end <= caretPos);
+        if (atCaret) picked = atCaret;
+    }
+
+    const hasCol = picked.colPart.startsWith('$');
+    const hasRow = picked.rowPart.startsWith('$');
+    const cleanCol = picked.colPart.replace(/\$/g, '').toUpperCase();
+    const cleanRow = picked.rowPart.replace(/\$/g, '');
+    let replacement = `${cleanCol}${cleanRow}`;
+    if (!hasCol && !hasRow) replacement = `$${cleanCol}$${cleanRow}`;
+    else if (hasCol && hasRow) replacement = `${cleanCol}$${cleanRow}`;
+    else if (!hasCol && hasRow) replacement = `$${cleanCol}${cleanRow}`;
+
+    const nextFormula = `${formulaStr.slice(0, picked.start)}${replacement}${formulaStr.slice(picked.end)}`;
+    const nextCaret = picked.start + replacement.length;
+    return caretPos !== null ? { formula: nextFormula, caretPos: nextCaret } : nextFormula;
 }
 
 export function cellHasContent(cell) {
@@ -368,9 +698,12 @@ export function findEdgeCoord(cellsMap, startCol, startRow, dCol, dRow, maxCols,
     return { col: c, row: r };
 }
 
-export function formatIndianCurrency(num, currencyCode) {
+export function formatIndianCurrency(num, currencyCode, decimals = undefined) {
     if (isNaN(num) || num === '' || num === null) return num;
-    return formatCurrencyLocale(Number(num), currencyCode);
+    const opts = {};
+    if (currencyCode) opts.currency = currencyCode;
+    if (typeof decimals === 'number') opts.decimals = decimals;
+    return formatCurrencyLocale(Number(num), opts);
 }
 
 export function formatLakhsCrores(num) {
@@ -389,34 +722,42 @@ export function formatLakhsCrores(num) {
 export function formatCellDisplayValue(cellData) {
     if (!cellData) return '';
     const val = cellData.val;
-    if (cellData.formatType === 'text') {
+    const fmt = String(cellData.numFormat || cellData.formatType || '').toLowerCase();
+
+    if (fmt === 'text' || cellData.textPrefixQuote) {
         return val !== undefined && val !== null ? String(val) : '';
     }
-    if (cellData.formatType === 'inr' || cellData.formatType === 'currency') {
-        return val === '' || val === undefined || val === null ? '' : formatIndianCurrency(val, cellData.currency);
+    if (fmt === 'currency_inr' || fmt === 'inr' || fmt === 'currency') {
+        return val === '' || val === undefined || val === null ? '' : formatIndianCurrency(val, cellData.currency || 'INR', cellData.decimals);
     }
-    if (cellData.formatType === 'lakhs') {
+    if (fmt === 'currency_usd') {
+        return val === '' || val === undefined || val === null ? '' : formatIndianCurrency(val, 'USD', cellData.decimals);
+    }
+    if (fmt === 'currency_eur') {
+        return val === '' || val === undefined || val === null ? '' : formatIndianCurrency(val, 'EUR', cellData.decimals);
+    }
+    if (fmt === 'lakhs') {
         return val === '' || val === undefined || val === null ? '' : formatLakhsCrores(val);
     }
-    if (cellData.formatType === 'percent') {
+    if (fmt === 'percent') {
         if (val === '' || val === undefined || val === null) return '';
         const n = Number(val);
         const dec = typeof cellData.decimals === 'number' ? cellData.decimals : 1;
         return !isNaN(n) ? `${(n * 100).toFixed(dec)}%` : String(val);
     }
-    if (cellData.formatType === 'number') {
+    if (fmt === 'number') {
         if (val === '' || val === undefined || val === null) return '';
         const n = Number(val);
         const dec = typeof cellData.decimals === 'number' ? cellData.decimals : 2;
         const loc = getActiveLocaleState().numberSystem || getActiveLocaleState().locale || 'en-IN';
         return !isNaN(n) ? n.toLocaleString(loc, { minimumFractionDigits: dec, maximumFractionDigits: dec }) : String(val);
     }
-    if (cellData.formatType === 'scientific') {
+    if (fmt === 'scientific') {
         if (val === '' || val === undefined || val === null) return '';
         const n = Number(val);
         return !isNaN(n) ? n.toExponential(typeof cellData.decimals === 'number' ? cellData.decimals : 2) : String(val);
     }
-    if (cellData.formatType === 'date') {
+    if (fmt === 'date') {
         if (val === '' || val === undefined || val === null) return '';
         const d = new Date(val);
         if (!isNaN(d.getTime())) {
@@ -425,13 +766,81 @@ export function formatCellDisplayValue(cellData) {
         }
         return String(val);
     }
+    if (fmt === 'time') {
+        if (val === '' || val === undefined || val === null) return '';
+        return String(val);
+    }
     if (typeof cellData.decimals === 'number' && val !== '' && val !== undefined && val !== null && !isNaN(Number(val))) {
         return Number(val).toFixed(cellData.decimals);
     }
-    if (cellData.displayVal !== undefined && cellData.formatType !== 'raw') {
+    if (cellData.displayVal !== undefined && fmt !== 'raw') {
         return cellData.displayVal;
     }
     return val !== undefined && val !== null ? String(val) : '';
+}
+
+/**
+ * Parses typed user input into Excel/Sheets-accurate cell value & metadata
+ * (supports `'0012` leading-apostrophe text escape, `12.5%` percentage parsing,
+ * comma-grouped numbers like `1,250.50`, and preserved Text-formatted cells).
+ */
+export function parseTypedCellInput(rawInput, existingCell = null) {
+    const rawStr = String(rawInput ?? '');
+    if (rawStr === '') return { cleared: true };
+    if (rawStr.startsWith('=')) return { formula: rawStr };
+
+    if (rawStr.startsWith("'")) {
+        return {
+            val: rawStr.slice(1),
+            numFormat: 'text',
+            textPrefixQuote: true
+        };
+    }
+
+    const curFmt = String(existingCell?.numFormat || existingCell?.formatType || '').toLowerCase();
+    if (curFmt === 'text') {
+        return {
+            val: rawStr,
+            numFormat: 'text',
+            textPrefixQuote: false
+        };
+    }
+
+    const trimmed = rawStr.trim();
+    const pctMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*%$/);
+    if (pctMatch) {
+        const numericPct = parseFloat(pctMatch[1]) / 100;
+        const decParts = pctMatch[1].split('.')[1];
+        const dec = decParts ? Math.min(4, decParts.length) : 1;
+        return {
+            val: numericPct,
+            numFormat: curFmt && curFmt !== 'general' ? curFmt : 'percent',
+            decimals: dec,
+            textPrefixQuote: false
+        };
+    }
+
+    const groupedMatch = trimmed.match(/^(-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?)$/);
+    if (groupedMatch) {
+        const cleanNum = Number(trimmed.replace(/,/g, ''));
+        if (!Number.isNaN(cleanNum) && Number.isFinite(cleanNum)) {
+            return {
+                val: cleanNum,
+                ...(curFmt && curFmt !== 'general' ? {} : { numFormat: 'number' }),
+                textPrefixQuote: false
+            };
+        }
+    }
+
+    // Standard finite number (avoid stripping meaningful leading zeros on multi-digit integers only if formatted as text)
+    if (trimmed !== '' && !isNaN(Number(trimmed)) && Number.isFinite(Number(trimmed))) {
+        return {
+            val: Number(trimmed),
+            textPrefixQuote: false
+        };
+    }
+
+    return { val: rawStr, textPrefixQuote: false };
 }
 
 function xlsxColorToHex(colorObj) {
@@ -444,9 +853,53 @@ function xlsxColorToHex(colorObj) {
     return undefined;
 }
 
+function xlsxEdgeToCss(edgeObj) {
+    if (!edgeObj || typeof edgeObj !== 'object') return null;
+    const style = edgeObj.style || 'thin';
+    const color = xlsxColorToHex(edgeObj.color) || '#334155';
+    const map = {
+        thin: `1px solid ${color}`,
+        hair: `1px dotted ${color}`,
+        dotted: `1px dotted ${color}`,
+        dashed: `1px dashed ${color}`,
+        medium: `2px solid ${color}`,
+        thick: `3px solid ${color}`,
+        double: `3px double ${color}`
+    };
+    return map[style] || `1px solid ${color}`;
+}
+
+function cssBorderToXlsxEdge(cssStr) {
+    if (!cssStr || typeof cssStr !== 'string') return undefined;
+    const parts = cssStr.trim().split(/\s+/);
+    const widthPx = parseFloat(parts[0]) || 1;
+    const lineType = parts[1] || 'solid';
+    const colorHex = (parts[2] || '#334155').replace(/^#/, '').toUpperCase();
+    let style = 'thin';
+    if (lineType === 'double') style = 'double';
+    else if (lineType === 'dashed') style = 'dashed';
+    else if (lineType === 'dotted') style = 'dotted';
+    else if (widthPx >= 3) style = 'thick';
+    else if (widthPx >= 2) style = 'medium';
+    return { style, color: { rgb: colorHex.length === 6 ? colorHex : '334155' } };
+}
+
+function detectXlsxNumFormat(zStr) {
+    if (!zStr || typeof zStr !== 'string' || zStr === 'General') return undefined;
+    if (zStr === '@') return 'text';
+    if (zStr.includes('%')) return 'percent';
+    if (zStr.includes('₹') || zStr.includes('INR')) return 'currency_inr';
+    if (zStr.includes('$') || zStr.includes('USD')) return 'currency_usd';
+    if (zStr.includes('€') || zStr.includes('EUR')) return 'currency_eur';
+    if (/[ymdh]/i.test(zStr) && !/#|0/.test(zStr)) return 'date';
+    if (/E\+/i.test(zStr)) return 'scientific';
+    if (/#,##0|0\.0+/.test(zStr)) return 'number';
+    return undefined;
+}
+
 /**
  * Full-fidelity local spreadsheet parser (.xlsx, .xls, .csv, .tsv) preserving
- * formulas, merges, column widths, row heights, colors, and formatting.
+ * formulas, merges, column widths, row heights, borders, freeze panes, colors, and formatting.
  */
 export function parseXlsxFileToWorkbook(arrayBuffer, fileName = 'Imported.xlsx') {
     const isTsv = /\.tsv$/i.test(fileName);
@@ -500,6 +953,20 @@ export function parseXlsxFileToWorkbook(arrayBuffer, fileName = 'Imported.xlsx')
                 entry.vAlign = style.alignment.vertical;
             }
             if (style.alignment?.wrapText) entry.wrap = 'wrap';
+            const nf = detectXlsxNumFormat(c.z);
+            if (nf) entry.numFormat = nf;
+            if (style.border && typeof style.border === 'object') {
+                const borders = {};
+                const top = xlsxEdgeToCss(style.border.top);
+                const right = xlsxEdgeToCss(style.border.right);
+                const bottom = xlsxEdgeToCss(style.border.bottom);
+                const left = xlsxEdgeToCss(style.border.left);
+                if (top) borders.top = top;
+                if (right) borders.right = right;
+                if (bottom) borders.bottom = bottom;
+                if (left) borders.left = left;
+                if (Object.keys(borders).length > 0) entry.borders = borders;
+            }
             newCells[upperKey] = entry;
         });
 
@@ -539,10 +1006,18 @@ export function parseXlsxFileToWorkbook(arrayBuffer, fileName = 'Imported.xlsx')
             });
         }
 
+        const frozenView = Array.isArray(worksheet['!views'])
+            ? worksheet['!views'].find((v) => v?.state === 'frozen')
+            : null;
+        const freezeCols = Number(frozenView?.xSplit || 0);
+        const freezeRows = Number(frozenView?.ySplit || 0);
+
         return {
             name: sheetName,
             colWidths,
             rowHeights,
+            freezeRows,
+            freezeCols,
             cells: newCells
         };
     });
@@ -564,9 +1039,130 @@ export function parseXlsxFileToWorkbook(arrayBuffer, fileName = 'Imported.xlsx')
     return {
         title: fileName.replace(/\.[^/.]+$/, ''),
         sheets: evaluatedSheets.length > 0 ? evaluatedSheets : [{ name: 'Sheet1', cells: {} }],
+        freezeRows: evaluatedSheets[0]?.freezeRows || 0,
+        freezeCols: evaluatedSheets[0]?.freezeCols || 0,
         rowCount: maxNeededRows,
         colCount: maxNeededCols
     };
+}
+
+/**
+ * Exports all LabSheet worksheets to a styled `.xlsx` workbook preserving formulas,
+ * number formats, borders, colors, merges, column widths, row heights, and freeze panes.
+ */
+export function buildXlsxWorkbookFromSheets(sheets = [], fallbackFreezeRows = 0, fallbackFreezeCols = 0) {
+    const wb = xlsx.utils.book_new();
+    const numFmtMap = {
+        text: '@',
+        number: '#,##0.00',
+        currency_inr: '₹#,##0.00',
+        inr: '₹#,##0.00',
+        currency_usd: '$#,##0.00',
+        currency_eur: '€#,##0.00',
+        percent: '0.0%',
+        scientific: '0.00E+00',
+        date: 'yyyy-mm-dd'
+    };
+
+    sheets.forEach((sh) => {
+        const ws = {};
+        let maxR = 0;
+        let maxC = 0;
+        const merges = [];
+
+        Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+            if (!cell || cell.isMergedChild) return;
+            const p = parseCellCoord(k);
+            if (!p) return;
+            const r0 = p.row - 1;
+            const c0 = p.col;
+            maxR = Math.max(maxR, r0);
+            maxC = Math.max(maxC, c0);
+
+            if ((Number(cell.colSpan) || 1) > 1 || (Number(cell.rowSpan) || 1) > 1) {
+                const endR = r0 + Math.max(1, Number(cell.rowSpan) || 1) - 1;
+                const endC = c0 + Math.max(1, Number(cell.colSpan) || 1) - 1;
+                merges.push({ s: { r: r0, c: c0 }, e: { r: endR, c: endC } });
+                maxR = Math.max(maxR, endR);
+                maxC = Math.max(maxC, endC);
+            }
+
+            const rawVal = cell.val ?? '';
+            const isBool = typeof rawVal === 'boolean' || cell.type === 'checkbox';
+            const isNum = !isBool && typeof rawVal === 'number' && !Number.isNaN(rawVal);
+            const cellObj = {
+                v: isBool ? Boolean(rawVal) : (isNum ? rawVal : String(rawVal)),
+                t: isBool ? 'b' : (isNum ? 'n' : 's')
+            };
+            if (cell.formula && String(cell.formula).startsWith('=')) {
+                cellObj.f = String(cell.formula).slice(1);
+            }
+            const fmtKey = String(cell.numFormat || cell.formatType || '').toLowerCase();
+            if (numFmtMap[fmtKey]) {
+                cellObj.z = numFmtMap[fmtKey];
+            }
+
+            const fontStyle = {};
+            if (cell.bold) fontStyle.bold = true;
+            if (cell.italic) fontStyle.italic = true;
+            if (cell.underline) fontStyle.underline = true;
+            if (cell.strike) fontStyle.strike = true;
+            if (cell.fontSize) fontStyle.sz = Number(cell.fontSize) || 11;
+            if (cell.color) fontStyle.color = { rgb: String(cell.color).replace(/^#/, '').toUpperCase() };
+
+            const sObj = {};
+            if (Object.keys(fontStyle).length > 0) sObj.font = fontStyle;
+            if (cell.bg) {
+                sObj.fill = { patternType: 'solid', fgColor: { rgb: String(cell.bg).replace(/^#/, '').toUpperCase() } };
+            }
+            if (cell.align || cell.vAlign || cell.wrap === 'wrap') {
+                sObj.alignment = {
+                    ...(cell.align ? { horizontal: cell.align } : {}),
+                    ...(cell.vAlign ? { vertical: cell.vAlign === 'middle' ? 'center' : cell.vAlign } : {}),
+                    ...(cell.wrap === 'wrap' ? { wrapText: true } : {})
+                };
+            }
+            if (cell.borders && typeof cell.borders === 'object') {
+                const borderObj = {};
+                if (cell.borders.top) borderObj.top = cssBorderToXlsxEdge(cell.borders.top);
+                if (cell.borders.right) borderObj.right = cssBorderToXlsxEdge(cell.borders.right);
+                if (cell.borders.bottom) borderObj.bottom = cssBorderToXlsxEdge(cell.borders.bottom);
+                if (cell.borders.left) borderObj.left = cssBorderToXlsxEdge(cell.borders.left);
+                if (Object.keys(borderObj).length > 0) sObj.border = borderObj;
+            }
+            if (Object.keys(sObj).length > 0) cellObj.s = sObj;
+
+            ws[xlsx.utils.encode_cell({ r: r0, c: c0 })] = cellObj;
+        });
+
+        ws['!ref'] = xlsx.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(0, maxR), c: Math.max(0, maxC) } });
+        if (merges.length > 0) ws['!merges'] = merges;
+
+        if (sh.colWidths && Object.keys(sh.colWidths).length > 0) {
+            const cols = [];
+            for (let c = 0; c <= maxC; c++) {
+                const px = Number(sh.colWidths[colToLetter(c)]);
+                cols.push(px ? { wpx: px, wch: Math.round(px / 7.8) } : {});
+            }
+            ws['!cols'] = cols;
+        }
+        if (sh.rowHeights && Object.keys(sh.rowHeights).length > 0) {
+            const rows = [];
+            for (let r = 0; r <= maxR; r++) {
+                const px = Number(sh.rowHeights[r + 1]);
+                rows.push(px ? { hpx: px } : {});
+            }
+            ws['!rows'] = rows;
+        }
+        const fr = Number(sh.freezeRows ?? fallbackFreezeRows ?? 0);
+        const fc = Number(sh.freezeCols ?? fallbackFreezeCols ?? 0);
+        if (fr > 0 || fc > 0) {
+            ws['!views'] = [{ state: 'frozen', xSplit: fc, ySplit: fr, topLeftCell: `${colToLetter(fc)}${fr + 1}` }];
+        }
+
+        xlsx.utils.book_append_sheet(wb, ws, (sh.name || 'Sheet').slice(0, 31));
+    });
+    return wb;
 }
 
 export const INITIAL_SAMPLE_SHEETS = [
@@ -1016,7 +1612,7 @@ export function buildRangeBordersPatch(cellsMap = {}, bounds, preset = 'all', { 
         double: '3px double'
     };
     const stroke = `${widthMap[lineStyle] || '1px solid'} ${color}`;
-    const thickStroke = `2.5px solid ${color}`;
+    const thickStroke = `2px solid ${color}`;
     const doubleStroke = `3px double ${color}`;
 
     const patch = {};
@@ -1043,6 +1639,11 @@ export function buildRangeBordersPatch(cellsMap = {}, bounds, preset = 'all', { 
                 nextBorders.bottom = stroke;
                 nextBorders.left = stroke;
                 nextBorders.right = stroke;
+            } else if (preset === 'inner') {
+                if (r > minR) nextBorders.top = stroke;
+                if (r < maxR) nextBorders.bottom = stroke;
+                if (c > minC) nextBorders.left = stroke;
+                if (c < maxC) nextBorders.right = stroke;
             } else if (preset === 'outer' || preset === 'thick-outer') {
                 const s = preset === 'thick-outer' ? thickStroke : stroke;
                 if (r === minR) nextBorders.top = s;
@@ -1083,5 +1684,35 @@ export function buildRangeBordersPatch(cellsMap = {}, bounds, preset = 'all', { 
             };
         }
     }
+
+    // When clearing borders, also clear touching outer edges on immediate neighbors so shared lines vanish cleanly
+    if (preset === 'none' || preset === 'clear') {
+        const clearNeighborEdge = (coord, edgeKey) => {
+            const nb = cellsMap[coord];
+            if (!nb) return;
+            const hasLegacy = nb.borderAll || nb.borderOuter || (edgeKey === 'bottom' && (nb.borderBottom || nb.borderThickBottom));
+            if (nb.borders?.[edgeKey] || hasLegacy) {
+                const nextBorders = { ...(nb.borders || {}) };
+                delete nextBorders[edgeKey];
+                patch[coord] = {
+                    ...nb,
+                    borders: nextBorders,
+                    borderAll: false,
+                    borderOuter: false,
+                    borderBottom: false,
+                    borderThickBottom: false
+                };
+            }
+        };
+        if (minR > 1) {
+            for (let c = minC; c <= maxC; c++) clearNeighborEdge(`${colToLetter(c)}${minR - 1}`, 'bottom');
+        }
+        for (let c = minC; c <= maxC; c++) clearNeighborEdge(`${colToLetter(c)}${maxR + 1}`, 'top');
+        if (minC > 0) {
+            for (let r = minR; r <= maxR; r++) clearNeighborEdge(`${colToLetter(minC - 1)}${r}`, 'right');
+        }
+        for (let r = minR; r <= maxR; r++) clearNeighborEdge(`${colToLetter(maxC + 1)}${r}`, 'left');
+    }
+
     return patch;
 }

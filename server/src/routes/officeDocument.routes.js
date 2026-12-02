@@ -902,7 +902,7 @@ router.post('/parse-pptx', authenticate, upload.single('file'), asyncHandler(asy
  * @desc    Save any office document into its designated Office Media Files subfolder
  */
 router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHandler(async (req, res) => {
-    let { docType, title, content, fileBase64, format, documentId, officeDocId, folderName, subfolderName: reqSubfolderName } = req.body;
+    let { docType, title, content, fileBase64, format, documentId, officeDocId, folderName, subfolderName: reqSubfolderName, folderId: reqFolderId, createCopy = false } = req.body;
     const userId = req.user.id;
     const schoolId = req.user.schoolId;
 
@@ -959,7 +959,13 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
         mimeType = 'video/mp4';
     }
 
-    let targetSubfolder = subfolders[subfolderName];
+    let targetSubfolder = null;
+    if (reqFolderId) {
+        targetSubfolder = await prisma.documentFolder.findFirst({
+            where: { id: reqFolderId, schoolId, deletedAt: null }
+        }).catch(() => null);
+    }
+    if (!targetSubfolder) targetSubfolder = subfolders[subfolderName];
     if (!targetSubfolder && subfolderName) {
         targetSubfolder = await prisma.documentFolder.findFirst({
             where: { schoolId, name: subfolderName, deletedAt: null }
@@ -977,12 +983,12 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
     const cleanTitle = (title || req.file?.originalname?.replace(/\.[^/.]+$/, '') || 'Untitled Document').trim();
 
     let existingDoc = null;
-    if (documentId) {
+    if (!createCopy && documentId) {
         existingDoc = await prisma.document.findFirst({
             where: { id: documentId, schoolId, uploadedById: userId }
         }).catch(() => null);
     }
-    if (!existingDoc && targetSubfolder?.id) {
+    if (!createCopy && !existingDoc && targetSubfolder?.id) {
         existingDoc = await prisma.document.findFirst({
             where: { folderId: targetSubfolder.id, name: `${cleanTitle}.${fileExt}`, schoolId, uploadedById: userId, deletedAt: null }
         }).catch(() => null);
@@ -1063,13 +1069,13 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
     let officeDoc = null;
     try {
         let existingDocs = [];
-        if (officeDocId) {
+        if (!createCopy && officeDocId) {
             existingDocs = await prisma.$queryRawUnsafe(`
                 SELECT "id", "created_by", "school_id" FROM "office_documents"
                 WHERE "id" = $1::uuid AND "school_id" = $2::uuid LIMIT 1
             `, officeDocId, schoolId).catch(() => []);
         }
-        if (existingDocs.length === 0) {
+        if (!createCopy && existingDocs.length === 0) {
             existingDocs = await prisma.$queryRawUnsafe(`
                 SELECT "id", "created_by", "school_id" FROM "office_documents"
                 WHERE "title" = $1 AND "school_id" = $2::uuid AND "created_by" = $3::uuid AND "is_archived" = FALSE LIMIT 1
@@ -1103,9 +1109,10 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
 
     res.json({
         success: true,
-        message: `Saved to ${subfolderName}!`,
+        message: `Saved to ${targetSubfolder?.name || subfolderName}!`,
         data: {
             document,
+            mediaDocId: document.id,
             officeDocument: officeDoc,
             folder: targetSubfolder,
             fileUrl: finalUrl
@@ -2122,7 +2129,7 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
     await ensureOfficeCollabSchema();
 
     const existing = await prisma.$queryRawUnsafe(`
-        SELECT "id", "school_id", "created_by", "current_content", COALESCE("version", 1) AS "version"
+        SELECT "id", "school_id", "created_by", "doc_type", "metadata", "current_content", COALESCE("version", 1) AS "version"
         FROM "office_documents" WHERE "id" = $1::uuid
     `, docId);
 
@@ -2134,6 +2141,7 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
         return res.status(perm || req.user ? 403 : 401).json({ success: false, message: 'You have view-only access to this document' });
     }
 
+    const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : null;
     const updated = await prisma.$queryRawUnsafe(`
         UPDATE "office_documents" SET
             "title" = COALESCE($1, "title"),
@@ -2144,11 +2152,25 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
         WHERE "id" = $4::uuid
         RETURNING "id", "title", "doc_type", "current_content", "metadata", "version", "updated_at"
     `,
-        title || null,
+        cleanTitle,
         content ? JSON.stringify(content) : null,
         metadata ? JSON.stringify(metadata) : null,
         docId
     );
+
+    // Keep linked CloudVault Media document name synchronized on rename
+    if (cleanTitle) {
+        const meta = existing[0].metadata && typeof existing[0].metadata === 'object' ? existing[0].metadata : {};
+        const linkedMediaDocId = req.body.mediaDocId || meta.documentId;
+        if (linkedMediaDocId) {
+            const docType = String(existing[0].doc_type || '').toLowerCase();
+            const ext = docType === 'excel' ? 'xlsx' : docType === 'presentation' ? 'pptx' : 'docx';
+            await prisma.document.updateMany({
+                where: { id: linkedMediaDocId, schoolId: existing[0].school_id },
+                data: { name: `${cleanTitle}.${ext}`, updatedAt: new Date() }
+            }).catch(() => {});
+        }
+    }
 
     res.json({ success: true, data: { ...updated[0], version: Number(updated[0].version) || 1 } });
 }));

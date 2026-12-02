@@ -14,7 +14,7 @@ import {
 
 const HEADER_COL_W = 46;
 const HEADER_ROW_H = 26;
-const DEFAULT_COL_W = 112;
+const BLANK_FILTER_TOKEN = '__LAB_BLANK__';
 
 /**
  * Virtualized high-FPS spreadsheet grid with multi-row/column sticky Freeze Panes,
@@ -82,13 +82,16 @@ export default function SpreadsheetGrid({
     onRowHeaderClick,
     onColHeaderMouseDown,
     onColHeaderMouseEnter,
+    onColHeaderContextMenu,
     onRowHeaderMouseDown,
     onRowHeaderMouseEnter,
+    onRowHeaderContextMenu,
     onSelectAllGrid,
     onAppendColumns,
     onAppendRows,
     onApplyColFilter,
     onClearColFilter,
+    onSortColByIdx,
     evaluateCondStyle,
     childrenOverlay = null
 }) {
@@ -100,6 +103,7 @@ export default function SpreadsheetGrid({
     const [viewportSize, setViewportSize] = useState({ width: 1200, height: 680 });
     const [openFilterCol, setOpenFilterCol] = useState(null);
     const [filterSearch, setFilterSearch] = useState('');
+    const gridWrapperRef = useRef(null);
     const rafRef = useRef(null);
 
     useEffect(() => {
@@ -119,13 +123,25 @@ export default function SpreadsheetGrid({
 
     const handleScroll = useCallback((e) => {
         const el = e.currentTarget;
+        if (gridWrapperRef.current) {
+            gridWrapperRef.current.style.setProperty('--lab-scroll-x', `${el.scrollLeft / scale}px`);
+            gridWrapperRef.current.style.setProperty('--lab-scroll-y', `${el.scrollTop / scale}px`);
+        }
         if (rafRef.current) return;
         rafRef.current = requestAnimationFrame(() => {
             rafRef.current = null;
             setScrollTop(el.scrollTop);
             setScrollLeft(el.scrollLeft);
         });
-    }, []);
+    }, [scale]);
+
+    useEffect(() => {
+        const el = containerRef?.current;
+        if (el && gridWrapperRef.current) {
+            gridWrapperRef.current.style.setProperty('--lab-scroll-x', `${el.scrollLeft / scale}px`);
+            gridWrapperRef.current.style.setProperty('--lab-scroll-y', `${el.scrollTop / scale}px`);
+        }
+    }, [containerRef, scale]);
 
     useEffect(() => () => {
         if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -145,7 +161,7 @@ export default function SpreadsheetGrid({
                 for (const [colIdxStr, allowedVals] of filterEntries) {
                     const colL = colToLetter(Number(colIdxStr));
                     const raw = cells[`${colL}${r}`]?.val ?? '';
-                    const str = String(raw);
+                    const str = raw === '' || raw === null || raw === undefined ? BLANK_FILTER_TOKEN : String(raw);
                     if (!allowedVals.includes(str)) {
                         passes = false;
                         break;
@@ -253,20 +269,51 @@ export default function SpreadsheetGrid({
         const rStart = rowGeomMap[firstR];
         const rEnd = rowGeomMap[lastR];
 
-        const left = frozenColOffsets[firstC] !== undefined ? frozenColOffsets[firstC] + scrollLeft / scale : cStart.left;
-        const right = frozenColOffsets[lastC] !== undefined
-            ? frozenColOffsets[lastC] + cEnd.width + scrollLeft / scale
-            : cEnd.left + cEnd.width;
-        const top = frozenRowOffsets[firstR] !== undefined ? frozenRowOffsets[firstR] + scrollTop / scale : rStart.top;
-        const bottom = frozenRowOffsets[lastR] !== undefined
-            ? frozenRowOffsets[lastR] + rEnd.height + scrollTop / scale
-            : rEnd.top + rEnd.height;
+        const leftFrozen = frozenColOffsets[firstC] !== undefined;
+        const rightFrozen = frozenColOffsets[lastC] !== undefined;
+        const topFrozen = frozenRowOffsets[firstR] !== undefined;
+        const bottomFrozen = frozenRowOffsets[lastR] !== undefined;
+
+        const frozenLeftVal = leftFrozen ? frozenColOffsets[firstC] : cStart.left;
+        const frozenRightVal = rightFrozen ? frozenColOffsets[lastC] + cEnd.width : cEnd.left + cEnd.width;
+        const frozenTopVal = topFrozen ? frozenRowOffsets[firstR] : rStart.top;
+        const frozenBottomVal = bottomFrozen ? frozenRowOffsets[lastR] + rEnd.height : rEnd.top + rEnd.height;
+
+        const leftCss = leftFrozen ? `calc(${frozenLeftVal}px + var(--lab-scroll-x, 0px))` : `${cStart.left}px`;
+        const topCss = topFrozen ? `calc(${frozenTopVal}px + var(--lab-scroll-y, 0px))` : `${rStart.top}px`;
+
+        const widthCss = leftFrozen === rightFrozen
+            ? `${Math.max(4, frozenRightVal - frozenLeftVal)}px`
+            : `max(4px, calc(${cEnd.left + cEnd.width}px - (${frozenLeftVal}px + var(--lab-scroll-x, 0px))))`;
+
+        const heightCss = topFrozen === bottomFrozen
+            ? `${Math.max(4, frozenBottomVal - frozenTopVal)}px`
+            : `max(4px, calc(${rEnd.top + rEnd.height}px - (${frozenTopVal}px + var(--lab-scroll-y, 0px))))`;
+
+        const numericLeft = leftFrozen ? frozenLeftVal + scrollLeft / scale : cStart.left;
+        const numericRight = rightFrozen ? frozenRightVal + scrollLeft / scale : cEnd.left + cEnd.width;
+        const numericTop = topFrozen ? frozenTopVal + scrollTop / scale : rStart.top;
+        const numericBottom = bottomFrozen ? frozenBottomVal + scrollTop / scale : rEnd.top + rEnd.height;
+
+        const layerZIndex = (topFrozen && leftFrozen)
+            ? 27
+            : (topFrozen || leftFrozen)
+                ? 22
+                : 15;
+
+        const handleZIndex = (bottomFrozen || rightFrozen) ? 28 : 18;
 
         return {
-            left,
-            top,
-            width: Math.max(4, right - left),
-            height: Math.max(4, bottom - top)
+            left: numericLeft,
+            top: numericTop,
+            width: Math.max(4, numericRight - numericLeft),
+            height: Math.max(4, numericBottom - numericTop),
+            leftCss,
+            topCss,
+            widthCss,
+            heightCss,
+            layerZIndex,
+            handleZIndex
         };
     }, [colGeomMap, rowGeomMap, frozenColOffsets, frozenRowOffsets, scrollLeft, scrollTop, scale]);
 
@@ -528,20 +575,34 @@ export default function SpreadsheetGrid({
         return getRangePixelRect(p.col, p.col, p.row, p.row);
     }, [editingCell, isFormulaBarFocused, getRangePixelRect]);
 
-    // AutoFilter unique values
-    const filterColValues = useMemo(() => {
-        if (openFilterCol === null) return [];
+    // AutoFilter unique values (tracks both complete column set + filtered search set, including Blanks)
+    const { allFilterColValues, filterColValues } = useMemo(() => {
+        if (openFilterCol === null) return { allFilterColValues: [], filterColValues: [] };
         const colL = colToLetter(openFilterCol);
         const cells = activeSheet?.cells || {};
         const uniq = new Set();
-        for (let r = 2; r <= rowCount; r++) {
+        let hasBlank = false;
+        let maxDataRow = 2;
+        Object.keys(cells).forEach((k) => {
+            const p = parseCellCoord(k);
+            if (p && p.row > maxDataRow && cells[k]?.val !== undefined && cells[k]?.val !== null && cells[k]?.val !== '') {
+                maxDataRow = p.row;
+            }
+        });
+        for (let r = 2; r <= Math.min(rowCount, Math.max(maxDataRow, 2)); r++) {
             const v = cells[`${colL}${r}`]?.val;
-            if (v !== undefined && v !== null && v !== '') uniq.add(String(v));
+            if (v === undefined || v === null || v === '') {
+                hasBlank = true;
+            } else {
+                uniq.add(String(v));
+            }
         }
         const sorted = Array.from(uniq).sort((a, b) => a.localeCompare(b));
-        if (!filterSearch.trim()) return sorted;
+        if (hasBlank) sorted.push(BLANK_FILTER_TOKEN);
+        if (!filterSearch.trim()) return { allFilterColValues: sorted, filterColValues: sorted };
         const q = filterSearch.trim().toLowerCase();
-        return sorted.filter((s) => s.toLowerCase().includes(q));
+        const filtered = sorted.filter((s) => (s === BLANK_FILTER_TOKEN ? '(blanks)' : s.toLowerCase()).includes(q));
+        return { allFilterColValues: sorted, filterColValues: filtered };
     }, [openFilterCol, activeSheet?.cells, rowCount, filterSearch]);
 
     const cellsMap = activeSheet?.cells || {};
@@ -558,6 +619,7 @@ export default function SpreadsheetGrid({
             }`}
         >
             <div
+                ref={gridWrapperRef}
                 style={{
                     transform: scale !== 1 ? `scale(${scale})` : undefined,
                     transformOrigin: 'top left',
@@ -565,7 +627,7 @@ export default function SpreadsheetGrid({
                 }}
                 className="relative min-w-max"
             >
-                <table className="border-collapse table-fixed">
+                <table className="border-separate border-spacing-0 table-fixed">
                     <thead>
                         <tr>
                             <th
@@ -598,6 +660,7 @@ export default function SpreadsheetGrid({
                                 const w = getColWidth(cIdx);
                                 const isColHighlighted = selBounds ? (cIdx >= selBounds.minC && cIdx <= selBounds.maxC) : selectedParsed?.col === cIdx;
                                 const isFrozenC = frozenColOffsets[cIdx] !== undefined;
+                                const isFreezeColBoundary = freezeCols > 0 && cIdx === freezeCols - 1;
                                 const hasColFilter = Boolean(colFilters[cIdx]);
 
                                 return (
@@ -609,6 +672,9 @@ export default function SpreadsheetGrid({
                                             else onColHeaderClick?.(cIdx, e);
                                         }}
                                         onMouseEnter={() => onColHeaderMouseEnter?.(cIdx)}
+                                        onContextMenu={(e) => {
+                                            if (onColHeaderContextMenu) onColHeaderContextMenu(e, cIdx);
+                                        }}
                                         style={{
                                             width: `${w}px`,
                                             minWidth: `${w}px`,
@@ -616,13 +682,14 @@ export default function SpreadsheetGrid({
                                             position: 'sticky',
                                             top: 0,
                                             left: isFrozenC ? `${frozenColOffsets[cIdx]}px` : undefined,
-                                            zIndex: isFrozenC ? 35 : 30
+                                            zIndex: isFrozenC ? 35 : 30,
+                                            ...(isFreezeColBoundary ? { borderRight: `2px solid ${isDark ? '#475569' : '#94a3b8'}` } : {})
                                         }}
-                                        className={`relative border-b border-r text-[11px] font-semibold cursor-pointer select-none transition-colors ${
+                                        className={`relative box-border border-b border-r text-[11px] font-semibold cursor-pointer select-none transition-colors ${
                                             isColHighlighted
                                                 ? isDark
-                                                    ? 'bg-emerald-950/70 text-emerald-300 border-slate-700'
-                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                    ? 'bg-emerald-950/80 text-emerald-300 border-slate-700 border-b-2 border-b-emerald-400'
+                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300 border-b-2 border-b-emerald-600'
                                                 : isDark
                                                     ? 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
                                                     : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
@@ -655,50 +722,113 @@ export default function SpreadsheetGrid({
                                             <div
                                                 onMouseDown={(e) => e.stopPropagation()}
                                                 onClick={(e) => e.stopPropagation()}
-                                                className={`absolute left-0 top-full mt-1 w-52 rounded-xl border shadow-2xl p-2 z-50 text-left font-normal ${
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Escape') {
+                                                        e.stopPropagation();
+                                                        setOpenFilterCol(null);
+                                                    }
+                                                }}
+                                                className={`absolute ${cIdx > Math.max(4, visibleColIndices.length - 4) ? 'right-0' : 'left-0'} top-full mt-1 w-60 rounded-xl border shadow-2xl p-2.5 z-50 text-left font-normal ${
                                                     isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
                                                 }`}
                                             >
+                                                {/* Quick Column Sort Actions */}
+                                                {onSortColByIdx && canEdit && (
+                                                    <div className="grid grid-cols-2 gap-1 mb-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onSortColByIdx(cIdx, 'asc')}
+                                                            className={`px-2 py-1 rounded text-[11px] font-medium text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
+                                                        >
+                                                            Sort A → Z
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onSortColByIdx(cIdx, 'desc')}
+                                                            className={`px-2 py-1 rounded text-[11px] font-medium text-left ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}
+                                                        >
+                                                            Sort Z → A
+                                                        </button>
+                                                    </div>
+                                                )}
+
+                                                {/* Filter Value Search */}
                                                 <input
                                                     type="text"
                                                     value={filterSearch}
                                                     onChange={(e) => setFilterSearch(e.target.value)}
                                                     placeholder="Search values..."
-                                                    className={`w-full px-2 py-1 rounded border text-[11px] mb-1.5 ${
+                                                    className={`w-full px-2 py-1 rounded border text-[11px] mb-1.5 focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
                                                         isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300'
                                                     }`}
                                                 />
-                                                <div className="max-h-36 overflow-y-auto space-y-1 text-[11px]">
+
+                                                {/* Select All / Clear Checklist Links (keep dropdown open) */}
+                                                <div className="flex items-center justify-between text-[10px] mb-1.5 px-0.5">
+                                                    <div className="flex items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (filterSearch.trim()) {
+                                                                    const base = Array.isArray(colFilters[cIdx]) ? colFilters[cIdx] : [];
+                                                                    onApplyColFilter?.(cIdx, Array.from(new Set([...base, ...filterColValues])));
+                                                                } else {
+                                                                    onClearColFilter?.(cIdx);
+                                                                }
+                                                            }}
+                                                            className="text-emerald-500 font-semibold hover:underline"
+                                                        >
+                                                            Select All
+                                                        </button>
+                                                        <span className="opacity-30">•</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onApplyColFilter?.(cIdx, [])}
+                                                            className="text-sky-500 font-semibold hover:underline"
+                                                        >
+                                                            Clear
+                                                        </button>
+                                                    </div>
+                                                    <span className="opacity-55 font-mono">
+                                                        {(Array.isArray(colFilters[cIdx]) ? colFilters[cIdx].length : allFilterColValues.length)}/{allFilterColValues.length}
+                                                    </span>
+                                                </div>
+
+                                                <div className="max-h-40 overflow-y-auto space-y-1 text-[11px] pr-0.5">
                                                     {filterColValues.length === 0 ? (
-                                                        <div className="opacity-60 py-1">No non-empty values</div>
+                                                        <div className="opacity-60 py-2 text-center">No matching values</div>
                                                     ) : (
                                                         filterColValues.map((val) => {
-                                                            const checked = !colFilters[cIdx] || colFilters[cIdx].includes(val);
+                                                            const checked = !Array.isArray(colFilters[cIdx]) || colFilters[cIdx].includes(val);
+                                                            const labelText = val === BLANK_FILTER_TOKEN ? '(Blanks)' : val;
                                                             return (
-                                                                <label key={val} className="flex items-center gap-1.5 cursor-pointer truncate">
+                                                                <label key={val} className="flex items-center gap-1.5 cursor-pointer py-0.5 px-1 rounded hover:bg-slate-500/10 truncate">
                                                                     <input
                                                                         type="checkbox"
                                                                         checked={checked}
                                                                         onChange={(e) => {
-                                                                            const base = colFilters[cIdx] ? [...colFilters[cIdx]] : [...filterColValues];
+                                                                            const base = Array.isArray(colFilters[cIdx]) ? [...colFilters[cIdx]] : [...allFilterColValues];
                                                                             const next = e.target.checked
                                                                                 ? Array.from(new Set([...base, val]))
                                                                                 : base.filter((x) => x !== val);
                                                                             onApplyColFilter?.(cIdx, next);
                                                                         }}
                                                                     />
-                                                                    <span className="truncate">{val}</span>
+                                                                    <span className={`truncate ${val === BLANK_FILTER_TOKEN ? 'italic opacity-75' : ''}`}>
+                                                                        {labelText}
+                                                                    </span>
                                                                 </label>
                                                             );
                                                         })
                                                     )}
                                                 </div>
-                                                <div className="flex items-center justify-between pt-2 mt-1.5 border-t border-slate-200 dark:border-slate-800">
+                                                <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-200 dark:border-slate-800">
                                                     <button
                                                         type="button"
                                                         onClick={() => {
+                                                            // Clears the column filter & resets selection WITHOUT closing the dropdown
                                                             onClearColFilter?.(cIdx);
-                                                            setOpenFilterCol(null);
+                                                            setFilterSearch('');
                                                         }}
                                                         className="text-[10px] text-rose-500 font-semibold hover:underline"
                                                     >
@@ -707,7 +837,7 @@ export default function SpreadsheetGrid({
                                                     <button
                                                         type="button"
                                                         onClick={() => setOpenFilterCol(null)}
-                                                        className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-semibold"
+                                                        className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold"
                                                     >
                                                         Done
                                                     </button>
@@ -768,19 +898,26 @@ export default function SpreadsheetGrid({
                             </tr>
                         )}
 
-                        {activeRows.map((rNum) => {
+                        {activeRows.map((rNum, rIdxInRender) => {
                             const h = getRowHeight(rNum);
                             const isRowHighlighted = selBounds ? (rNum >= selBounds.minR && rNum <= selBounds.maxR) : selectedParsed?.row === rNum;
                             const isFrozenR = frozenRowOffsets[rNum] !== undefined;
+                            const isFreezeRowBoundary = freezeRows > 0 && rNum === freezeRows;
+                            const isFirstVisRow = visibleRowNumbers[0] === rNum;
+                            const prevVisRow = rIdxInRender > 0 ? activeRows[rIdxInRender - 1] : null;
 
                             return (
                                 <tr key={rNum} style={{ height: `${h}px` }}>
                                     <th
+                                        data-row-num={rNum}
                                         onMouseDown={(e) => {
                                             if (onRowHeaderMouseDown) onRowHeaderMouseDown(rNum, e);
                                             else onRowHeaderClick?.(rNum, e);
                                         }}
                                         onMouseEnter={() => onRowHeaderMouseEnter?.(rNum)}
+                                        onContextMenu={(e) => {
+                                            if (onRowHeaderContextMenu) onRowHeaderContextMenu(e, rNum);
+                                        }}
                                         style={{
                                             width: `${HEADER_COL_W}px`,
                                             minWidth: `${HEADER_COL_W}px`,
@@ -788,13 +925,14 @@ export default function SpreadsheetGrid({
                                             position: 'sticky',
                                             left: 0,
                                             top: isFrozenR ? `${frozenRowOffsets[rNum]}px` : undefined,
-                                            zIndex: isFrozenR ? 26 : 20
+                                            zIndex: isFrozenR ? 26 : 20,
+                                            ...(isFreezeRowBoundary ? { borderBottom: `2px solid ${isDark ? '#475569' : '#94a3b8'}` } : {})
                                         }}
-                                        className={`relative border-b border-r text-[11px] font-medium cursor-pointer select-none transition-colors ${
+                                        className={`relative box-border border-b border-r text-[11px] font-medium cursor-pointer select-none transition-colors ${
                                             isRowHighlighted
                                                 ? isDark
-                                                    ? 'bg-emerald-950/70 text-emerald-300 border-slate-700'
-                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                                    ? 'bg-emerald-950/80 text-emerald-300 border-slate-700 border-r-2 border-r-emerald-400'
+                                                    : 'bg-emerald-100 text-emerald-800 border-emerald-300 border-r-2 border-r-emerald-600'
                                                 : isDark
                                                     ? 'bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800'
                                                     : 'bg-slate-100 text-slate-500 border-slate-300 hover:bg-slate-200'
@@ -821,7 +959,7 @@ export default function SpreadsheetGrid({
                                         <td style={{ width: `${leftSpacerWidth}px`, minWidth: `${leftSpacerWidth}px`, padding: 0, border: 0 }} />
                                     )}
 
-                                    {activeCols.map((cIdx) => {
+                                    {activeCols.map((cIdx, cIdxInRender) => {
                                         const colL = colToLetter(cIdx);
                                         const coord = `${colL}${rNum}`;
                                         const cellData = cellsMap[coord];
@@ -836,6 +974,17 @@ export default function SpreadsheetGrid({
                                         const commentCount = commentCountsMap[coord] || 0;
                                         const valRule = validationRules[coord];
                                         const valList = valRule?.type === 'list' ? valRule.items : null;
+
+                                        const isFirstVisCol = visibleColIndices[0] === cIdx;
+                                        const prevVisCol = cIdxInRender > 0 ? activeCols[cIdxInRender - 1] : null;
+                                        const aboveCell = prevVisRow ? cellsMap[`${colL}${prevVisRow}`] : null;
+                                        const leftCell = prevVisCol !== null ? cellsMap[`${colToLetter(prevVisCol)}${rNum}`] : null;
+                                        const topStroke = cellData?.borders?.top;
+                                        const aboveBottom = aboveCell?.borders?.bottom || (aboveCell?.borderAll ? '1px solid #64748b' : undefined);
+                                        const showTopOverlay = Boolean(topStroke) && (!aboveBottom || aboveBottom !== topStroke);
+                                        const leftStroke = cellData?.borders?.left;
+                                        const leftRight = leftCell?.borders?.right || (leftCell?.borderAll ? '1px solid #64748b' : undefined);
+                                        const showLeftOverlay = Boolean(leftStroke) && (!leftRight || leftRight !== leftStroke);
 
                                         return (
                                             <GridCell
@@ -862,6 +1011,12 @@ export default function SpreadsheetGrid({
                                                 isColSelected={selBounds ? (cIdx >= selBounds.minC && cIdx <= selBounds.maxC) : selectedParsed?.col === cIdx}
                                                 frozenLeftPx={frozenColOffsets[cIdx] !== undefined ? frozenColOffsets[cIdx] : null}
                                                 frozenTopPx={frozenRowOffsets[rNum] !== undefined ? frozenRowOffsets[rNum] : null}
+                                                isFirstVisibleRow={isFirstVisRow}
+                                                isFirstVisibleCol={isFirstVisCol}
+                                                isFreezeRowEdge={isFreezeRowBoundary}
+                                                isFreezeColEdge={freezeCols > 0 && cIdx === freezeCols - 1}
+                                                showTopBorderOverlay={showTopOverlay}
+                                                showLeftBorderOverlay={showLeftOverlay}
                                                 validationList={valList}
                                                 widthPx={getColWidth(cIdx)}
                                                 heightPx={h}
@@ -903,12 +1058,12 @@ export default function SpreadsheetGrid({
                         data-overlay="clipboard-marching-ants"
                         style={{
                             position: 'absolute',
-                            left: `${clipboardRect.left}px`,
-                            top: `${clipboardRect.top}px`,
-                            width: `${clipboardRect.width}px`,
-                            height: `${clipboardRect.height}px`,
+                            left: clipboardRect.leftCss || `${clipboardRect.left}px`,
+                            top: clipboardRect.topCss || `${clipboardRect.top}px`,
+                            width: clipboardRect.widthCss || `${clipboardRect.width}px`,
+                            height: clipboardRect.heightCss || `${clipboardRect.height}px`,
                             backgroundColor: clipboardRange?.isCut ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.06)',
-                            zIndex: 24,
+                            zIndex: clipboardRect.layerZIndex ? Math.min(28, clipboardRect.layerZIndex + 1) : 16,
                             pointerEvents: 'none'
                         }}
                     >
@@ -916,8 +1071,8 @@ export default function SpreadsheetGrid({
                             <rect
                                 x="1"
                                 y="1"
-                                width={Math.max(1, clipboardRect.width - 2)}
-                                height={Math.max(1, clipboardRect.height - 2)}
+                                width="100%"
+                                height="100%"
                                 fill="none"
                                 stroke={clipboardRange?.isCut ? '#f59e0b' : '#10b981'}
                                 strokeWidth="2"
@@ -933,13 +1088,13 @@ export default function SpreadsheetGrid({
                         data-overlay="autofill-preview"
                         style={{
                             position: 'absolute',
-                            left: `${fillPreviewRect.left}px`,
-                            top: `${fillPreviewRect.top}px`,
-                            width: `${fillPreviewRect.width}px`,
-                            height: `${fillPreviewRect.height}px`,
+                            left: fillPreviewRect.leftCss || `${fillPreviewRect.left}px`,
+                            top: fillPreviewRect.topCss || `${fillPreviewRect.top}px`,
+                            width: fillPreviewRect.widthCss || `${fillPreviewRect.width}px`,
+                            height: fillPreviewRect.heightCss || `${fillPreviewRect.height}px`,
                             border: '2px dashed #10b981',
                             backgroundColor: 'rgba(16, 185, 129, 0.06)',
-                            zIndex: 25,
+                            zIndex: fillPreviewRect.layerZIndex ? Math.min(28, fillPreviewRect.layerZIndex + 1) : 16,
                             pointerEvents: 'none'
                         }}
                     >
@@ -957,13 +1112,12 @@ export default function SpreadsheetGrid({
                         data-overlay="selection-perimeter"
                         style={{
                             position: 'absolute',
-                            left: `${selRect.left}px`,
-                            top: `${selRect.top}px`,
-                            width: `${selRect.width}px`,
-                            height: `${selRect.height}px`,
+                            left: selRect.leftCss || `${selRect.left}px`,
+                            top: selRect.topCss || `${selRect.top}px`,
+                            width: selRect.widthCss || `${selRect.width}px`,
+                            height: selRect.heightCss || `${selRect.height}px`,
                             border: '2px solid #10b981',
-                            boxShadow: 'inset 0 0 0 1px rgba(16, 185, 129, 0.15)',
-                            zIndex: 23,
+                            zIndex: selRect.layerZIndex || 15,
                             pointerEvents: 'none'
                         }}
                     >
@@ -981,7 +1135,7 @@ export default function SpreadsheetGrid({
                                 }}
                                 title="Drag to auto-fill series • Double-click to fill down • Hold Alt to toggle sequence"
                                 className="absolute -right-[7px] -bottom-[7px] w-[14px] h-[14px] flex items-center justify-center cursor-crosshair group"
-                                style={{ pointerEvents: 'auto', zIndex: 27 }}
+                                style={{ pointerEvents: 'auto', zIndex: selRect.handleZIndex || 18 }}
                             >
                                 <span className="w-[9px] h-[9px] bg-emerald-600 border-2 border-white rounded-[2px] shadow-sm group-hover:scale-125 transition-transform" />
                             </div>
@@ -998,12 +1152,12 @@ export default function SpreadsheetGrid({
                             data-overlay="formula-arg-rect"
                             style={{
                                 position: 'absolute',
-                                left: `${ov.rect.left}px`,
-                                top: `${ov.rect.top}px`,
-                                width: `${ov.rect.width}px`,
-                                height: `${ov.rect.height}px`,
+                                left: ov.rect.leftCss || `${ov.rect.left}px`,
+                                top: ov.rect.topCss || `${ov.rect.top}px`,
+                                width: ov.rect.widthCss || `${ov.rect.width}px`,
+                                height: ov.rect.heightCss || `${ov.rect.height}px`,
                                 backgroundColor: ov.color?.bg || 'rgba(37, 99, 235, 0.12)',
-                                zIndex: 26,
+                                zIndex: ov.rect.layerZIndex ? Math.min(28, ov.rect.layerZIndex + 1) : 16,
                                 pointerEvents: 'none'
                             }}
                         >
@@ -1011,8 +1165,8 @@ export default function SpreadsheetGrid({
                                 <rect
                                     x="1"
                                     y="1"
-                                    width={Math.max(1, ov.rect.width - 2)}
-                                    height={Math.max(1, ov.rect.height - 2)}
+                                    width="100%"
+                                    height="100%"
                                     fill="none"
                                     stroke={ov.color?.border || '#2563eb'}
                                     strokeWidth="2"
@@ -1041,8 +1195,8 @@ export default function SpreadsheetGrid({
                         }}
                         style={{
                             position: 'absolute',
-                            left: `${editCellAnchorRect.left}px`,
-                            top: `${editCellAnchorRect.top + editCellAnchorRect.height + 4}px`,
+                            left: editCellAnchorRect.leftCss || `${editCellAnchorRect.left}px`,
+                            top: `calc(${editCellAnchorRect.topCss || `${editCellAnchorRect.top}px`} + ${editCellAnchorRect.height}px + 4px)`,
                             zIndex: 45
                         }}
                     >

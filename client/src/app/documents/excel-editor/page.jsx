@@ -39,6 +39,7 @@ import SheetTabsFooter from './components/SheetTabsFooter';
 import CommentsDrawer from './components/CommentsDrawer';
 import ChartInspectorDrawer from './components/ChartInspectorDrawer';
 import SheetModals from './components/SheetModals';
+import FloatingCellToolbar from './components/FloatingCellToolbar';
 
 import {
     colToLetter,
@@ -47,6 +48,9 @@ import {
     extractFormulaReferences,
     adjustFormulaReferences,
     shiftFormulaForStructuralEdit,
+    resolveMergeAnchor,
+    applyStructuralRowEdit,
+    applyStructuralColEdit,
     normalizeHiddenIndices,
     cloneSheetsShallow,
     cycleFormulaAbsoluteRef,
@@ -60,7 +64,9 @@ import {
     formatSheetQualifiedRef,
     upsertFormulaRefAtCursor,
     buildAutoFillEntries,
-    buildRangeBordersPatch
+    buildRangeBordersPatch,
+    parseTypedCellInput,
+    buildXlsxWorkbookFromSheets
 } from './utils/sheetHelpers';
 
 const TAB_STORAGE_KEY = 'labsheets_open_workbooks_v2';
@@ -247,6 +253,7 @@ function LabSheetsWorkspaceInner() {
     const [showNamedRanges, setShowNamedRanges] = useState(false);
     const [showRemoveDuplicates, setShowRemoveDuplicates] = useState(false);
     const [showSplitText, setShowSplitText] = useState(false);
+    const [showDataEntryForm, setShowDataEntryForm] = useState(false);
     const [showSchoolData, setShowSchoolData] = useState(false);
     const [schoolDataLoading, setSchoolDataLoading] = useState(false);
     const [showRevisions, setShowRevisions] = useState(false);
@@ -711,20 +718,18 @@ function LabSheetsWorkspaceInner() {
         }
 
         if (ok && !(trimmed === '' && !targetSheet?.cells?.[coord])) {
-            if (trimmed.startsWith('=')) {
-                commitCellChanges({ [coord]: { formula: trimmed } }, { sheetIdx: sheetIndex });
-            } else {
-                const numVal = trimmed !== '' && !isNaN(Number(trimmed)) ? Number(trimmed) : trimmed;
-                if (trimmed === '') {
-                    const existing = targetSheet?.cells?.[coord];
-                    if (existing) {
-                        const cleared = { ...existing, val: '' };
-                        delete cleared.formula;
-                        commitCellChanges({ [coord]: cleared }, { sheetIdx: sheetIndex });
-                    }
-                } else {
-                    commitCellChanges({ [coord]: { val: numVal } }, { sheetIdx: sheetIndex });
+            const parsed = parseTypedCellInput(trimmed, targetSheet?.cells?.[coord]);
+            if (parsed.cleared) {
+                const existing = targetSheet?.cells?.[coord];
+                if (existing) {
+                    const cleared = { ...existing, val: '', textPrefixQuote: false };
+                    delete cleared.formula;
+                    commitCellChanges({ [coord]: cleared }, { sheetIdx: sheetIndex });
                 }
+            } else if (parsed.formula) {
+                commitCellChanges({ [coord]: { formula: parsed.formula, textPrefixQuote: false } }, { sheetIdx: sheetIndex });
+            } else {
+                commitCellChanges({ [coord]: parsed }, { sheetIdx: sheetIndex });
             }
         }
 
@@ -737,11 +742,12 @@ function LabSheetsWorkspaceInner() {
         return ok;
     }, [collab, commitCellChanges, sheets, activeSheetIndex, updateTab]);
 
-    const startEditingCell = useCallback((coord, seedValue = null, modeOverride = null) => {
+    const startEditingCell = useCallback((rawCoord, seedValue = null, modeOverride = null) => {
         if (!canEdit) {
             toast('View-only mode. Click "Make a Copy" to edit.', { icon: '🔒' });
             return;
         }
+        const coord = resolveMergeAnchor(activeSheet?.cells || {}, rawCoord);
         const sheetName = activeSheet?.name || 'Sheet1';
         const lock = collab.editingLocks[`${sheetName}::${coord}`];
         if (lock) {
@@ -750,7 +756,11 @@ function LabSheetsWorkspaceInner() {
         }
 
         const existing = activeSheet?.cells?.[coord];
-        const existingExpr = existing?.formula ? String(existing.formula) : (existing?.val !== undefined && existing?.val !== null ? String(existing.val) : '');
+        const existingExpr = existing?.formula
+            ? String(existing.formula)
+            : (existing?.val !== undefined && existing?.val !== null
+                ? `${existing?.textPrefixQuote ? "'" : ''}${existing.val}`
+                : '');
         const initialVal = seedValue !== null ? String(seedValue) : existingExpr;
 
         editModeKindRef.current = modeOverride || (seedValue !== null ? 'type' : 'f2');
@@ -771,7 +781,18 @@ function LabSheetsWorkspaceInner() {
         setEditCaretPos(initialVal.length);
         setInlineSugIdx(0);
         setSelectedCell(coord);
-        setSelectionRange({ start: coord, end: coord });
+        // Preserve multi-cell selection if Ctrl+Enter / range editing starts from existing active anchor inside selection
+        setSelectionRange((prev) => {
+            const a = parseCellCoord(prev?.start);
+            const b = parseCellCoord(prev?.end);
+            const curP = parseCellCoord(coord);
+            if (a && b && curP && (a.col !== b.col || a.row !== b.row)) {
+                const inside = curP.col >= Math.min(a.col, b.col) && curP.col <= Math.max(a.col, b.col)
+                    && curP.row >= Math.min(a.row, b.row) && curP.row <= Math.max(a.row, b.row);
+                if (inside) return prev;
+            }
+            return { start: coord, end: coord };
+        });
         setEditingSheetIndex(activeSheetIndex);
         setEditingCell(coord);
         setLiveEditValue(initialVal);
@@ -817,24 +838,57 @@ function LabSheetsWorkspaceInner() {
         });
     }, [handleEditDraftChange]);
 
-    const moveSelection = useCallback((direction, baseCoordOverride = null) => {
+    const moveSelection = useCallback((direction, baseCoordOverride = null, { preserveSelectionRange = false } = {}) => {
         const parsed = parseCellCoord(baseCoordOverride || selectedCell) || { col: 0, row: 1 };
+        const a = parseCellCoord(selectionRange?.start);
+        const b = parseCellCoord(selectionRange?.end);
+        const hasMulti = preserveSelectionRange && a && b && (a.col !== b.col || a.row !== b.row);
+
         let nextCol = parsed.col;
         let nextRow = parsed.row;
+
+        if (hasMulti) {
+            const minC = Math.min(a.col, b.col);
+            const maxC = Math.max(a.col, b.col);
+            const minR = Math.min(a.row, b.row);
+            const maxR = Math.max(a.row, b.row);
+            const area = (maxC - minC + 1) * (maxR - minR + 1);
+            // If small/medium multi-cell range is selected, wrap Tab/Enter cleanly inside selection like Excel
+            if (area <= 2500) {
+                if (direction === 'down') {
+                    if (nextRow < maxR) nextRow++;
+                    else { nextRow = minR; nextCol = nextCol < maxC ? nextCol + 1 : minC; }
+                } else if (direction === 'up') {
+                    if (nextRow > minR) nextRow--;
+                    else { nextRow = maxR; nextCol = nextCol > minC ? nextCol - 1 : maxC; }
+                } else if (direction === 'right') {
+                    if (nextCol < maxC) nextCol++;
+                    else { nextCol = minC; nextRow = nextRow < maxR ? nextRow + 1 : minR; }
+                } else if (direction === 'left') {
+                    if (nextCol > minC) nextCol--;
+                    else { nextCol = maxC; nextRow = nextRow > minR ? nextRow - 1 : maxR; }
+                }
+                const nextCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(nextCol)}${nextRow}`);
+                setSelectedCell(nextCoord);
+                collab.emitCursorMove(activeSheet?.name || 'Sheet1', nextCoord, null);
+                return;
+            }
+        }
+
         if (direction === 'down') nextRow = Math.min(rowCount, parsed.row + 1);
         else if (direction === 'up') nextRow = Math.max(1, parsed.row - 1);
         else if (direction === 'right') nextCol = Math.min(colCount - 1, parsed.col + 1);
         else if (direction === 'left') nextCol = Math.max(0, parsed.col - 1);
-        const nextCoord = `${colToLetter(nextCol)}${nextRow}`;
+        const nextCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(nextCol)}${nextRow}`);
         setSelectedCell(nextCoord);
         setSelectionRange({ start: nextCoord, end: nextCoord });
         collab.emitCursorMove(activeSheet?.name || 'Sheet1', nextCoord, null);
-    }, [selectedCell, rowCount, colCount, collab, activeSheet?.name]);
+    }, [selectedCell, selectionRange?.start, selectionRange?.end, rowCount, colCount, collab, activeSheet?.name, activeSheet?.cells]);
 
-    const handleCommitInlineEdit = useCallback((moveDir = null) => {
+    const handleCommitInlineEdit = useCallback((moveDir = null, { preserveSelectionRange = false } = {}) => {
         const originCoord = formulaPointOriginRef.current?.coord || liveEditRef.current.coord;
         commitPendingEditIfAny();
-        if (moveDir) moveSelection(moveDir, originCoord);
+        if (moveDir) moveSelection(moveDir, originCoord, { preserveSelectionRange });
         focusGridContainer();
     }, [commitPendingEditIfAny, moveSelection, focusGridContainer]);
 
@@ -862,6 +916,59 @@ function LabSheetsWorkspaceInner() {
         }
         focusGridContainer();
     }, [collab, sheets, activeSheetIndex, updateTab, focusGridContainer]);
+
+    const handleFillSelectionWithCurrentDraft = useCallback(() => {
+        if (!canEdit) return;
+        const originCoord = liveEditRef.current?.coord || selectedCell;
+        const rawDraft = liveEditRef.current?.isEditing ? liveEditRef.current.value : formulaInput;
+        const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
+        // Cancel edit mode cleanly before applying bulk fill
+        if (liveEditRef.current?.isEditing) {
+            liveEditRef.current.isEditing = false;
+            liveEditRef.current.coord = null;
+            setEditingCell(null);
+            setInlineSugIdx(0);
+            focusSourceRef.current = 'grid';
+            collab.emitCellEditing(sheets[sIdx]?.name || 'Sheet1', originCoord, false);
+        }
+        const bounds = getSelectionBounds();
+        const originP = parseCellCoord(originCoord);
+        if (!originP) return;
+        const targetBounds = bounds || { minC: originP.col, maxC: originP.col, minR: originP.row, maxR: originP.row };
+        const area = (targetBounds.maxC - targetBounds.minC + 1) * (targetBounds.maxR - targetBounds.minR + 1);
+        if (area > 5000) {
+            toast.error('Select 5,000 or fewer cells for bulk Ctrl+Enter fill');
+            return;
+        }
+        const cells = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells || {};
+        const patch = {};
+        for (let r = targetBounds.minR; r <= targetBounds.maxR; r++) {
+            for (let c = targetBounds.minC; c <= targetBounds.maxC; c++) {
+                const dst = `${colToLetter(c)}${r}`;
+                if (String(rawDraft ?? '').startsWith('=')) {
+                    patch[dst] = {
+                        formula: adjustFormulaReferences(String(rawDraft), c - originP.col, r - originP.row),
+                        textPrefixQuote: false
+                    };
+                } else {
+                    const parsed = parseTypedCellInput(rawDraft, cells[dst]);
+                    if (parsed.cleared) {
+                        if (cells[dst]) {
+                            const cleared = { ...cells[dst], val: '', textPrefixQuote: false };
+                            delete cleared.formula;
+                            patch[dst] = cleared;
+                        }
+                    } else {
+                        patch[dst] = parsed;
+                    }
+                }
+            }
+        }
+        if (Object.keys(patch).length > 0) {
+            commitCellChanges(patch, { sheetIdx: sIdx });
+        }
+        focusGridContainer();
+    }, [canEdit, selectedCell, formulaInput, activeSheetIndex, collab, sheets, getSelectionBounds, commitCellChanges, focusGridContainer]);
 
     const handleInlineInputKeyDown = useCallback((e) => {
         if (typeof e.currentTarget?.selectionStart === 'number') {
@@ -892,16 +999,65 @@ function LabSheetsWorkspaceInner() {
             }
         }
 
+        // Ctrl/Cmd + ; inserts date (or Shift+Time) right at caret inside cell editor
+        if ((e.metaKey || e.ctrlKey) && e.key === ';') {
+            e.preventDefault();
+            e.stopPropagation();
+            const stamp = e.shiftKey ? new Date().toTimeString().slice(0, 5) : new Date().toISOString().slice(0, 10);
+            const start = editCaretPosRef.current ?? curVal.length;
+            const end = e.currentTarget?.selectionEnd ?? start;
+            const nextVal = `${curVal.slice(0, start)}${stamp}${curVal.slice(end)}`;
+            const nextPos = start + stamp.length;
+            handleEditDraftChange(nextVal, nextPos);
+            requestAnimationFrame(() => {
+                try { cellInputRef.current?.setSelectionRange(nextPos, nextPos); } catch {}
+            });
+            return;
+        }
+
+        // In-column AutoComplete match on Tab for non-formula plain text entries
+        if (e.key === 'Tab' && !curVal.startsWith('=') && curVal.trim().length >= 2) {
+            const p = parseCellCoord(liveEditRef.current?.coord || selectedCell);
+            if (p) {
+                const colL = colToLetter(p.col);
+                const lower = curVal.toLowerCase();
+                const cells = activeSheet?.cells || {};
+                for (let r = 1; r <= Math.min(rowCount, 400); r++) {
+                    if (r === p.row) continue;
+                    const cand = cells[`${colL}${r}`]?.val;
+                    if (typeof cand === 'string' && cand.toLowerCase().startsWith(lower) && cand !== curVal) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleEditDraftChange(cand, cand.length);
+                        requestAnimationFrame(() => handleCommitInlineEdit(e.shiftKey ? 'left' : 'right', { preserveSelectionRange: true }));
+                        return;
+                    }
+                }
+            }
+        }
+
         if (e.key === 'Tab') {
             e.preventDefault();
             e.stopPropagation();
-            handleCommitInlineEdit(e.shiftKey ? 'left' : 'right');
+            handleCommitInlineEdit(e.shiftKey ? 'left' : 'right', { preserveSelectionRange: true });
             return;
         }
         if (e.key === 'Enter') {
+            if (e.altKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                handleInsertNewlineInEdit();
+                return;
+            }
+            if (e.metaKey || e.ctrlKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                handleFillSelectionWithCurrentDraft();
+                return;
+            }
             e.preventDefault();
             e.stopPropagation();
-            handleCommitInlineEdit(e.shiftKey ? 'up' : 'down');
+            handleCommitInlineEdit(e.shiftKey ? 'up' : 'down', { preserveSelectionRange: true });
             return;
         }
         if (e.key === 'Escape') {
@@ -919,14 +1075,22 @@ function LabSheetsWorkspaceInner() {
         if (e.key === 'F4') {
             e.preventDefault();
             e.stopPropagation();
-            const cycled = cycleFormulaAbsoluteRef(curVal);
-            handleEditDraftChange(cycled, cycled.length);
+            const res = cycleFormulaAbsoluteRef(curVal, editCaretPosRef.current ?? curVal.length);
+            const nextFormula = typeof res === 'object' ? res.formula : res;
+            const nextCaret = typeof res === 'object' ? res.caretPos : String(nextFormula).length;
+            handleEditDraftChange(nextFormula, nextCaret);
+            requestAnimationFrame(() => {
+                try { cellInputRef.current?.setSelectionRange(nextCaret, nextCaret); } catch {}
+            });
             return;
         }
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            e.stopPropagation();
-            handleCommitInlineEdit(e.key === 'ArrowUp' ? 'up' : 'down');
+            const hasNewline = curVal.includes('\n');
+            if (!hasNewline || editModeKindRef.current === 'type') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleCommitInlineEdit(e.key === 'ArrowUp' ? 'up' : 'down');
+            }
             return;
         }
         if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && editModeKindRef.current === 'type') {
@@ -934,34 +1098,90 @@ function LabSheetsWorkspaceInner() {
             e.stopPropagation();
             handleCommitInlineEdit(e.key === 'ArrowLeft' ? 'left' : 'right');
         }
-    }, [isFormulaBarFocused, inlineSugIdx, handleSelectInlineSuggestion, handleCommitInlineEdit, handleCancelInlineEdit, handleEditDraftChange]);
+    }, [
+        isFormulaBarFocused, inlineSugIdx, handleSelectInlineSuggestion, selectedCell,
+        activeSheet?.cells, rowCount, handleCommitInlineEdit, handleInsertNewlineInEdit,
+        handleFillSelectionWithCurrentDraft, handleCancelInlineEdit, handleEditDraftChange
+    ]);
 
     // =========================================================================
     // CELL & GRID INTERACTIONS
     // =========================================================================
-    const getSelectedCoordsList = useCallback(() => {
+    const getSelectionBounds = useCallback(() => {
         const a = parseCellCoord(selectionRange?.start || selectedCell);
         const b = parseCellCoord(selectionRange?.end || selectedCell);
-        if (!a || !b) return [selectedCell];
+        if (!a || !b) return null;
+        return {
+            minC: Math.min(a.col, b.col),
+            maxC: Math.max(a.col, b.col),
+            minR: Math.min(a.row, b.row),
+            maxR: Math.max(a.row, b.row)
+        };
+    }, [selectionRange, selectedCell]);
+
+    const getSelectedCoordsList = useCallback(() => {
+        const bounds = getSelectionBounds();
+        if (!bounds) return [selectedCell];
         const coords = [];
-        for (let r = Math.min(a.row, b.row); r <= Math.max(a.row, b.row); r++) {
-            for (let c = Math.min(a.col, b.col); c <= Math.max(a.col, b.col); c++) {
+        for (let r = bounds.minR; r <= bounds.maxR; r++) {
+            for (let c = bounds.minC; c <= bounds.maxC; c++) {
                 coords.push(`${colToLetter(c)}${r}`);
             }
         }
         return coords;
-    }, [selectionRange, selectedCell]);
+    }, [getSelectionBounds, selectedCell]);
+
+    const getPopulatedSelectedCoordsList = useCallback(() => {
+        const bounds = getSelectionBounds();
+        if (!bounds) return [selectedCell];
+        const area = (bounds.maxC - bounds.minC + 1) * (bounds.maxR - bounds.minR + 1);
+        if (area <= 800) {
+            return getSelectedCoordsList();
+        }
+        const cells = activeSheet?.cells || {};
+        const matched = [];
+        Object.keys(cells).forEach((k) => {
+            const p = parseCellCoord(k);
+            if (p && p.col >= bounds.minC && p.col <= bounds.maxC && p.row >= bounds.minR && p.row <= bounds.maxR) {
+                matched.push(k);
+            }
+        });
+        return matched;
+    }, [getSelectionBounds, selectedCell, getSelectedCoordsList, activeSheet?.cells]);
 
     const applyCellStyleToSelection = useCallback((stylePatch) => {
         if (!canEdit) return;
         commitPendingEditIfAny();
-        const coords = getSelectedCoordsList();
+        const bounds = getSelectionBounds();
+        if (!bounds) return;
+        const area = (bounds.maxC - bounds.minC + 1) * (bounds.maxR - bounds.minR + 1);
         const updates = {};
-        coords.forEach((c) => {
-            updates[c] = { ...(activeSheet?.cells?.[c] || {}), ...stylePatch };
-        });
+        if (area <= 2500) {
+            for (let r = bounds.minR; r <= bounds.maxR; r++) {
+                for (let c = bounds.minC; c <= bounds.maxC; c++) {
+                    const coord = `${colToLetter(c)}${r}`;
+                    updates[coord] = { ...(activeSheet?.cells?.[coord] || {}), ...stylePatch };
+                }
+            }
+        } else {
+            // For massive whole-sheet / whole-column styling, apply cleanly to populated cells + top display window (first 250 rows)
+            const cells = activeSheet?.cells || {};
+            Object.keys(cells).forEach((k) => {
+                const p = parseCellCoord(k);
+                if (p && p.col >= bounds.minC && p.col <= bounds.maxC && p.row >= bounds.minR && p.row <= bounds.maxR) {
+                    updates[k] = { ...cells[k], ...stylePatch };
+                }
+            });
+            const rowLimit = Math.min(bounds.maxR, bounds.minR + 249);
+            for (let r = bounds.minR; r <= rowLimit; r++) {
+                for (let c = bounds.minC; c <= bounds.maxC; c++) {
+                    const coord = `${colToLetter(c)}${r}`;
+                    if (!updates[coord]) updates[coord] = { ...(cells[coord] || {}), ...stylePatch };
+                }
+            }
+        }
         commitCellChanges(updates);
-    }, [canEdit, commitPendingEditIfAny, getSelectedCoordsList, activeSheet?.cells, commitCellChanges]);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, activeSheet?.cells, commitCellChanges]);
 
     const insertOrUpdatePointRef = useCallback((rawCoordOrRange) => {
         const curFormula = String(liveEditRef.current.value || '');
@@ -1002,9 +1222,10 @@ function LabSheetsWorkspaceInner() {
         });
     }, [activeSheetIndex, sheets, activeSheet?.name]);
 
-    const handleMouseDownCell = useCallback((e, coord) => {
+    const handleMouseDownCell = useCallback((e, rawCoord) => {
         setContextMenu(null);
         setValidationDropdown(null);
+        const coord = resolveMergeAnchor(activeSheet?.cells || {}, rawCoord);
 
         // Formula Point-and-Click Mode (Excel / Google Sheets parity)
         if (
@@ -1253,7 +1474,7 @@ function LabSheetsWorkspaceInner() {
         if (e.button !== 0) return;
         commitPendingEditIfAny();
         const colL = colToLetter(cIdx);
-        const endRow = Math.min(200, rowCount);
+        const endRow = rowCount;
         if (e.shiftKey) {
             const anchorP = parseCellCoord(selectionRange?.start || selectedCell);
             const aC = anchorP ? anchorP.col : cIdx;
@@ -1271,7 +1492,7 @@ function LabSheetsWorkspaceInner() {
     const handleColHeaderMouseEnter = useCallback((cIdx) => {
         if (headerDragRef.current?.type !== 'col') return;
         const aC = headerDragRef.current.anchor;
-        const endRow = Math.min(200, rowCount);
+        const endRow = rowCount;
         setSelectionRange({
             start: `${colToLetter(Math.min(aC, cIdx))}1`,
             end: `${colToLetter(Math.max(aC, cIdx))}${endRow}`
@@ -1307,6 +1528,67 @@ function LabSheetsWorkspaceInner() {
         });
     }, [colCount]);
 
+    const handleColHeaderContextMenu = useCallback((e, cIdx) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commitPendingEditIfAny();
+        setValidationDropdown(null);
+        const bounds = getSelectionBounds();
+        const isWholeColRangeSelected = Boolean(
+            bounds &&
+            bounds.minR === 1 &&
+            bounds.maxR >= rowCount &&
+            cIdx >= bounds.minC &&
+            cIdx <= bounds.maxC
+        );
+        const headerStart = isWholeColRangeSelected ? bounds.minC : cIdx;
+        const headerEnd = isWholeColRangeSelected ? bounds.maxC : cIdx;
+        if (!isWholeColRangeSelected) {
+            const colL = colToLetter(cIdx);
+            setSelectedCell(`${colL}1`);
+            setSelectionRange({ start: `${colL}1`, end: `${colL}${rowCount}` });
+        }
+        setContextMenu({
+            coord: `${colToLetter(headerStart)}1`,
+            x: e.clientX,
+            y: e.clientY,
+            headerKind: 'col',
+            headerStart,
+            headerEnd,
+            count: headerEnd - headerStart + 1
+        });
+    }, [commitPendingEditIfAny, getSelectionBounds, rowCount]);
+
+    const handleRowHeaderContextMenu = useCallback((e, rNum) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commitPendingEditIfAny();
+        setValidationDropdown(null);
+        const bounds = getSelectionBounds();
+        const isWholeRowRangeSelected = Boolean(
+            bounds &&
+            bounds.minC === 0 &&
+            bounds.maxC >= colCount - 1 &&
+            rNum >= bounds.minR &&
+            rNum <= bounds.maxR
+        );
+        const headerStart = isWholeRowRangeSelected ? bounds.minR : rNum;
+        const headerEnd = isWholeRowRangeSelected ? bounds.maxR : rNum;
+        if (!isWholeRowRangeSelected) {
+            setSelectedCell(`A${rNum}`);
+            setSelectionRange({ start: `A${rNum}`, end: `${colToLetter(colCount - 1)}${rNum}` });
+        }
+        setContextMenu({
+            coord: `A${headerStart}`,
+            x: e.clientX,
+            y: e.clientY,
+            headerKind: 'row',
+            headerStart,
+            headerEnd,
+            count: headerEnd - headerStart + 1
+        });
+    }, [commitPendingEditIfAny, getSelectionBounds, colCount]);
+
     // Auto-fit column width on divider double-click
     const handleAutoFitCol = useCallback((cIdx) => {
         const colL = colToLetter(cIdx);
@@ -1330,13 +1612,34 @@ function LabSheetsWorkspaceInner() {
     }, [activeSheet, activeSheetIndex, activeTab?.docId, collab, rowCount, updateTab]);
 
     const handleAutoFitRow = useCallback((rNum) => {
-        const nextH = 30;
+        const targetRow = Number(rNum) || 1;
+        const cells = activeSheet?.cells || {};
+        let maxLines = 1;
+        let maxFont = 12;
+        for (let c = 0; c < colCount; c++) {
+            const colL = colToLetter(c);
+            const cell = cells[`${colL}${targetRow}`];
+            if (!cell) continue;
+            const fs = Number(cell.fontSize) || 12;
+            maxFont = Math.max(maxFont, fs);
+            const txt = String(cell.val ?? '');
+            if (!txt) continue;
+            const colW = Number(activeSheet?.colWidths?.[colL]) || 112;
+            const charsPerLine = Math.max(8, Math.floor((colW - 14) / (fs * 0.56)));
+            const paragraphs = txt.split(/\r?\n/);
+            let totalLines = paragraphs.length;
+            if (cell.wrap === 'wrap') {
+                totalLines = paragraphs.reduce((acc, p) => acc + Math.max(1, Math.ceil(p.length / charsPerLine)), 0);
+            }
+            maxLines = Math.max(maxLines, totalLines);
+        }
+        const nextH = Math.max(28, Math.min(220, maxLines * Math.round(maxFont * 1.45) + 10));
         updateTab((tab) => {
             const next = cloneSheetsShallow(tab.sheets);
-            next[activeSheetIndex].rowHeights = { ...(next[activeSheetIndex].rowHeights || {}), [rNum]: nextH };
+            next[activeSheetIndex].rowHeights = { ...(next[activeSheetIndex].rowHeights || {}), [targetRow]: nextH };
             return { sheets: next, isDirty: true };
         });
-    }, [activeSheetIndex, updateTab]);
+    }, [activeSheet, activeSheetIndex, colCount, updateTab]);
 
     const handleStartColResize = useCallback((e, cIdx) => {
         const colL = colToLetter(cIdx);
@@ -1579,31 +1882,13 @@ function LabSheetsWorkspaceInner() {
         commitPendingEditIfAny();
         try {
             const xlsx = await import('xlsx');
-            const wb = xlsx.utils.book_new();
-            sheets.forEach((sh) => {
-                let maxR = 1;
-                let maxC = 1;
-                Object.keys(sh.cells || {}).forEach((k) => {
-                    const p = parseCellCoord(k);
-                    if (p) {
-                        maxR = Math.max(maxR, p.row);
-                        maxC = Math.max(maxC, p.col + 1);
-                    }
-                });
-                const aoa = Array.from({ length: maxR }, () => Array(maxC).fill(''));
-                Object.entries(sh.cells || {}).forEach(([k, cell]) => {
-                    const p = parseCellCoord(k);
-                    if (p) aoa[p.row - 1][p.col] = cell?.val ?? '';
-                });
-                const ws = xlsx.utils.aoa_to_sheet(aoa);
-                xlsx.utils.book_append_sheet(wb, ws, (sh.name || 'Sheet').slice(0, 31));
-            });
+            const wb = buildXlsxWorkbookFromSheets(sheets, freezeRows, freezeCols);
             xlsx.writeFile(wb, `${(activeTab?.title || 'Workbook').replace(/[^a-z0-9_ -]/gi, '_')}.xlsx`);
-            toast.success('Exported .xlsx');
+            toast.success('Exported styled workbook (.xlsx)');
         } catch (err) {
             toast.error(err.message || 'XLSX export failed');
         }
-    }, [canDownload, commitPendingEditIfAny, sheets, activeTab?.title]);
+    }, [canDownload, commitPendingEditIfAny, sheets, freezeRows, freezeCols, activeTab?.title]);
 
     const handleExportCsv = useCallback(() => {
         if (!canDownload) return;
@@ -1729,108 +2014,370 @@ function LabSheetsWorkspaceInner() {
         }
     }, [canEdit, commitPendingEditIfAny, selectedCell, internalClipboard, activeSheet?.cells, commitCellChanges]);
 
-    const handleInsertRowAt = useCallback((offset = 0) => {
+    const handleInsertRowAt = useCallback((offset = 0, explicitSpan = null) => {
         if (!canEdit) return;
         commitPendingEditIfAny();
+        const bounds = getSelectionBounds();
         const p = parseCellCoord(selectedCell);
-        if (!p) return;
-        const insertRow = p.row + offset;
+        if (!bounds && !p) return;
+        const startR = explicitSpan?.startRow ?? (bounds ? bounds.minR : p.row);
+        const endR = explicitSpan?.endRow ?? (bounds ? bounds.maxR : p.row);
+        const count = Math.max(1, endR - startR + 1);
+        const insertAt = offset > 0 ? endR + 1 : startR;
+
+        updateTab((tab) => {
+            const undoSnapshot = cloneSheetsShallow(tab.sheets);
+            const result = applyStructuralRowEdit(tab.sheets, activeSheetIndex, {
+                mode: 'insert',
+                atRow: insertAt,
+                count,
+                colFilters
+            });
+            // Re-evaluate formulas after structural shift
+            const evalSheets = cloneSheetsShallow(result.sheets);
+            evalSheets.forEach((sh) => {
+                Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+                    if (cell?.formula) {
+                        sh.cells[k] = {
+                            ...cell,
+                            val: evaluateCellFormula(cell.formula, sh.cells, new Set([`${sh.name}!${k}`]), evalSheets, tab.namedRanges)
+                        };
+                    }
+                });
+            });
+            if (tab.docId) {
+                collab.queueOps(tab.docId, [{ type: 'sheets_replace', sheets: evalSheets }]);
+            }
+            const nextFreezeR = result.freezeRows !== undefined ? result.freezeRows : tab.freezeRows;
+            return {
+                sheets: evalSheets,
+                freezeRows: nextFreezeR,
+                rowCount: Math.max(tab.rowCount || 1000, endR + count + 10),
+                undoStack: [...(tab.undoStack || []).slice(-39), undoSnapshot],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+        toast.success(`Inserted ${count} row${count > 1 ? 's' : ''} at row ${insertAt}`);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, selectedCell, updateTab, activeSheetIndex, colFilters, collab]);
+
+    const handleInsertColAt = useCallback((offset = 0, explicitSpan = null) => {
+        if (!canEdit) return;
+        commitPendingEditIfAny();
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        if (!bounds && !p) return;
+        const startC = explicitSpan?.startCol ?? (bounds ? bounds.minC : p.col);
+        const endC = explicitSpan?.endCol ?? (bounds ? bounds.maxC : p.col);
+        const count = Math.max(1, endC - startC + 1);
+        const insertAt = offset > 0 ? endC + 1 : startC;
+
+        let nextFiltersPatch = null;
+        updateTab((tab) => {
+            const undoSnapshot = cloneSheetsShallow(tab.sheets);
+            const result = applyStructuralColEdit(tab.sheets, activeSheetIndex, {
+                mode: 'insert',
+                atCol: insertAt,
+                count,
+                colFilters
+            });
+            nextFiltersPatch = result.colFilters;
+            const evalSheets = cloneSheetsShallow(result.sheets);
+            evalSheets.forEach((sh) => {
+                Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+                    if (cell?.formula) {
+                        sh.cells[k] = {
+                            ...cell,
+                            val: evaluateCellFormula(cell.formula, sh.cells, new Set([`${sh.name}!${k}`]), evalSheets, tab.namedRanges)
+                        };
+                    }
+                });
+            });
+            if (tab.docId) {
+                collab.queueOps(tab.docId, [{ type: 'sheets_replace', sheets: evalSheets }]);
+            }
+            const nextFreezeC = result.freezeCols !== undefined ? result.freezeCols : tab.freezeCols;
+            return {
+                sheets: evalSheets,
+                freezeCols: nextFreezeC,
+                colCount: Math.max(tab.colCount || 26, endC + count + 2),
+                undoStack: [...(tab.undoStack || []).slice(-39), undoSnapshot],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+        if (nextFiltersPatch) setColFilters(nextFiltersPatch);
+        toast.success(`Inserted ${count} column${count > 1 ? 's' : ''} at ${colToLetter(insertAt)}`);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, selectedCell, updateTab, activeSheetIndex, colFilters, collab]);
+
+    const handleDeleteRow = useCallback((explicitSpan = null) => {
+        if (!canEdit) return;
+        commitPendingEditIfAny();
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        if (!bounds && !p) return;
+        const startR = explicitSpan?.startRow ?? (bounds ? bounds.minR : p.row);
+        const endR = explicitSpan?.endRow ?? (bounds ? bounds.maxR : p.row);
+        const count = Math.max(1, endR - startR + 1);
+        if (count >= rowCount) {
+            toast.error('Cannot delete all remaining rows in the sheet');
+            return;
+        }
+
+        updateTab((tab) => {
+            const undoSnapshot = cloneSheetsShallow(tab.sheets);
+            const result = applyStructuralRowEdit(tab.sheets, activeSheetIndex, {
+                mode: 'delete',
+                atRow: startR,
+                count,
+                colFilters
+            });
+            const evalSheets = cloneSheetsShallow(result.sheets);
+            evalSheets.forEach((sh) => {
+                Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+                    if (cell?.formula) {
+                        sh.cells[k] = {
+                            ...cell,
+                            val: evaluateCellFormula(cell.formula, sh.cells, new Set([`${sh.name}!${k}`]), evalSheets, tab.namedRanges)
+                        };
+                    }
+                });
+            });
+            if (tab.docId) {
+                collab.queueOps(tab.docId, [{ type: 'sheets_replace', sheets: evalSheets }]);
+            }
+            const nextFreezeR = result.freezeRows !== undefined ? result.freezeRows : tab.freezeRows;
+            return {
+                sheets: evalSheets,
+                freezeRows: nextFreezeR,
+                rowCount: Math.max(20, (tab.rowCount || 1000) - count),
+                undoStack: [...(tab.undoStack || []).slice(-39), undoSnapshot],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+        const safeRow = Math.max(1, startR);
+        setSelectedCell((prev) => {
+            const cp = parseCellCoord(prev);
+            return cp ? `${colToLetter(cp.col)}${Math.min(Math.max(1, rowCount - count), safeRow)}` : `A${safeRow}`;
+        });
+        setSelectionRange({ start: `A${safeRow}`, end: `${colToLetter(colCount - 1)}${safeRow}` });
+        toast.success(count > 1 ? `Deleted rows ${startR}–${endR} (${count} rows)` : `Deleted row ${startR}`);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, selectedCell, rowCount, colCount, updateTab, activeSheetIndex, colFilters, collab]);
+
+    const handleDeleteCol = useCallback((explicitSpan = null) => {
+        if (!canEdit) return;
+        commitPendingEditIfAny();
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        if (!bounds && !p) return;
+        const startC = explicitSpan?.startCol ?? (bounds ? bounds.minC : p.col);
+        const endC = explicitSpan?.endCol ?? (bounds ? bounds.maxC : p.col);
+        const count = Math.max(1, endC - startC + 1);
+        if (count >= colCount) {
+            toast.error('Cannot delete all remaining columns in the sheet');
+            return;
+        }
+
+        let nextFiltersPatch = null;
+        updateTab((tab) => {
+            const undoSnapshot = cloneSheetsShallow(tab.sheets);
+            const result = applyStructuralColEdit(tab.sheets, activeSheetIndex, {
+                mode: 'delete',
+                atCol: startC,
+                count,
+                colFilters
+            });
+            nextFiltersPatch = result.colFilters;
+            const evalSheets = cloneSheetsShallow(result.sheets);
+            evalSheets.forEach((sh) => {
+                Object.entries(sh.cells || {}).forEach(([k, cell]) => {
+                    if (cell?.formula) {
+                        sh.cells[k] = {
+                            ...cell,
+                            val: evaluateCellFormula(cell.formula, sh.cells, new Set([`${sh.name}!${k}`]), evalSheets, tab.namedRanges)
+                        };
+                    }
+                });
+            });
+            if (tab.docId) {
+                collab.queueOps(tab.docId, [{ type: 'sheets_replace', sheets: evalSheets }]);
+            }
+            const nextFreezeC = result.freezeCols !== undefined ? result.freezeCols : tab.freezeCols;
+            return {
+                sheets: evalSheets,
+                freezeCols: nextFreezeC,
+                colCount: Math.max(5, (tab.colCount || 26) - count),
+                undoStack: [...(tab.undoStack || []).slice(-39), undoSnapshot],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+        if (nextFiltersPatch) setColFilters(nextFiltersPatch);
+        const safeCol = Math.min(Math.max(0, colCount - count - 1), startC);
+        const safeL = colToLetter(safeCol);
+        setSelectedCell(`${safeL}1`);
+        setSelectionRange({ start: `${safeL}1`, end: `${safeL}${Math.max(20, rowCount)}` });
+        toast.success(count > 1 ? `Deleted columns ${colToLetter(startC)}–${colToLetter(endC)} (${count} cols)` : `Deleted column ${colToLetter(startC)}`);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, selectedCell, colCount, rowCount, updateTab, activeSheetIndex, colFilters, collab]);
+
+    const handleHideSelectedRows = useCallback((explicitSpan = null) => {
+        if (!canEdit) return;
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        const startR = explicitSpan?.startRow ?? (bounds ? bounds.minR : p?.row);
+        const endR = explicitSpan?.endRow ?? (bounds ? bounds.maxR : p?.row);
+        if (!startR || !endR) return;
         updateTab((tab) => {
             const next = cloneSheetsShallow(tab.sheets);
-            const cur = next[activeSheetIndex];
-            const newCells = {};
-            Object.entries(cur.cells || {}).forEach(([k, cell]) => {
-                const cp = parseCellCoord(k);
-                if (!cp) return;
-                const nextCell = cell.formula ? { ...cell, formula: shiftFormulaForStructuralEdit(cell.formula, 'row', insertRow, 1) } : { ...cell };
-                if (cp.row >= insertRow) {
-                    newCells[`${colToLetter(cp.col)}${cp.row + 1}`] = nextCell;
-                } else {
-                    newCells[k] = nextCell;
+            const curHidden = new Set(normalizeHiddenIndices(next[activeSheetIndex].hiddenRows));
+            for (let r = startR; r <= endR; r++) curHidden.add(r);
+            next[activeSheetIndex].hiddenRows = Array.from(curHidden).sort((a, b) => a - b);
+            return {
+                sheets: next,
+                undoStack: [...(tab.undoStack || []).slice(-39), cloneSheetsShallow(tab.sheets)],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+    }, [canEdit, getSelectionBounds, selectedCell, updateTab, activeSheetIndex]);
+
+    const handleHideSelectedCols = useCallback((explicitSpan = null) => {
+        if (!canEdit) return;
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        const startC = explicitSpan?.startCol ?? (bounds ? bounds.minC : p?.col);
+        const endC = explicitSpan?.endCol ?? (bounds ? bounds.maxC : p?.col);
+        if (startC === undefined || startC === null || endC === undefined || endC === null) return;
+        updateTab((tab) => {
+            const next = cloneSheetsShallow(tab.sheets);
+            const curHidden = new Set(normalizeHiddenIndices(next[activeSheetIndex].hiddenCols));
+            for (let c = startC; c <= endC; c++) curHidden.add(c);
+            next[activeSheetIndex].hiddenCols = Array.from(curHidden).sort((a, b) => a - b);
+            return {
+                sheets: next,
+                undoStack: [...(tab.undoStack || []).slice(-39), cloneSheetsShallow(tab.sheets)],
+                redoStack: [],
+                isDirty: true
+            };
+        });
+    }, [canEdit, getSelectionBounds, selectedCell, updateTab, activeSheetIndex]);
+
+    const handleResizeSelectedRows = useCallback((heightPx, explicitSpan = null) => {
+        if (!canEdit) return;
+        const clamped = Math.max(20, Math.min(240, Math.round(Number(heightPx) || 28)));
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        const startR = explicitSpan?.startRow ?? (bounds ? bounds.minR : p?.row);
+        const endR = explicitSpan?.endRow ?? (bounds ? bounds.maxR : p?.row);
+        if (!startR || !endR) return;
+        updateTab((tab) => {
+            const next = cloneSheetsShallow(tab.sheets);
+            const nextHeights = { ...(next[activeSheetIndex].rowHeights || {}) };
+            for (let r = startR; r <= endR; r++) nextHeights[r] = clamped;
+            next[activeSheetIndex].rowHeights = nextHeights;
+            return { sheets: next, isDirty: true };
+        });
+    }, [canEdit, getSelectionBounds, selectedCell, updateTab, activeSheetIndex]);
+
+    const handleResizeSelectedCols = useCallback((widthPx, explicitSpan = null) => {
+        if (!canEdit) return;
+        const clamped = Math.max(44, Math.min(520, Math.round(Number(widthPx) || 112)));
+        const bounds = getSelectionBounds();
+        const p = parseCellCoord(selectedCell);
+        const startC = explicitSpan?.startCol ?? (bounds ? bounds.minC : p?.col);
+        const endC = explicitSpan?.endCol ?? (bounds ? bounds.maxC : p?.col);
+        if (startC === undefined || startC === null || endC === undefined || endC === null) return;
+        updateTab((tab) => {
+            const next = cloneSheetsShallow(tab.sheets);
+            const nextWidths = { ...(next[activeSheetIndex].colWidths || {}) };
+            for (let c = startC; c <= endC; c++) nextWidths[colToLetter(c)] = clamped;
+            next[activeSheetIndex].colWidths = nextWidths;
+            return { sheets: next, isDirty: true };
+        });
+    }, [canEdit, getSelectionBounds, selectedCell, updateTab, activeSheetIndex]);
+
+    const handleToggleMerge = useCallback(() => {
+        if (!canEdit) return;
+        commitPendingEditIfAny();
+        const bounds = getSelectionBounds();
+        if (!bounds) return;
+        const anchorCoord = resolveMergeAnchor(activeSheet?.cells || {}, selectedCell);
+        const anchorCell = activeSheet?.cells?.[anchorCoord];
+        if (anchorCell?.colSpan > 1 || anchorCell?.rowSpan > 1) {
+            const p = parseCellCoord(anchorCoord);
+            const patch = {};
+            for (let r = p.row; r < p.row + (anchorCell.rowSpan || 1); r++) {
+                for (let c = p.col; c < p.col + (anchorCell.colSpan || 1); c++) {
+                    const k = `${colToLetter(c)}${r}`;
+                    patch[k] = r === p.row && c === p.col ? { colSpan: undefined, rowSpan: undefined } : { isMergedChild: undefined };
                 }
-            });
-            cur.cells = newCells;
-            return { sheets: next, isDirty: true };
-        });
-        toast.success(`Inserted row ${insertRow}`);
-    }, [canEdit, commitPendingEditIfAny, selectedCell, updateTab, activeSheetIndex]);
+            }
+            commitCellChanges(patch);
+            setSelectedCell(anchorCoord);
+            setSelectionRange({ start: anchorCoord, end: anchorCoord });
+            return;
+        }
+        if (bounds.minR === bounds.maxR && bounds.minC === bounds.maxC) return;
+        const patch = {};
+        for (let r = bounds.minR; r <= bounds.maxR; r++) {
+            for (let c = bounds.minC; c <= bounds.maxC; c++) {
+                const k = `${colToLetter(c)}${r}`;
+                patch[k] = r === bounds.minR && c === bounds.minC
+                    ? { colSpan: bounds.maxC - bounds.minC + 1, rowSpan: bounds.maxR - bounds.minR + 1 }
+                    : { isMergedChild: true };
+            }
+        }
+        commitCellChanges(patch);
+    }, [canEdit, commitPendingEditIfAny, getSelectionBounds, activeSheet?.cells, selectedCell, commitCellChanges]);
 
-    const handleInsertColAt = useCallback((offset = 0) => {
-        if (!canEdit) return;
-        commitPendingEditIfAny();
-        const p = parseCellCoord(selectedCell);
-        if (!p) return;
-        const insertCol = p.col + offset;
-        updateTab((tab) => {
-            const next = cloneSheetsShallow(tab.sheets);
-            const cur = next[activeSheetIndex];
-            const newCells = {};
-            Object.entries(cur.cells || {}).forEach(([k, cell]) => {
-                const cp = parseCellCoord(k);
-                if (!cp) return;
-                const nextCell = cell.formula ? { ...cell, formula: shiftFormulaForStructuralEdit(cell.formula, 'col', insertCol, 1) } : { ...cell };
-                if (cp.col >= insertCol) {
-                    newCells[`${colToLetter(cp.col + 1)}${cp.row}`] = nextCell;
-                } else {
-                    newCells[k] = nextCell;
-                }
-            });
-            cur.cells = newCells;
-            return { sheets: next, colCount: Math.max(tab.colCount, p.col + 2), isDirty: true };
-        });
-    }, [canEdit, commitPendingEditIfAny, selectedCell, updateTab, activeSheetIndex]);
+    const handleApplyLiveStyle = useCallback((stylePatch) => {
+        const targetCoord = liveEditRef.current?.coord || editingCell;
+        if (!canEdit || !targetCoord) return;
+        const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
+        const curCell = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells?.[targetCoord] || {};
+        commitCellChanges({ [targetCoord]: { ...curCell, ...stylePatch } }, { sheetIdx: sIdx });
+        requestAnimationFrame(() => cellInputRef.current?.focus({ preventScroll: true }));
+    }, [canEdit, editingCell, activeSheetIndex, commitCellChanges]);
 
-    const handleDeleteRow = useCallback(() => {
-        if (!canEdit) return;
-        commitPendingEditIfAny();
-        const p = parseCellCoord(selectedCell);
+    const handleApplyLiveBorders = useCallback((preset, opts = {}) => {
+        const targetCoord = liveEditRef.current?.coord || editingCell;
+        if (!canEdit || !targetCoord) return;
+        const p = parseCellCoord(targetCoord);
         if (!p) return;
-        const delRow = p.row;
-        updateTab((tab) => {
-            const next = cloneSheetsShallow(tab.sheets);
-            const cur = next[activeSheetIndex];
-            const newCells = {};
-            Object.entries(cur.cells || {}).forEach(([k, cell]) => {
-                const cp = parseCellCoord(k);
-                if (!cp || cp.row === delRow) return;
-                const nextCell = cell.formula ? { ...cell, formula: shiftFormulaForStructuralEdit(cell.formula, 'row', delRow, -1) } : { ...cell };
-                if (cp.row > delRow) newCells[`${colToLetter(cp.col)}${cp.row - 1}`] = nextCell;
-                else newCells[k] = nextCell;
-            });
-            cur.cells = newCells;
-            return { sheets: next, isDirty: true };
-        });
-    }, [canEdit, commitPendingEditIfAny, selectedCell, updateTab, activeSheetIndex]);
+        const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
+        const cells = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells || {};
+        const patch = buildRangeBordersPatch(cells, { minC: p.col, maxC: p.col, minR: p.row, maxR: p.row }, preset, opts);
+        if (Object.keys(patch).length > 0) {
+            commitCellChanges(patch, { sheetIdx: sIdx });
+        }
+        requestAnimationFrame(() => cellInputRef.current?.focus({ preventScroll: true }));
+    }, [canEdit, editingCell, activeSheetIndex, commitCellChanges]);
 
-    const handleDeleteCol = useCallback(() => {
-        if (!canEdit) return;
-        commitPendingEditIfAny();
-        const p = parseCellCoord(selectedCell);
-        if (!p) return;
-        const delCol = p.col;
-        updateTab((tab) => {
-            const next = cloneSheetsShallow(tab.sheets);
-            const cur = next[activeSheetIndex];
-            const newCells = {};
-            Object.entries(cur.cells || {}).forEach(([k, cell]) => {
-                const cp = parseCellCoord(k);
-                if (!cp || cp.col === delCol) return;
-                const nextCell = cell.formula ? { ...cell, formula: shiftFormulaForStructuralEdit(cell.formula, 'col', delCol, -1) } : { ...cell };
-                if (cp.col > delCol) newCells[`${colToLetter(cp.col - 1)}${cp.row}`] = nextCell;
-                else newCells[k] = nextCell;
-            });
-            cur.cells = newCells;
-            return { sheets: next, isDirty: true };
+    const handleInsertNewlineInEdit = useCallback(() => {
+        const el = cellInputRef.current;
+        const curVal = String(liveEditRef.current?.value || '');
+        const start = typeof el?.selectionStart === 'number' ? el.selectionStart : curVal.length;
+        const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
+        const nextVal = `${curVal.slice(0, start)}\n${curVal.slice(end)}`;
+        handleEditDraftChange(nextVal, start + 1);
+        handleApplyLiveStyle({ wrap: 'wrap' });
+        requestAnimationFrame(() => {
+            if (cellInputRef.current) {
+                cellInputRef.current.focus({ preventScroll: true });
+                try { cellInputRef.current.setSelectionRange(start + 1, start + 1); } catch {}
+            }
         });
-    }, [canEdit, commitPendingEditIfAny, selectedCell, updateTab, activeSheetIndex]);
+    }, [handleEditDraftChange, handleApplyLiveStyle]);
 
     // Data features: Sort, AutoSum, Deduplicate, Trim Whitespace, Split Text to Columns
-    const handleSortColumn = useCallback((dir = 'asc') => {
+    const handleSortColumn = useCallback((dir = 'asc', explicitColIdx = null) => {
         if (!canEdit) return;
         commitPendingEditIfAny();
         const p = parseCellCoord(selectedCell);
-        if (!p) return;
-        const sortColL = colToLetter(p.col);
+        const colIndex = explicitColIdx !== null && explicitColIdx !== undefined ? explicitColIdx : p?.col;
+        if (colIndex === undefined || colIndex === null) return;
+        const sortColL = colToLetter(colIndex);
 
         const cells = activeSheet?.cells || {};
         let maxR = 1;
@@ -2124,22 +2671,57 @@ function LabSheetsWorkspaceInner() {
                 return;
             }
 
-            // While inline editing formula -> F4 cycles $ anchors; Enter/Esc work even during cross-sheet picking
+            // While inline editing formula -> F4 cycles $ anchors at cursor; Enter/Esc work even during cross-sheet picking
             if (liveEditRef.current.isEditing) {
                 if (e.key === 'F4') {
                     e.preventDefault();
-                    const cycled = cycleFormulaAbsoluteRef(liveEditRef.current.value);
-                    handleEditDraftChange(cycled, cycled.length);
+                    const curStr = String(liveEditRef.current.value || '');
+                    const res = cycleFormulaAbsoluteRef(curStr, editCaretPosRef.current ?? curStr.length);
+                    const nextF = typeof res === 'object' ? res.formula : res;
+                    const nextC = typeof res === 'object' ? res.caretPos : String(nextF).length;
+                    handleEditDraftChange(nextF, nextC);
+                    return;
+                }
+                if (e.key === 'Enter' && mod && !isInput) {
+                    e.preventDefault();
+                    handleFillSelectionWithCurrentDraft();
                     return;
                 }
                 if (!isInput && e.key === 'Enter') {
                     e.preventDefault();
-                    handleCommitInlineEdit(e.shiftKey ? 'up' : 'down');
+                    handleCommitInlineEdit(e.shiftKey ? 'up' : 'down', { preserveSelectionRange: true });
                     return;
                 }
                 if (!isInput && e.key === 'Escape') {
                     e.preventDefault();
                     handleCancelInlineEdit();
+                }
+                return;
+            }
+
+            // Global shortcuts active even outside grid when focused
+            if (mod && e.key === '/' ) {
+                e.preventDefault();
+                setShowShortcuts(true);
+                return;
+            }
+            if (e.key === 'F11' && e.shiftKey) {
+                e.preventDefault();
+                if (canEdit) {
+                    updateTab((tab) => {
+                        const next = [...cloneSheetsShallow(tab.sheets), { name: `Sheet${tab.sheets.length + 1}`, cells: {} }];
+                        return { sheets: next, activeSheetIndex: next.length - 1, isDirty: true };
+                    });
+                }
+                return;
+            }
+            if (mod && (e.key === 'PageUp' || e.key === 'PageDown')) {
+                e.preventDefault();
+                const dir = e.key === 'PageDown' ? 1 : -1;
+                const nextIdx = (activeSheetIndex + dir + sheets.length) % sheets.length;
+                if (nextIdx !== activeSheetIndex) {
+                    commitPendingEditIfAny();
+                    updateTab({ activeSheetIndex: nextIdx });
                 }
                 return;
             }
@@ -2157,6 +2739,125 @@ function LabSheetsWorkspaceInner() {
             if (e.key === '?' && e.shiftKey) {
                 e.preventDefault();
                 setShowShortcuts(true);
+                return;
+            }
+            if (mod && (e.key === '=' || e.key === '+')) {
+                e.preventDefault();
+                updateTab((tab) => ({ zoomLevel: Math.min(200, (tab.zoomLevel || 100) + 10) }));
+                return;
+            }
+            if (mod && e.key === '-') {
+                e.preventDefault();
+                updateTab((tab) => ({ zoomLevel: Math.max(50, (tab.zoomLevel || 100) - 10) }));
+                return;
+            }
+            if (mod && e.shiftKey && e.code === 'Digit1') {
+                e.preventDefault();
+                applyCellStyleToSelection({ numFormat: 'number', decimals: 2 });
+                return;
+            }
+            if (mod && e.shiftKey && e.code === 'Digit4') {
+                e.preventDefault();
+                applyCellStyleToSelection({ numFormat: 'currency_inr' });
+                return;
+            }
+            if (mod && e.shiftKey && e.code === 'Digit5') {
+                e.preventDefault();
+                applyCellStyleToSelection({ numFormat: 'percent', decimals: 1 });
+                return;
+            }
+            if (mod && e.shiftKey && (e.key === '~' || e.code === 'Backquote')) {
+                e.preventDefault();
+                applyCellStyleToSelection({ numFormat: 'general' });
+                return;
+            }
+            if (mod && e.key === '9') {
+                e.preventDefault();
+                handleHideSelectedRows();
+                return;
+            }
+            if (mod && e.key === '0') {
+                e.preventDefault();
+                handleHideSelectedCols();
+                return;
+            }
+            if (e.altKey && e.key === 'ArrowDown') {
+                const items = activeSheet?.validation?.[selectedCell]?.items;
+                if (Array.isArray(items) && items.length > 0) {
+                    e.preventDefault();
+                    const td = document.querySelector(`td[data-cell-coord="${selectedCell}"]`);
+                    const rect = td?.getBoundingClientRect();
+                    setValidationDropdown({
+                        coord: selectedCell,
+                        items,
+                        x: rect ? rect.left : 160,
+                        y: rect ? rect.bottom + 2 : 200
+                    });
+                    return;
+                }
+            }
+            if (mod && e.code === 'Space') {
+                e.preventDefault();
+                const p = parseCellCoord(selectedCell);
+                if (p) {
+                    const colL = colToLetter(p.col);
+                    setSelectionRange({ start: `${colL}1`, end: `${colL}${rowCount}` });
+                }
+                return;
+            }
+            if (e.shiftKey && !mod && e.code === 'Space') {
+                e.preventDefault();
+                const p = parseCellCoord(selectedCell);
+                if (p) {
+                    setSelectionRange({ start: `A${p.row}`, end: `${colToLetter(colCount - 1)}${p.row}` });
+                }
+                return;
+            }
+            if (e.key === 'Home') {
+                e.preventDefault();
+                const cur = parseCellCoord(e.shiftKey ? (selectionRange?.end || selectedCell) : selectedCell) || { col: 0, row: 1 };
+                const targetCoord = mod ? 'A1' : `A${cur.row}`;
+                if (e.shiftKey) {
+                    setSelectionRange({ start: selectedCell, end: targetCoord });
+                } else {
+                    setSelectedCell(targetCoord);
+                    setSelectionRange({ start: targetCoord, end: targetCoord });
+                }
+                return;
+            }
+            if (e.key === 'End' && mod) {
+                e.preventDefault();
+                let maxR = 1;
+                let maxC = 0;
+                Object.entries(activeSheet?.cells || {}).forEach(([k, c]) => {
+                    if (!cellHasContent(c)) return;
+                    const cp = parseCellCoord(k);
+                    if (cp) {
+                        maxR = Math.max(maxR, cp.row);
+                        maxC = Math.max(maxC, cp.col);
+                    }
+                });
+                const endCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(maxC)}${maxR}`);
+                if (e.shiftKey) {
+                    setSelectionRange({ start: selectedCell, end: endCoord });
+                } else {
+                    setSelectedCell(endCoord);
+                    setSelectionRange({ start: endCoord, end: endCoord });
+                }
+                return;
+            }
+            if (e.key === 'PageUp' || e.key === 'PageDown') {
+                e.preventDefault();
+                const delta = e.key === 'PageDown' ? 20 : -20;
+                const curEnd = parseCellCoord(e.shiftKey ? (selectionRange?.end || selectedCell) : selectedCell) || { col: 0, row: 1 };
+                const nr = Math.max(1, Math.min(rowCount, curEnd.row + delta));
+                const nextCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(curEnd.col)}${nr}`);
+                if (e.shiftKey) {
+                    setSelectionRange({ start: selectedCell, end: nextCoord });
+                } else {
+                    setSelectedCell(nextCoord);
+                    setSelectionRange({ start: nextCoord, end: nextCoord });
+                }
                 return;
             }
             if (mod && e.key.toLowerCase() === 'z') {
@@ -2189,7 +2890,50 @@ function LabSheetsWorkspaceInner() {
             }
             if (mod && e.key.toLowerCase() === 'a') {
                 e.preventDefault();
-                setSelectionRange({ start: 'A1', end: `${colToLetter(colCount - 1)}${Math.min(200, rowCount)}` });
+                const fullEnd = `${colToLetter(colCount - 1)}${rowCount}`;
+                const sp = parseCellCoord(selectedCell);
+                const cells = activeSheet?.cells || {};
+                const hasAtOrigin = sp && cellHasContent(cells[`${colToLetter(sp.col)}${sp.row}`]);
+                if (sp && hasAtOrigin) {
+                    let minR = sp.row;
+                    let maxR = sp.row;
+                    let minC = sp.col;
+                    let maxC = sp.col;
+                    let expanded = true;
+                    while (expanded) {
+                        expanded = false;
+                        if (minR > 1) {
+                            for (let c = minC; c <= maxC; c++) {
+                                if (cellHasContent(cells[`${colToLetter(c)}${minR - 1}`])) { minR--; expanded = true; break; }
+                            }
+                        }
+                        if (maxR < rowCount) {
+                            for (let c = minC; c <= maxC; c++) {
+                                if (cellHasContent(cells[`${colToLetter(c)}${maxR + 1}`])) { maxR++; expanded = true; break; }
+                            }
+                        }
+                        if (minC > 0) {
+                            for (let r = minR; r <= maxR; r++) {
+                                if (cellHasContent(cells[`${colToLetter(minC - 1)}${r}`])) { minC--; expanded = true; break; }
+                            }
+                        }
+                        if (maxC < colCount - 1) {
+                            for (let r = minR; r <= maxR; r++) {
+                                if (cellHasContent(cells[`${colToLetter(maxC + 1)}${r}`])) { maxC++; expanded = true; break; }
+                            }
+                        }
+                    }
+                    const blockStart = `${colToLetter(minC)}${minR}`;
+                    const blockEnd = `${colToLetter(maxC)}${maxR}`;
+                    if (
+                        (minC > 0 || minR > 1 || maxC < colCount - 1 || maxR < rowCount) &&
+                        !(selectionRange?.start === blockStart && selectionRange?.end === blockEnd)
+                    ) {
+                        setSelectionRange({ start: blockStart, end: blockEnd });
+                        return;
+                    }
+                }
+                setSelectionRange({ start: 'A1', end: fullEnd });
                 return;
             }
             if (mod && e.key.toLowerCase() === 'd') {
@@ -2249,8 +2993,8 @@ function LabSheetsWorkspaceInner() {
                 if (!canEdit) return;
                 e.preventDefault();
                 const patch = {};
-                getSelectedCoordsList().forEach((k) => { patch[k] = null; });
-                commitCellChanges(patch);
+                getPopulatedSelectedCoordsList().forEach((k) => { patch[k] = null; });
+                if (Object.keys(patch).length > 0) commitCellChanges(patch);
                 return;
             }
 
@@ -2273,21 +3017,22 @@ function LabSheetsWorkspaceInner() {
                 if (e.shiftKey) {
                     setSelectionRange({ start: selectedCell, end: nextCoord });
                 } else {
-                    setSelectedCell(nextCoord);
-                    setSelectionRange({ start: nextCoord, end: nextCoord });
-                    collab.emitCursorMove(activeSheet?.name || 'Sheet1', nextCoord, null);
+                    const resolved = resolveMergeAnchor(activeSheet?.cells || {}, nextCoord);
+                    setSelectedCell(resolved);
+                    setSelectionRange({ start: resolved, end: resolved });
+                    collab.emitCursorMove(activeSheet?.name || 'Sheet1', resolved, null);
                 }
                 return;
             }
 
             if (e.key === 'Enter') {
                 e.preventDefault();
-                moveSelection(e.shiftKey ? 'up' : 'down');
+                moveSelection(e.shiftKey ? 'up' : 'down', null, { preserveSelectionRange: true });
                 return;
             }
             if (e.key === 'Tab') {
                 e.preventDefault();
-                moveSelection(e.shiftKey ? 'left' : 'right');
+                moveSelection(e.shiftKey ? 'left' : 'right', null, { preserveSelectionRange: true });
                 return;
             }
 
@@ -2301,10 +3046,12 @@ function LabSheetsWorkspaceInner() {
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [
-        canEdit, saveActiveWorkbook, sheets, handleEditDraftChange, handleCommitInlineEdit, handleCancelInlineEdit,
+        canEdit, saveActiveWorkbook, sheets, activeSheetIndex, commitPendingEditIfAny, updateTab,
+        handleEditDraftChange, handleCommitInlineEdit, handleCancelInlineEdit, handleFillSelectionWithCurrentDraft,
         handleRedo, handleUndo, handleCopySelection, handlePasteSelection, handleFillDirection, applyCellStyleToSelection,
-        activeSheet, selectedCell, handleAutoSum, startEditingCell, getSelectedCoordsList, commitCellChanges,
-        selectionRange?.end, colCount, rowCount, collab, moveSelection, internalClipboard, formatPainterStyle
+        handleHideSelectedRows, handleHideSelectedCols, activeSheet, selectedCell, handleAutoSum, startEditingCell,
+        getPopulatedSelectedCoordsList, commitCellChanges, selectionRange?.start, selectionRange?.end, colCount, rowCount,
+        collab, moveSelection, internalClipboard, formatPainterStyle
     ]);
 
     // Evaluate conditional formatting for any cell value
@@ -2330,7 +3077,7 @@ function LabSheetsWorkspaceInner() {
 
     // Selection summary stats
     const selectionStats = useMemo(() => {
-        const coords = getSelectedCoordsList();
+        const coords = getPopulatedSelectedCoordsList();
         if (!coords.length) return null;
         let count = 0;
         let numCount = 0;
@@ -2358,7 +3105,7 @@ function LabSheetsWorkspaceInner() {
             min: numCount > 0 ? min : 0,
             max: numCount > 0 ? max : 0
         };
-    }, [getSelectedCoordsList, activeSheet?.cells]);
+    }, [getPopulatedSelectedCoordsList, activeSheet?.cells]);
 
     // Find & Replace matches
     const findMatches = useMemo(() => {
@@ -2696,11 +3443,11 @@ function LabSheetsWorkspaceInner() {
                 }}
                 onOpenFindReplace={() => setShowFindReplace(true)}
                 onFocusNameBox={() => nameBoxInputRef.current?.focus()}
-                onSelectAll={() => setSelectionRange({ start: 'A1', end: `${colToLetter(colCount - 1)}${Math.min(100, rowCount)}` })}
+                onSelectAll={() => setSelectionRange({ start: 'A1', end: `${colToLetter(colCount - 1)}${rowCount}` })}
                 onClearSelection={() => {
                     const patch = {};
-                    getSelectedCoordsList().forEach((k) => { patch[k] = null; });
-                    commitCellChanges(patch);
+                    getPopulatedSelectedCoordsList().forEach((k) => { patch[k] = null; });
+                    if (Object.keys(patch).length > 0) commitCellChanges(patch);
                 }}
                 onToggleSelectionCheckbox={() => applyCellStyleToSelection({ type: 'checkbox', val: false })}
                 onToggleGridlines={() => setShowGridlines((v) => !v)}
@@ -2803,39 +3550,7 @@ function LabSheetsWorkspaceInner() {
                     const cur = Number(activeSheet?.cells?.[selectedCell]?.decimals ?? 2);
                     applyCellStyleToSelection({ numFormat: 'number', decimals: Math.max(0, Math.min(8, cur + delta)) });
                 }}
-                onToggleMerge={() => {
-                    const coords = getSelectedCoordsList();
-                    if (coords.length <= 1) return;
-                    const anchorCell = activeSheet?.cells?.[selectedCell];
-                    if (anchorCell?.colSpan > 1 || anchorCell?.rowSpan > 1) {
-                        const p = parseCellCoord(selectedCell);
-                        const patch = {};
-                        for (let r = p.row; r < p.row + (anchorCell.rowSpan || 1); r++) {
-                            for (let c = p.col; c < p.col + (anchorCell.colSpan || 1); c++) {
-                                const k = `${colToLetter(c)}${r}`;
-                                patch[k] = r === p.row && c === p.col ? { colSpan: undefined, rowSpan: undefined } : { isMergedChild: undefined };
-                            }
-                        }
-                        commitCellChanges(patch);
-                    } else {
-                        const p1 = parseCellCoord(selectionRange.start);
-                        const p2 = parseCellCoord(selectionRange.end);
-                        const r1 = Math.min(p1.row, p2.row);
-                        const r2 = Math.max(p1.row, p2.row);
-                        const c1 = Math.min(p1.col, p2.col);
-                        const c2 = Math.max(p1.col, p2.col);
-                        const patch = {};
-                        for (let r = r1; r <= r2; r++) {
-                            for (let c = c1; c <= c2; c++) {
-                                const k = `${colToLetter(c)}${r}`;
-                                patch[k] = r === r1 && c === c1
-                                    ? { colSpan: c2 - c1 + 1, rowSpan: r2 - r1 + 1 }
-                                    : { isMergedChild: true };
-                            }
-                        }
-                        commitCellChanges(patch);
-                    }
-                }}
+                onToggleMerge={handleToggleMerge}
                 onToggleFormatPainter={() => {
                     if (formatPainterStyle) setFormatPainterStyle(null);
                     else {
@@ -2857,26 +3572,9 @@ function LabSheetsWorkspaceInner() {
                 onOpenRemoveDuplicatesModal={() => setShowRemoveDuplicates(true)}
                 onTrimWhitespace={handleTrimWhitespace}
                 onOpenSplitTextModal={() => setShowSplitText(true)}
-                onHideActiveRow={() => {
-                    const p = parseCellCoord(selectedCell);
-                    if (!p) return;
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        const arr = normalizeHiddenIndices(next[activeSheetIndex].hiddenRows);
-                        next[activeSheetIndex].hiddenRows = Array.from(new Set([...arr, p.row]));
-                        return { sheets: next, isDirty: true };
-                    });
-                }}
-                onHideActiveCol={() => {
-                    const p = parseCellCoord(selectedCell);
-                    if (!p) return;
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        const arr = normalizeHiddenIndices(next[activeSheetIndex].hiddenCols);
-                        next[activeSheetIndex].hiddenCols = Array.from(new Set([...arr, p.col]));
-                        return { sheets: next, isDirty: true };
-                    });
-                }}
+                onOpenDataEntryForm={() => setShowDataEntryForm(true)}
+                onHideActiveRow={() => handleHideSelectedRows()}
+                onHideActiveCol={() => handleHideSelectedCols()}
                 onUnhideAllRowsCols={() => updateTab((tab) => {
                     const next = cloneSheetsShallow(tab.sheets);
                     next[activeSheetIndex].hiddenRows = [];
@@ -2904,6 +3602,8 @@ function LabSheetsWorkspaceInner() {
                 formatPainterActive={Boolean(formatPainterStyle)}
                 showGridlines={showGridlines}
                 autoFilterActive={autoFilterActive}
+                activeFilterCount={Object.keys(colFilters).length}
+                onClearAllFilters={() => setColFilters({})}
                 freezeRows={freezeRows}
                 freezeCols={freezeCols}
                 hasDocId={Boolean(activeTab?.docId)}
@@ -2935,26 +3635,7 @@ function LabSheetsWorkspaceInner() {
                     if (map[preset]) applyCellStyleToSelection(map[preset]);
                 }}
                 onApplyBorders={handleApplyBorders}
-                onToggleMerge={() => {
-                    const p1 = parseCellCoord(selectionRange.start);
-                    const p2 = parseCellCoord(selectionRange.end);
-                    if (!p1 || !p2) return;
-                    const r1 = Math.min(p1.row, p2.row);
-                    const r2 = Math.max(p1.row, p2.row);
-                    const c1 = Math.min(p1.col, p2.col);
-                    const c2 = Math.max(p1.col, p2.col);
-                    if (r1 === r2 && c1 === c2) return;
-                    const patch = {};
-                    for (let r = r1; r <= r2; r++) {
-                        for (let c = c1; c <= c2; c++) {
-                            const k = `${colToLetter(c)}${r}`;
-                            patch[k] = r === r1 && c === c1
-                                ? { colSpan: c2 - c1 + 1, rowSpan: r2 - r1 + 1 }
-                                : { isMergedChild: true };
-                        }
-                    }
-                    commitCellChanges(patch);
-                }}
+                onToggleMerge={handleToggleMerge}
                 onAdjustDecimals={(d) => {
                     const cur = Number(activeSheet?.cells?.[selectedCell]?.decimals ?? 2);
                     applyCellStyleToSelection({ numFormat: 'number', decimals: Math.max(0, Math.min(8, cur + d)) });
@@ -3234,9 +3915,11 @@ function LabSheetsWorkspaceInner() {
                     onAutoFitRow={handleAutoFitRow}
                     onColHeaderMouseDown={handleColHeaderMouseDown}
                     onColHeaderMouseEnter={handleColHeaderMouseEnter}
+                    onColHeaderContextMenu={handleColHeaderContextMenu}
                     onRowHeaderMouseDown={handleRowHeaderMouseDown}
                     onRowHeaderMouseEnter={handleRowHeaderMouseEnter}
-                    onSelectAllGrid={() => setSelectionRange({ start: 'A1', end: `${colToLetter(colCount - 1)}${Math.min(200, rowCount)}` })}
+                    onRowHeaderContextMenu={handleRowHeaderContextMenu}
+                    onSelectAllGrid={() => setSelectionRange({ start: 'A1', end: `${colToLetter(colCount - 1)}${rowCount}` })}
                     onAppendColumns={(cnt) => updateTab({ colCount: Math.min(200, colCount + cnt) })}
                     onAppendRows={(cnt) => updateTab({ rowCount: Math.min(5000, rowCount + cnt) })}
                     onApplyColFilter={(cIdx, vals) => setColFilters((prev) => ({ ...prev, [cIdx]: vals }))}
@@ -3245,6 +3928,7 @@ function LabSheetsWorkspaceInner() {
                         delete next[cIdx];
                         return next;
                     })}
+                    onSortColByIdx={(cIdx, dir) => handleSortColumn(dir, cIdx)}
                     childrenOverlay={
                         <EmbeddedChartLayer
                             charts={activeSheet?.charts || []}
@@ -3283,6 +3967,38 @@ function LabSheetsWorkspaceInner() {
                             }}
                         />
                     }
+                />
+
+                {/* Inline Text Edit Floating Context Toolbar */}
+                <FloatingCellToolbar
+                    isDark={isDark}
+                    canEdit={canEdit}
+                    editingCell={editingCell && editingSheetIndex === activeSheetIndex ? editingCell : null}
+                    liveEditValue={liveEditValue}
+                    cellData={editingCell ? activeSheet?.cells?.[editingCell] : null}
+                    containerRef={gridContainerRef}
+                    zoomLevel={activeTab?.zoomLevel || 100}
+                    onApplyLiveStyle={handleApplyLiveStyle}
+                    onApplyLiveBorders={handleApplyLiveBorders}
+                    onCycleFormulaAnchor={() => {
+                        const cur = String(liveEditRef.current?.value || '');
+                        const pos = editCaretPosRef.current ?? cur.length;
+                        const res = cycleFormulaAbsoluteRef(cur, pos);
+                        if (typeof res === 'object' && res !== null) {
+                            handleEditDraftChange(res.formula, res.caretPos);
+                        } else {
+                            handleEditDraftChange(res, String(res).length);
+                        }
+                    }}
+                    onInsertNewLine={handleInsertNewlineInEdit}
+                    onOpenHyperlinkModal={() => setHyperlinkModal({
+                        isOpen: true,
+                        coord: editingCell || selectedCell,
+                        initialText: String(liveEditRef.current?.value || activeSheet?.cells?.[selectedCell]?.val || ''),
+                        initialUrl: activeSheet?.cells?.[selectedCell]?.hyperlink || 'https://'
+                    })}
+                    onCommitEdit={() => handleCommitInlineEdit(null)}
+                    onCancelEdit={handleCancelInlineEdit}
                 />
 
                 {/* Right-Side Drawers */}
@@ -3517,31 +4233,37 @@ function LabSheetsWorkspaceInner() {
                 onPasteSpecial={handlePasteSelection}
                 onClearSelection={() => {
                     const patch = {};
-                    getSelectedCoordsList().forEach((k) => { patch[k] = null; });
-                    commitCellChanges(patch);
+                    getPopulatedSelectedCoordsList().forEach((k) => { patch[k] = null; });
+                    if (Object.keys(patch).length > 0) commitCellChanges(patch);
                 }}
                 onInsertRow={handleInsertRowAt}
                 onInsertCol={handleInsertColAt}
                 onDeleteActiveRow={handleDeleteRow}
                 onDeleteActiveCol={handleDeleteCol}
-                onHideActiveRow={() => {
-                    const p = parseCellCoord(selectedCell);
-                    if (!p) return;
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        next[activeSheetIndex].hiddenRows = Array.from(new Set([...normalizeHiddenIndices(next[activeSheetIndex].hiddenRows), p.row]));
-                        return { sheets: next, isDirty: true };
-                    });
-                }}
-                onHideActiveCol={() => {
-                    const p = parseCellCoord(selectedCell);
-                    if (!p) return;
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        next[activeSheetIndex].hiddenCols = Array.from(new Set([...normalizeHiddenIndices(next[activeSheetIndex].hiddenCols), p.col]));
-                        return { sheets: next, isDirty: true };
-                    });
-                }}
+                onHideActiveRow={() => handleHideSelectedRows()}
+                onHideActiveCol={() => handleHideSelectedCols()}
+                onUnhideRowsCols={() => updateTab((tab) => {
+                    const next = cloneSheetsShallow(tab.sheets);
+                    next[activeSheetIndex].hiddenRows = [];
+                    next[activeSheetIndex].hiddenCols = [];
+                    return { sheets: next, isDirty: true };
+                })}
+                onAutoFitRow={handleAutoFitRow}
+                onAutoFitCol={handleAutoFitCol}
+                onResizeSelectedRows={handleResizeSelectedRows}
+                onResizeSelectedCols={handleResizeSelectedCols}
+                onSortColumn={handleSortColumn}
+                onToggleAutoFilter={() => setAutoFilterActive((v) => !v)}
+                onSetFreeze={(r, c) => updateTab((tab) => {
+                    const next = cloneSheetsShallow(tab.sheets);
+                    next[activeSheetIndex].freezeRows = r;
+                    next[activeSheetIndex].freezeCols = c;
+                    return { sheets: next, freezeRows: r, freezeCols: c, isDirty: true };
+                })}
+                freezeRows={freezeRows}
+                freezeCols={freezeCols}
+                onApplyCellStyle={applyCellStyleToSelection}
+                onApplyBorders={handleApplyBorders}
                 onAddCommentAtCell={() => setShowCommentsDrawer(true)}
                 validationDropdown={validationDropdown}
                 onCloseValidationDropdown={() => setValidationDropdown(null)}
@@ -3643,6 +4365,10 @@ function LabSheetsWorkspaceInner() {
                 onExecuteRemoveDuplicates={handleExecuteRemoveDuplicates}
                 showSplitText={showSplitText}
                 onCloseSplitText={() => setShowSplitText(false)}
+                showDataEntryForm={showDataEntryForm}
+                onCloseDataEntryForm={() => setShowDataEntryForm(false)}
+                onCommitCellChanges={commitCellChanges}
+                selectedCell={selectedCell}
                 onExecuteSplitText={handleExecuteSplitText}
                 hyperlinkModal={hyperlinkModal}
                 setHyperlinkModal={setHyperlinkModal}
