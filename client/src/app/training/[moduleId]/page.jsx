@@ -260,8 +260,10 @@ export default function TrainingModulePage() {
                                                     mcq: { label: '📝 MCQ', bg: 'bg-amber-50 text-amber-700 border-amber-200' },
                                                     fill_blank: { label: '🧩 Cloze', bg: 'bg-cyan-50 text-cyan-700 border-cyan-200' },
                                                     case_study: { label: '🏢 Case Study', bg: 'bg-purple-50 text-purple-700 border-purple-200' },
+                                                    assertion_reason: { label: '⚖️ Assertion-Reason', bg: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+                                                    code_trace: { label: '📋 Dry-Run Trace', bg: 'bg-teal-50 text-teal-700 border-teal-200' },
                                                     bug_fix: { label: '🐞 PR Bug Hunt', bg: 'bg-rose-50 text-rose-700 border-rose-200' },
-                                                    code_debug: { label: '🐞 CBSE Debug', bg: 'bg-red-50 text-red-700 border-red-200' },
+                                                    code_debug: { label: '🐞 Code Debug', bg: 'bg-red-50 text-red-700 border-red-200' },
                                                     coding: { label: '⚡ Coding Lab', bg: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                                                 }[type] || { label: '⚡ Coding Lab', bg: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
 

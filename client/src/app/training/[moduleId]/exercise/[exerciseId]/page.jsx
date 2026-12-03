@@ -363,6 +363,20 @@ export default function ExerciseEditorPage() {
                                 setBlankAnswers(parsed.answers);
                             }
                         } catch {}
+                    } else if (exType === 'assertion_reason' && latestSub.code) {
+                        try {
+                            const parsed = typeof latestSub.code === 'string' ? JSON.parse(latestSub.code) : latestSub.code;
+                            if (parsed.selectedOption !== undefined && parsed.selectedOption !== null) {
+                                setSelectedMcqOption(Number(parsed.selectedOption));
+                            }
+                        } catch {}
+                    } else if (exType === 'code_trace' && latestSub.code) {
+                        try {
+                            const parsed = typeof latestSub.code === 'string' ? JSON.parse(latestSub.code) : latestSub.code;
+                            if (Array.isArray(parsed.traceRows)) {
+                                setTraceRows(parsed.traceRows);
+                            }
+                        } catch {}
                     } else if (exType === 'case_study' && latestSub.code) {
                         try {
                             const parsed = typeof latestSub.code === 'string' ? JSON.parse(latestSub.code) : latestSub.code;
@@ -376,6 +390,10 @@ export default function ExerciseEditorPage() {
                 // Initialize empty defaults if not restored from submission
                 if (exType === 'fill_blank' && (!latestSub || !latestSub.code) && ex.testCases?.blanks) {
                     setBlankAnswers(new Array(ex.testCases.blanks.length).fill(''));
+                } else if (exType === 'code_trace' && (!latestSub || !latestSub.code) && ex.testCases?.tableHeaders) {
+                    const rCount = Number(ex.testCases.rowCount) || 3;
+                    const cCount = ex.testCases.tableHeaders.length || 2;
+                    setTraceRows(Array.from({ length: rCount }, () => new Array(cCount).fill('')));
                 } else if (exType === 'case_study' && (!latestSub || !latestSub.code) && ex.testCases?.questions) {
                     const initMap = {};
                     ex.testCases.questions.forEach(q => { initMap[q.id] = null; });
@@ -548,7 +566,7 @@ export default function ExerciseEditorPage() {
             case 'code_trace':
                 return <span className="text-xs bg-teal-500/20 text-teal-300 border border-teal-500/30 px-2 py-0.5 rounded font-semibold flex items-center gap-1"><ListOrdered className="w-3 h-3"/> Dry-Run Trace</span>;
             case 'code_debug':
-                return <span className="text-xs bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-semibold flex items-center gap-1"><AlertTriangle className="w-3 h-3"/> CBSE Error Debug</span>;
+                return <span className="text-xs bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded font-semibold flex items-center gap-1"><AlertTriangle className="w-3 h-3"/> Code Error Debug</span>;
             default:
                 return <span className="text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded font-semibold flex items-center gap-1"><Code2 className="w-3 h-3"/> Coding Lab</span>;
         }
@@ -1315,7 +1333,7 @@ export default function ExerciseEditorPage() {
                     <div className="w-5/12 bg-slate-800/95 border-r border-slate-700 p-6 overflow-y-auto space-y-4">
                         <div className="text-slate-200">
                             <h2 className="text-sm font-bold text-indigo-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                                <Compass className="w-4 h-4" /> CBSE Assertion & Reason
+                                <Compass className="w-4 h-4" /> Assertion & Reason
                             </h2>
                             <div className="text-xs text-slate-100 leading-relaxed space-y-2">
                                 <MathRenderer content={exercise.description} textClassName="text-slate-100" />
@@ -1324,7 +1342,7 @@ export default function ExerciseEditorPage() {
 
                         <div className="p-4 bg-indigo-950/40 border border-indigo-500/20 rounded-2xl space-y-2 text-xs text-indigo-200">
                             <span className="font-bold flex items-center gap-1.5 text-indigo-300">
-                                <Lightbulb className="w-4 h-4 text-amber-400" /> CBSE Strategy Tip:
+                                <Lightbulb className="w-4 h-4 text-amber-400" /> Evaluation Strategy Tip:
                             </span>
                             <p>1. Check if Assertion (A) is a true statement on its own.</p>
                             <p>2. Check if Reason (R) is a true statement on its own.</p>
@@ -1433,7 +1451,7 @@ export default function ExerciseEditorPage() {
                     <div className="w-5/12 bg-slate-800/95 border-r border-slate-700 p-6 overflow-y-auto space-y-4">
                         <div className="text-slate-200">
                             <h2 className="text-sm font-bold text-teal-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                                <ListOrdered className="w-4 h-4" /> CBSE Dry-Run Trace Table
+                                <ListOrdered className="w-4 h-4" /> Dry-Run Trace Table
                             </h2>
                             <div className="text-xs text-slate-100 leading-relaxed space-y-2">
                                 <MathRenderer content={exercise.description} textClassName="text-slate-100" />
@@ -1553,7 +1571,7 @@ export default function ExerciseEditorPage() {
                     <div className="w-5/12 bg-slate-800/95 border-r border-slate-700 p-6 overflow-y-auto space-y-4">
                         <div className="text-slate-200">
                             <h2 className="text-sm font-bold text-rose-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                                <AlertTriangle className="w-4 h-4" /> CBSE Error Spotting & Debugging
+                                <AlertTriangle className="w-4 h-4" /> Error Spotting & Debugging
                             </h2>
                             <div className="text-xs text-slate-100 leading-relaxed space-y-2">
                                 <MathRenderer content={exercise.description} textClassName="text-slate-100" />
@@ -1571,7 +1589,7 @@ export default function ExerciseEditorPage() {
 
                         {submittedData?.results?.[0]?.explanation && (
                             <div className="p-4 bg-slate-900 border border-slate-700 rounded-2xl space-y-2">
-                                <span className="text-xs font-bold text-emerald-400">CBSE Solution Note:</span>
+                                <span className="text-xs font-bold text-emerald-400">Solution Note:</span>
                                 <div className="text-xs text-slate-200 leading-relaxed">
                                     <MathRenderer content={submittedData.results[0].explanation} textClassName="text-slate-200" />
                                 </div>

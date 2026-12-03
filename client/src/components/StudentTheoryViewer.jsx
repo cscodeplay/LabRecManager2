@@ -490,7 +490,7 @@ export default function StudentTheoryViewer({
             {activeTab === 'traps' && (
                 <div className="space-y-4">
                     <h3 className="text-xs font-black uppercase tracking-widest text-amber-400 flex items-center gap-2">
-                        <span>⚠️ CBSE Board Traps: Side-by-Side Code Comparison</span>
+                        <span>⚠️ Common Traps & Pitfalls: Side-by-Side Code Comparison</span>
                     </h3>
                     
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -531,7 +531,7 @@ export default function StudentTheoryViewer({
                     {unit?.cbseTips && unit.cbseTips.length > 0 && (
                         <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 space-y-2">
                             <span className="font-bold text-amber-900 dark:text-amber-200 text-xs flex items-center gap-1.5">
-                                💡 CBSE High-Yield Examination Tips:
+                                💡 Key Examination & Conceptual Tips:
                             </span>
                             <ul className="list-disc list-inside text-xs text-amber-800 dark:text-amber-300 space-y-1">
                                 {unit.cbseTips.map((tip, tIdx) => (
@@ -707,7 +707,7 @@ function extractOrSynthesizeVisualPayload(unit, rawContent, language) {
     // 1. Physics: Magnetic Field & Electromagnetism Domain
     if (/\b(magnetic|magnetism|lorentz|biot[\s-]?savart|ampere|solenoid|toroid|galvanometer|cyclotron|tesla|gauss)\b/i.test(textSample)) {
         return {
-            domain: 'Physics & Electromagnetism (Class 12 CBSE)',
+            domain: 'Physics & Electromagnetism (Class 12)',
             coreIntuition: 'A moving electric charge creates a <strong>Magnetic Field ($\\vec{B}$)</strong> and experiences a transverse <strong>Lorentz Force $\\vec{F}_m = q(\\vec{v} \\times \\vec{B})$</strong>. Because the force is strictly orthogonal to velocity ($\\vec{F} \\perp \\vec{v}$), the magnetic field does <span class="text-emerald-400 font-bold underline">ZERO WORK</span> on the particle ($W = 0$). Speed and kinetic energy remain completely invariant while the trajectory bends into a circle or helix.',
             animStages: [
                 {
@@ -808,7 +808,7 @@ function extractOrSynthesizeVisualPayload(unit, rawContent, language) {
                     { title: '🏛️ Governing Field Laws', nodes: ['Oersted Discovery (Current produces B)', 'Biot-Savart Law (dB ∝ I dl sinθ / r²)', 'Ampere Circuital Law (∮ B·dl = μ₀ I)'] },
                     { title: '⚡ Moving Charge Dynamics', nodes: ['Lorentz Force F = q(E + v × B)', 'Transverse circular orbit (r = mv/qB)', 'Helical trajectory (pitch p = v_par * T)', 'Velocity Selector (v = E/B)'] },
                     { title: '🧲 Current Distributions & Devices', nodes: ['Circular Coil Center (B = μ₀I / 2R)', 'Straight Wire (B = μ₀I / 2πr)', 'Long Solenoid (B = μ₀ n I)', 'Moving Coil Galvanometer (τ = NIAB)'] },
-                    { title: '⚠️ CBSE High-Yield Traps', nodes: ['Work done by static B is ALWAYS zero', 'Stationary charges experience ZERO magnetic force', 'Magnetic field lines form continuous closed loops', 'Doubling N doubles galvanometer resistance!'] }
+                    { title: '⚠️ High-Yield Conceptual Traps', nodes: ['Work done by static B is ALWAYS zero', 'Stationary charges experience ZERO magnetic force', 'Magnetic field lines form continuous closed loops', 'Doubling N doubles galvanometer resistance!'] }
                 ]
             },
             traps: {

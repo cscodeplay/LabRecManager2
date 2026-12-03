@@ -1726,7 +1726,7 @@ export default function PedagogyBuilderPage() {
                                         { id: 'case_study', label: '🏢 Case Study' },
                                         { id: 'assertion_reason', label: '⚖️ Assertion-Reason' },
                                         { id: 'code_trace', label: '🔍 Dry-Run Trace' },
-                                        { id: 'code_debug', label: '🐞 CBSE Error Debug' }
+                                        { id: 'code_debug', label: '🐞 Code Error Debug' }
                                     ].map(t => (
                                         <button
                                             key={t.id}
@@ -1910,7 +1910,7 @@ export default function PedagogyBuilderPage() {
                             {exerciseForm.exerciseType === 'assertion_reason' && (
                                 <div className="space-y-4 p-4 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/30 dark:bg-indigo-950/20">
                                     <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400 flex items-center gap-1.5">
-                                        ⚖️ CBSE Assertion-Reasoning Configuration
+                                        ⚖️ Assertion-Reasoning Configuration
                                     </h4>
                                     <div>
                                         <label className="text-xs font-semibold block mb-1">Assertion Statement (A):</label>
@@ -1931,7 +1931,7 @@ export default function PedagogyBuilderPage() {
                                         />
                                     </div>
                                     <div>
-                                        <label className="text-xs font-semibold block mb-1">Correct CBSE Assessment Option:</label>
+                                        <label className="text-xs font-semibold block mb-1">Correct Assessment Option:</label>
                                         <select
                                             value={exerciseForm.arData.correctOption}
                                             onChange={e => setExerciseForm(f => ({ ...f, arData: { ...f.arData, correctOption: Number(e.target.value) } }))}
@@ -1959,7 +1959,7 @@ export default function PedagogyBuilderPage() {
                             {exerciseForm.exerciseType === 'code_trace' && (
                                 <div className="space-y-4 p-4 rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/30 dark:bg-teal-950/20">
                                     <h4 className="text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
-                                        🔍 CBSE Dry-Run Trace Table Configuration
+                                        🔍 Dry-Run Trace Table Configuration
                                     </h4>
                                     <div>
                                         <label className="text-xs font-semibold block mb-1">Code Snippet to Trace:</label>
@@ -2014,7 +2014,7 @@ export default function PedagogyBuilderPage() {
                             {exerciseForm.exerciseType === 'code_debug' && (
                                 <div className="space-y-4 p-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/30 dark:bg-rose-950/20">
                                     <h4 className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400 flex items-center gap-1.5">
-                                        🐞 CBSE Error Spotting & Debugging Configuration
+                                        🐞 Error Spotting & Debugging Configuration
                                     </h4>
                                     <div>
                                         <label className="text-xs font-semibold block mb-1">Buggy Code Snippet (Shown to Student):</label>
@@ -2070,7 +2070,7 @@ export default function PedagogyBuilderPage() {
                                         />
                                     </div>
                                     <div>
-                                        <label className="text-xs font-semibold block mb-1">CBSE Marking Scheme & Explanation:</label>
+                                        <label className="text-xs font-semibold block mb-1">Marking Scheme & Explanation:</label>
                                         <textarea
                                             value={exerciseForm.debugData.explanation}
                                             onChange={e => setExerciseForm(f => ({ ...f, debugData: { ...f.debugData, explanation: e.target.value } }))}
@@ -2572,14 +2572,14 @@ export default function PedagogyBuilderPage() {
                                     <div className="space-y-2">
                                         <div className="flex items-center justify-between">
                                             <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                                                CBSE Exam Tips & Pitfalls ({theoryForm.cbseTips.length})
+                                                Exam Tips & Pitfalls ({theoryForm.cbseTips.length})
                                             </label>
                                             <button
                                                 type="button"
                                                 onClick={() => setTheoryForm(f => ({ ...f, cbseTips: [...f.cbseTips, ''] }))}
                                                 className="btn btn-secondary text-xs py-1 px-2.5 rounded-lg flex items-center gap-1 font-semibold"
                                             >
-                                                <Plus className="w-3.5 h-3.5" /> Add CBSE Tip
+                                                <Plus className="w-3.5 h-3.5" /> Add Exam Tip
                                             </button>
                                         </div>
                                         {theoryForm.cbseTips.map((tip, tIdx) => (
@@ -2732,6 +2732,7 @@ export default function PedagogyBuilderPage() {
                                         <option value="CBSE">CBSE</option>
                                         <option value="PSEB">PSEB</option>
                                         <option value="ICSE">ICSE</option>
+                                        <option value="Standard">Standard Curriculum</option>
                                         <option value="Custom">Custom</option>
                                     </select>
                                 </div>

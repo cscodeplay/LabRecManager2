@@ -428,7 +428,7 @@ export default function AdminTrainingModules() {
                                                     </span>
                                                 </td>
                                                 <td className="py-3.5 px-3 font-medium text-slate-600 dark:text-slate-300">
-                                                    {mod.boardAligned || 'CBSE'} • Class {mod.classLevel || 11}
+                                                    {mod.boardAligned ? `${mod.boardAligned} • ` : 'Structured Track • '}Class {mod.classLevel || 11}
                                                 </td>
                                                 <td className="py-3.5 px-3 text-center font-bold text-slate-800 dark:text-slate-200">
                                                     {mod._count?.units || mod.totalUnits || 0}
