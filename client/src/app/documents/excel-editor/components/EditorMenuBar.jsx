@@ -10,7 +10,7 @@ import {
     AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
     WrapText, Combine, Sparkles, PaintBucket, Type, ArrowUpAZ, ArrowDownZA, Filter,
     ShieldCheck, Tags, ScissorsLineDashed, EyeOff, Database, RefreshCw, HelpCircle,
-    Keyboard, BookOpen, Check, ChevronRight, Sun, Moon, Layers, Upload, FileText
+    Keyboard, BookOpen, Check, ChevronRight, Sun, Moon, Layers, Upload, FileText, Pencil
 } from 'lucide-react';
 
 /**
@@ -34,6 +34,7 @@ export default function EditorMenuBar({
     autoFilterActive,
     isFullscreen,
     densityMode,
+    ribbonMode,
     zoomLevel,
     freezeRows,
     freezeCols,
@@ -46,6 +47,8 @@ export default function EditorMenuBar({
     onOpenMediaFiles,
     onOpenGoogleDrive,
     onSave,
+    onRename,
+    onSaveAs,
     onMakeCopy,
     onOpenRevisions,
     onOpenPrintPreview,
@@ -75,6 +78,7 @@ export default function EditorMenuBar({
     onToggleAutoFilter,
     onSetZoom,
     onSetDensityMode,
+    onToggleRibbonMode,
     onSetFreeze,
     onFreezeToSelection,
     onToggleFullscreen,
@@ -115,10 +119,13 @@ export default function EditorMenuBar({
     onOpenSchoolDataModal,
     onRecalculateAll,
     // Tools actions
+    onToggleOfficeIntel,
+    onToggleOfficeIntelSidebar,
     onToggleLabIntel,
     onToggleLabIntelSidebar,
     onToggleChartBuilder,
-    onToggleCommentsDrawer
+    onToggleCommentsDrawer,
+    onOpenCommandPalette
 }) {
     const [openMenuKey, setOpenMenuKey] = useState(null);
     const [openSubKey, setOpenSubKey] = useState(null);
@@ -176,6 +183,8 @@ export default function EditorMenuBar({
                 { id: 'open-drive', label: 'Import from Google Drive...', icon: FolderOpen, onClick: onOpenGoogleDrive },
                 { type: 'sep' },
                 { id: 'save', label: 'Save Workbook', shortcut: 'Ctrl+S', icon: Save, disabled: !canEdit, onClick: onSave },
+                { id: 'rename-wb', label: 'Rename Workbook...', icon: Pencil, disabled: !canEdit, onClick: onRename },
+                { id: 'save-as', label: 'Save As / Save a Copy...', shortcut: 'Ctrl+Shift+S', icon: Copy, onClick: onSaveAs },
                 { id: 'make-copy', label: 'Make a Copy (New Tab)', icon: Copy, onClick: onMakeCopy },
                 { id: 'revisions', label: 'Version History...', icon: Clock, disabled: !hasDocId || !isAuthenticated, onClick: onOpenRevisions },
                 { type: 'sep' },
@@ -267,6 +276,13 @@ export default function EditorMenuBar({
                 },
                 { type: 'sep' },
                 { id: 'theme-toggle', label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode', icon: isDark ? Sun : Moon, onClick: onToggleTheme },
+                ...(onToggleRibbonMode ? [{
+                    id: 'ribbon-mode',
+                    label: ribbonMode === 'classic' ? 'Use Simplified Ribbon' : 'Use Classic Grouped Ribbon',
+                    role: 'menuitemcheckbox',
+                    checked: ribbonMode === 'classic',
+                    onClick: onToggleRibbonMode
+                }] : []),
                 { id: 'fullscreen', label: 'Fullscreen Workspace', role: 'menuitemcheckbox', checked: isFullscreen, icon: Maximize2, onClick: onToggleFullscreen }
             ]
         },
@@ -416,8 +432,8 @@ export default function EditorMenuBar({
             key: 'tools',
             label: 'Tools',
             items: [
-                { id: 'labintel-bar', label: 'LabIntel AI Formula Bar', shortcut: 'Ctrl+K', icon: Sparkles, disabled: !canEdit, onClick: onToggleLabIntel },
-                { id: 'labintel-side', label: 'LabIntel Analyst Sidebar...', icon: Sparkles, onClick: onToggleLabIntelSidebar },
+                { id: 'officeintel-bar', label: 'OfficeIntel Quick Command Bar', shortcut: 'Ctrl+K', icon: Sparkles, disabled: !canEdit, onClick: onToggleOfficeIntel || onToggleLabIntel },
+                { id: 'officeintel-side', label: 'OfficeIntel Analyst & Tables...', icon: Sparkles, onClick: onToggleOfficeIntelSidebar || onToggleLabIntelSidebar },
                 { id: 'chart-side', label: 'Chart Builder & Inspector...', icon: BarChart2, onClick: onToggleChartBuilder },
                 { id: 'comments-drawer', label: 'Comments & Discussions...', icon: MessageSquare, disabled: !hasDocId, onClick: onToggleCommentsDrawer }
             ]
@@ -426,6 +442,7 @@ export default function EditorMenuBar({
             key: 'help',
             label: 'Help',
             items: [
+                ...(onOpenCommandPalette ? [{ id: 'tell-me', label: 'Tell Me (Search Commands)...', shortcut: 'Alt+Q', icon: Search, onClick: onOpenCommandPalette }] : []),
                 { id: 'shortcuts', label: 'Keyboard Shortcuts & Function Catalog', shortcut: 'Shift+?', icon: Keyboard, onClick: onOpenShortcutsModal },
                 { id: 'welcome-help', label: 'Open LabSheets Welcome Hub & Templates', icon: BookOpen, onClick: onOpenWelcomeHub }
             ]

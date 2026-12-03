@@ -8,6 +8,7 @@ const aiService = require('../services/ai.service');
 const chatbotService = require('../services/chatbot.service');
 const notificationService = require('../services/notificationService');
 const mcpManager = require('../services/mcpManager.service');
+const { sanitizeOfficeIntelSpreadsheetResponse } = require('../utils/officeIntelSanitizer');
 const fs = require('fs');
 const path = require('path');
 
@@ -820,19 +821,19 @@ router.post('/scan-question-image', optionalAuth, safeImageUpload, asyncHandler(
 }));
 
 /**
- * @route   POST /api/ai/sheets-copilot
- * @desc    LabIntel AI Assistant for LabSheets (powered by Gemini / AI Engine)
+ * @route   POST /api/ai/office-intel (and /api/ai/sheets-copilot alias)
+ * @desc    OfficeIntel AI Assistant for LabSheets (table creation, formulas & smart aggregates)
  * @access  OptionalAuth
  */
-router.post('/sheets-copilot', optionalAuth, asyncHandler(async (req, res) => {
+const handleOfficeIntelSheetsRequest = asyncHandler(async (req, res) => {
     const { prompt, sheetContext = {}, actionType = 'auto' } = req.body;
 
     if (!prompt || !prompt.trim()) {
         return res.status(400).json({ success: false, message: 'Prompt instruction is required' });
     }
 
-    const activeSheetName = sheetContext.activeSheet || sheetContext.sheetName || 'Sheet1';
-    const activeCell = sheetContext.activeCell || 'A1';
+    const activeSheetName = sheetContext.activeSheet || sheetContext.activeSheetName || sheetContext.sheetName || 'Sheet1';
+    const activeCell = sheetContext.activeCell || sheetContext.selectedCell || 'A1';
     const selectedRange = sheetContext.selectedRange || sheetContext.selectionRange || activeCell;
     const selectedRangeValues = sheetContext.selectedRangeValues || {};
     const columns = sheetContext.columns || [];
@@ -840,20 +841,32 @@ router.post('/sheets-copilot', optionalAuth, asyncHandler(async (req, res) => {
     const sampleRows = sheetContext.sampleRows || [];
     const usedRange = sheetContext.usedRange || '';
     const activeColDataRange = sheetContext.activeColumnDataRange || '';
+    const structure = sheetContext.structure || null;
 
-    const systemPrompt = `You are LabIntel AI, an intelligent scientific, academic, and laboratory spreadsheet assistant for LabSheets in LabRecManager.
-Your goal is to inspect the spreadsheet data context, infer the scientific or academic domain, select the mathematically and scientifically appropriate formulas, determine the correct cell coordinates and ranges, and provide clear suggestions that the user can review and apply.
+    const systemPrompt = `You are OfficeIntel AI, an intelligent spreadsheet analyst, data table creator, and formula engine assistant in LabRecManager.
+Your goal is to inspect the spreadsheet context (or build complete structured Excel tables from scratch), separate raw input cells from existing summary/total rows or columns, place horizontal and vertical formulas in the right slots, and return valid JSON ready to apply directly to the sheet.
 
 CURRENT SPREADSHEET CONTEXT:
 - Sheet Title: ${sheetContext.title || 'Untitled Sheet'}
 - Active Sheet: ${activeSheetName}
 - Target Active Cell (Focused by user): ${activeCell}
-- User Selected Range: ${selectedRange}
+- User Selected Range: ${typeof selectedRange === 'object' ? `${selectedRange.start}:${selectedRange.end}` : selectedRange}
 ${Object.keys(selectedRangeValues).length > 0 ? `- Selected Cell Values: ${JSON.stringify(selectedRangeValues)}` : ''}
-${activeColDataRange ? `- Data in Active Column above target cell (${activeCell}): Range ${activeColDataRange}` : ''}
-- Sheet Bounding Box (Used Range): ${usedRange || 'A1:H10'}
+${activeColDataRange ? `- Data in Active Column above target cell (${activeCell}): Input Range ${activeColDataRange}` : ''}
+- Sheet Bounding Box (Used Range): ${usedRange || 'Empty Sheet'}
+${structure && !structure.isEmpty ? `
+SEMANTIC STRUCTURE CLASSIFICATION (CRITICAL — FOLLOW STRICTLY):
+- Header Row: ${structure.headerRow}
+- Raw Input Rows: ${structure.inputStartRow}..${structure.lastInputRow}
+- Raw Input Metric Columns: ${JSON.stringify(structure.inputColLetters || [])}
+- Identifier Columns (NEVER average/sum/max these): ${JSON.stringify(structure.identifierColLetters || [])}
+- Existing Summary/Derived Columns (e.g. Total/Avg — EXCLUDE from row horizontal input sums unless explicitly requested): ${JSON.stringify(structure.summaryColLetters || [])}
+- Existing Summary/Total Rows (CRITICAL: EXCLUDE from MAX/MIN/AVERAGE/MEDIAN/SUM of subjects!): ${JSON.stringify(structure.summaryRowNumbers || [])}
+- Next Horizontal Placement Column (right after input/used cols): ${structure.nextHorizontalColLetter || 'D'} (First col after raw inputs: ${structure.firstEmptyAfterInputColLetter || structure.nextHorizontalColLetter || 'D'})
+- Next Vertical Placement Row (right after last data/summary row): ${structure.nextVerticalRow || (structure.lastPopulatedRow + 1)}
+` : '- Sheet is currently empty: use "tableData" to generate headers, sample input rows, horizontal Total/Average columns right after the last input column, AND vertical summary rows (Total, Max, Min, Average) right below the input rows!'}
 
-DETECTED COLUMNS & DATA RANGES:
+DETECTED COLUMNS & RANGES:
 ${columns.length > 0 ? JSON.stringify(columns, null, 2) : 'No explicit column summary available.'}
 
 DETECTED COLUMN HEADERS:
@@ -862,84 +875,66 @@ ${headers.length > 0 ? JSON.stringify(headers, null, 2) : 'No explicit headers d
 ACTUAL SHEET DATA ROWS:
 ${sampleRows.length > 0 ? JSON.stringify(sampleRows, null, 2) : 'Sheet is currently empty.'}
 
-CRITICAL INSTRUCTIONS & INTELLIGENCE RULES (DO NOT HARDCODE - ANALYZE THE CONTEXT DYNAMICALLY):
-1. SEMANTIC DOMAIN INFERENCE:
-   - Carefully analyze the detected headers and sample data rows to recognize the subject domain:
-     * Chemistry Periodic Table (e.g. Element Name, Atomic Number Z, Mass Number A):
-       -> Suggest calculating Number of Neutrons: Neutrons = Mass Number - Atomic Number.
-          For each row r, the formula is =C{r}-B{r} in a new column "Neutrons" (e.g. Col D).
-     * Chemistry Solutions & Titrations (e.g. Solute Moles, Solution Volume, Concentration, Absorbance):
-       -> Suggest Molarity (=MOLARITY(moles, volume) or =moles/volume), Dilution (=DILUTION(c1, v1, c2)), or pH (=PH(h_ion)).
-     * Physics Kinematics & Linear Calibration (e.g. Concentration vs Absorbance):
-       -> Suggest calibration curve slope (=SLOPE(y_range, x_range)) and intercept (=INTERCEPT(y_range, x_range)).
-     * Academic Grading / Marksheets (e.g. Student Name, Subject marks):
-       -> Suggest Total (=SUM(range)), Percentage (=(Total/Max)*100), Class Average (=AVERAGE(col_range)), or Grade (=IF(...)).
-     * General Statistical Analysis:
-       -> When asked to analyze data or calculate statistics (Mean, Median, Mode, StDev, Min, Max), identify the numeric columns and compute appropriate formulas with exact ranges.
+CRITICAL INTELLIGENCE RULES:
+1. EXCLUDING TOTALS & IDENTIFIERS FROM AGGREGATES:
+   - Whenever computing subject/column MAX, MIN, AVERAGE, MEDIAN, MODE, COUNT, or SUM across records:
+     STRICTLY restrict the range to RAW INPUT ROWS ONLY (Rows ${structure?.inputStartRow || 2} to ${structure?.lastInputRow || 'lastInputRow'}).
+     NEVER include a Total, Grand Total, All Students, Max, Min, or Average summary row inside MAX/MIN/AVERAGE!
+   - Whenever computing row-level Totals/Averages (e.g., Total of each student across subjects):
+     STRICTLY restrict the range to RAW INPUT METRIC COLUMNS ONLY (exclude identifier columns like Roll No / S.No / ID and exclude summary columns like Total / Percentage).
+   - When generating a complete table via "tableData" that has student rows, a "Total" column per student, a "Total" row of all students, and "Max"/"Min"/"Average" rows:
+     ensure every =MAX(...), =MIN(...), =AVERAGE(...) formula in those summary rows references ONLY the student input rows (never the Total row!), and never applies Max/Min/Average to an ID column!
 
-2. WHERE TO APPLY (SPATIAL DECISION MAKING):
-   - Row-by-Row Metrics (e.g. Neutrons per element, Total marks per student, Price*Qty):
-     * action: "insert_column"
-     * targetColLetter: the next available empty column immediately to the right of the existing data (e.g. if columns A, B, C have data, use column D).
-     * columnData:
-       {
-         "header": "Neutrons",
-         "targetColLetter": "D",
-         "startRow": 2,
-         "formulas": ["=C2-B2", "=C3-B3", "=C4-B4", ...]
-       }
-   - Column Aggregations & Summary Statistics (e.g. Mean, Median, Mode, Average, Sum, Min, Max):
-     * If a single statistic is requested/suggested:
-       action: "insert_formula"
-       targetCell: the cell immediately below the column data (or ${activeCell} if focused there).
-       formula: the exact formula (e.g. =AVERAGE(D2:D10)).
-     * If multiple statistics are requested/suggested (e.g. "calculate mean, median, mode"):
-       action: "batch_update"
-       batchUpdates: mapping consecutive cells (e.g. ${activeCell} for Mean, the next row down for Median, and the next row down for Mode).
-       Example:
-       "batchUpdates": {
-         "D11": "=AVERAGE(D2:D10)",
-         "D12": "=MEDIAN(D2:D10)",
-         "D13": "=MODE(D2:D10)"
-       }
-   - If user explicitly focused or requested cell ${activeCell}:
-     * Set targetCell to ${activeCell} and bind formula arguments to the appropriate data range.
+2. ACCURATE HORIZONTAL & VERTICAL AGGREGATE PLACEMENT:
+   - Horizontal row aggregates (e.g., Total of each student): place in the column IMMEDIATELY AFTER the last input metric column (use "columnData" or "columns" with "targetColLetter": "${structure?.nextHorizontalColLetter || 'nextCol'}").
+   - Vertical column aggregates (e.g., Max, Min, Average, Total per subject): place IMMEDIATELY BELOW the last data/summary row using "summaryRows" (or "batchUpdates") — NOT inside the input rows and NOT overwriting existing data!
 
-3. ACCURATE RANGE BINDING:
-   - Use the EXACT column letters and row numbers present in DETECTED COLUMNS and ACTUAL SHEET DATA ROWS.
-   - NEVER assume column B or arbitrary rows B2:B12 if the user's data is in other columns or row numbers.
-
-4. USER PROMPT & SUGGESTION INTERACTION:
-   - Provide a clear, actionable suggestion with:
-     * "suggestionTitle": A concise, descriptive headline for the suggested calculation (e.g. "Calculate Number of Neutrons (Mass Number - Atomic Number)").
-     * "explanation": A clear explanation of the scientific/domain rationale and formula syntax.
-     * The appropriate action, formula, targetCell, columnData, or batchUpdates matching the schema below.
+3. CREATING COMPLETE EXCEL DATA & MULTI-COLUMN/MULTI-ROW AGGREGATES:
+   - If the user asks to create data/tables/marksheets/budgets: return "action": "generate_table" with "tableData" containing Excel formulas (not static hardcoded totals!).
+   - If the user asks to add multiple horizontal columns (e.g. Total AND Percentage): return "columns": [ { header, targetColLetter, startRow, formulas }, ... ].
+   - If the user asks for multiple vertical aggregates (e.g. Total AND Max AND Min AND Average per subject): return "summaryRows": [ { "label": "Max", "row": <rowNum>, "cells": { "C": "=MAX(C2:C6)", "D": "=MAX(D2:D6)" } }, ... ] OR "batchUpdates".
 
 STRICT OUTPUT JSON SCHEMA:
 {
-  "suggestionTitle": "Descriptive Title of Suggested Calculation",
-  "explanation": "Clear explanation of what was analyzed or calculated (Markdown supported)",
+  "suggestionTitle": "Descriptive Title",
+  "explanation": "Clear explanation of range choice & placement (Markdown supported)",
   "action": "insert_column" | "insert_formula" | "batch_update" | "generate_table" | "insights",
-  "formula": "=C2-B2",
+  "formula": "=MAX(C2:C6)",
   "targetCell": "${activeCell}",
   "columnData": {
-    "header": "Neutrons",
-    "targetColLetter": "D",
-    "startRow": 2,
-    "formulas": ["=C2-B2", "=C3-B3", "=C4-B4"]
+    "header": "Total",
+    "targetColLetter": "${structure?.nextHorizontalColLetter || 'E'}",
+    "startRow": ${structure?.inputStartRow || 2},
+    "formulas": ["=SUM(B2:D2)"]
   },
+  "columns": [
+    {
+      "header": "Total",
+      "targetColLetter": "${structure?.nextHorizontalColLetter || 'E'}",
+      "startRow": ${structure?.inputStartRow || 2},
+      "formulas": ["=SUM(B2:D2)"]
+    }
+  ],
+  "summaryRows": [
+    {
+      "label": "Max",
+      "row": ${structure?.nextVerticalRow || 8},
+      "cells": { "B": "=MAX(B2:B6)" }
+    }
+  ],
   "batchUpdates": {
-    "${activeCell}": "=AVERAGE(...)"
+    "${activeCell}": "=MAX(B2:B6)"
   },
   "tableData": {
     "startCell": "A1",
-    "headers": ["Metric", "Value"],
-    "rows": [["Mean", "=AVERAGE(...)"]]
+    "headers": ["Roll No", "Student", "Math", "Science", "Total"],
+    "rows": [
+      [1, "Aarav", 88, 92, "=SUM(C2:D2)"],
+      ["Total", "", "=SUM(C2:C2)", "=SUM(D2:D2)", "=SUM(E2:E2)"],
+      ["Max", "", "=MAX(C2:C2)", "=MAX(D2:D2)", ""]
+    ]
   },
-  "insights": [
-    "Domain observation or insight 1...",
-    "Domain observation 2..."
-  ]
+  "insights": ["Observation 1"]
 }`;
 
     try {
@@ -964,24 +959,30 @@ STRICT OUTPUT JSON SCHEMA:
             };
         }
 
+        // Deterministically sanitize ranges & placements (never include Totals/IDs in Max/Min/Average)
+        const sanitizedData = sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext);
+
         res.json({
             success: true,
             provider: aiResponse.provider || 'gemini',
             model: aiResponse.model || 'gemini-2.5-flash',
-            data: parsedData
+            data: sanitizedData
         });
     } catch (err) {
-        console.error('[LabIntel Route Error]:', err.message);
+        console.error('[OfficeIntel Route Error]:', err.message);
         res.status(502).json({
             success: false,
-            message: err.message || 'LabIntel AI service encountered an error while analyzing spreadsheet context'
+            message: err.message || 'OfficeIntel AI service encountered an error while analyzing spreadsheet context'
         });
     }
-}));
+});
+
+router.post('/office-intel', optionalAuth, handleOfficeIntelSheetsRequest);
+router.post('/sheets-copilot', optionalAuth, handleOfficeIntelSheetsRequest);
 
 /**
  * @route   POST /api/ai/office-copilot
- * @desc    AI Academic & Office Copilot for Word (LabDocs) and PowerPoint (LabSlides)
+ * @desc    OfficeIntel AI Assistant for Word and PowerPoint
  * @access  Private
  */
 router.post('/office-copilot', authenticate, asyncHandler(async (req, res) => {
@@ -1010,7 +1011,7 @@ router.post('/office-copilot', authenticate, asyncHandler(async (req, res) => {
     const isSlides = docType === 'presentation' || docType === 'slides';
 
     const systemPrompt = isSlides
-        ? `You are LabSlides AI, an expert classroom presentation architect for ${schoolLabel}.
+        ? `You are OfficeIntel AI (Slides Edition), an expert presentation architect for ${schoolLabel}.
 Generate structured presentation slides matching this STRICT JSON schema:
 {
   "title": "Deck Title",
@@ -1031,8 +1032,8 @@ Generate structured presentation slides matching this STRICT JSON schema:
   ]
 }
 Mode: ${mode}. Class Context: ${classLabel}. Existing Slide Title: ${context.slideTitle || 'None'}.
-Ensure clean bullet points, accurate STEM/school formulas (use LaTeX in "formula" when layout="formula"), and concise presenter notes.`
-        : `You are LabDocs AI, an academic and school-office documentation assistant for ${schoolLabel}.
+Ensure clean bullet points, accurate STEM/academic formulas (use LaTeX in "formula" when layout="formula"), and concise presenter notes.`
+        : `You are OfficeIntel AI (Docs Edition), an academic and office documentation assistant for ${schoolLabel}.
 Generate clean, semantic HTML ready to insert or load into a Word editor (NO markdown code fences, use semantic tags: <h1>, <h2>, <h3>, <p>, <ul>, <li>, <ol>, <table><thead><tr><th>...</th></tr></thead><tbody>...</tbody></table>, <strong>, <em>).
 Return STRICT JSON:
 {

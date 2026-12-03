@@ -68,7 +68,7 @@ export const matchesCriteria = (val, criteria) => {
     if (strCrit.startsWith('>=') || strCrit.startsWith('<=') || strCrit.startsWith('>') || strCrit.startsWith('<') || strCrit.startsWith('!=') || strCrit.startsWith('<>')) {
         const op = strCrit.match(/^([><!=]=?|<>)/)[1];
         const target = Number(strCrit.substring(op.length).trim());
-        const numVal = Number(val);
+        const numVal = strVal === '' ? NaN : Number(val);
         if (isNaN(numVal) || isNaN(target)) return false;
         if (op === '>=') return numVal >= target;
         if (op === '<=') return numVal <= target;
@@ -649,12 +649,24 @@ export class FormulaTokenizer {
                 continue;
             }
 
-            // Numeric literal
+            // Whole-row range ($1:$5 or 2:10) OR Numeric literal
             if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(this.input[this.cursor + 1]))) {
                 let numStr = '';
                 while (this.cursor < this.input.length && /[0-9.]/.test(this.input[this.cursor])) {
                     numStr += this.input[this.cursor];
                     this.cursor++;
+                }
+                if (/^[0-9]+$/.test(numStr) && this.cursor < this.input.length && this.input[this.cursor] === ':') {
+                    const lookahead = this.input.slice(this.cursor + 1).match(/^(\$?[0-9]+)(?![A-Za-z])/);
+                    if (lookahead) {
+                        this.cursor += 1 + lookahead[1].length;
+                        tokens.push({
+                            type: 'RANGE',
+                            start: numStr,
+                            end: lookahead[1].replace(/\$/g, '')
+                        });
+                        continue;
+                    }
                 }
                 // Exponential notation like 1.2e-4
                 if (this.cursor < this.input.length && /[eE]/.test(this.input[this.cursor])) {
@@ -793,12 +805,12 @@ export class FormulaEvaluator {
      * Resolves the evaluated output value of a cell (supports current sheet or cross-sheet lookup).
      * If the cell contains another formula, recursively resolves its value.
      */
-    getCellValue(coordKey, targetCells = this.cells, sheetTag = '') {
+    getCellValue(coordKey, targetCells = this.cells, sheetTag = '', { blankAsZero = true } = {}) {
         if (!targetCells) return '#REF!';
         const key = normalizeKey(coordKey);
         const visitKey = sheetTag ? `${sheetTag}!${key}` : key;
         const cell = targetCells[key];
-        if (!cell) return 0;
+        if (!cell) return blankAsZero ? 0 : '';
 
         // Circular dependency detection
         if (this.visited.has(visitKey)) {
@@ -807,7 +819,9 @@ export class FormulaEvaluator {
 
         // Cell has no formula -> return raw value
         if (!cell.formula) {
-            if (cell.val === '' || cell.val === null || cell.val === undefined) return 0;
+            if (cell.val === '' || cell.val === null || cell.val === undefined) {
+                return blankAsZero ? 0 : '';
+            }
             return isNaN(Number(cell.val)) ? cell.val : Number(cell.val);
         }
 
@@ -820,12 +834,78 @@ export class FormulaEvaluator {
     }
 
     /**
-     * Expands range e.g. A1:B3 or Sheet2!A1:B3 into 2D matrix or 1D array of resolved output values
+     * Expands range e.g. A1:B3, B:D (whole cols), 2:5 (whole rows), or Sheet2!A1:B3
+     * into a 1D array or 2D matrix while keeping blank cells as '' so stats functions skip empties.
      */
     getRangeValues(startKey, endKey, targetCells = this.cells, sheetTag = '') {
         if (!targetCells) return [];
-        const p1 = parseCoord(startKey);
-        const p2 = parseCoord(endKey);
+        const sClean = String(startKey || '').trim().toUpperCase().replace(/\$/g, '');
+        const eClean = String(endKey || '').trim().toUpperCase().replace(/\$/g, '');
+
+        // Whole-column range (e.g. B:B or B:D)
+        if (/^[A-Z]+$/.test(sClean) && /^[A-Z]+$/.test(eClean)) {
+            const c1 = colLetterToIndex(sClean);
+            const c2 = colLetterToIndex(eClean);
+            const minCol = Math.min(c1, c2);
+            const maxCol = Math.max(c1, c2);
+            const matching = [];
+            let maxRowFound = 1;
+            Object.keys(targetCells).forEach((k) => {
+                const cp = parseCoord(k);
+                if (cp && cp.col >= minCol && cp.col <= maxCol) {
+                    maxRowFound = Math.max(maxRowFound, cp.row);
+                    matching.push(cp);
+                }
+            });
+            if (minCol === maxCol) {
+                return matching
+                    .sort((a, b) => a.row - b.row)
+                    .map((cp) => this.getCellValue(cp.key, targetCells, sheetTag, { blankAsZero: false }));
+            }
+            const matrix = [];
+            for (let r = 1; r <= maxRowFound; r++) {
+                const row = [];
+                for (let c = minCol; c <= maxCol; c++) {
+                    row.push(this.getCellValue(`${indexToColLetter(c)}${r}`, targetCells, sheetTag, { blankAsZero: false }));
+                }
+                matrix.push(row);
+            }
+            return matrix;
+        }
+
+        // Whole-row range (e.g. 2:2 or 2:5)
+        if (/^[0-9]+$/.test(sClean) && /^[0-9]+$/.test(eClean)) {
+            const r1 = parseInt(sClean, 10);
+            const r2 = parseInt(eClean, 10);
+            const minRow = Math.min(r1, r2);
+            const maxRow = Math.max(r1, r2);
+            const matching = [];
+            let maxColFound = 0;
+            Object.keys(targetCells).forEach((k) => {
+                const cp = parseCoord(k);
+                if (cp && cp.row >= minRow && cp.row <= maxRow) {
+                    maxColFound = Math.max(maxColFound, cp.col);
+                    matching.push(cp);
+                }
+            });
+            if (minRow === maxRow) {
+                return matching
+                    .sort((a, b) => a.col - b.col)
+                    .map((cp) => this.getCellValue(cp.key, targetCells, sheetTag, { blankAsZero: false }));
+            }
+            const matrix = [];
+            for (let r = minRow; r <= maxRow; r++) {
+                const row = [];
+                for (let c = 0; c <= maxColFound; c++) {
+                    row.push(this.getCellValue(`${indexToColLetter(c)}${r}`, targetCells, sheetTag, { blankAsZero: false }));
+                }
+                matrix.push(row);
+            }
+            return matrix;
+        }
+
+        const p1 = parseCoord(sClean);
+        const p2 = parseCoord(eClean);
         if (!p1 || !p2) return [];
 
         const minRow = Math.min(p1.row, p2.row);
@@ -839,7 +919,7 @@ export class FormulaEvaluator {
             for (let r = minRow; r <= maxRow; r++) {
                 for (let c = minCol; c <= maxCol; c++) {
                     const key = `${indexToColLetter(c)}${r}`;
-                    values.push(this.getCellValue(key, targetCells, sheetTag));
+                    values.push(this.getCellValue(key, targetCells, sheetTag, { blankAsZero: false }));
                 }
             }
             return values;
@@ -851,7 +931,7 @@ export class FormulaEvaluator {
             const row = [];
             for (let c = minCol; c <= maxCol; c++) {
                 const key = `${indexToColLetter(c)}${r}`;
-                row.push(this.getCellValue(key, targetCells, sheetTag));
+                row.push(this.getCellValue(key, targetCells, sheetTag, { blankAsZero: false }));
             }
             matrix.push(row);
         }

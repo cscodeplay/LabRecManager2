@@ -132,6 +132,8 @@ export default function MinimalIconRibbon({
     freezeRows,
     freezeCols,
     hasDocId,
+    ribbonMode = 'simplified',
+    onToggleRibbonMode,
     // Callbacks
     onUndo,
     onRedo,
@@ -395,7 +397,7 @@ export default function MinimalIconRibbon({
             role="toolbar"
             aria-label="Spreadsheet formatting toolbar"
             onKeyDown={handleToolbarKeyDown}
-            className={`px-2 py-1 border-b flex items-center justify-center gap-0.5 select-none relative z-[55] shrink-0 ${
+            className={`px-2 ${ribbonMode === 'classic' ? 'py-1.5' : 'py-1'} border-b flex items-center justify-center gap-0.5 select-none relative z-[55] shrink-0 ${
                 isDark ? 'bg-slate-950 border-slate-800' : 'bg-white border-slate-200'
             }`}
         >
@@ -973,6 +975,29 @@ export default function MinimalIconRibbon({
                         </ToolbarPopover>
                     </div>
                 </>
+            )}
+
+            {ribbonMode === 'classic' && (
+                <span className="hidden 2xl:inline-flex items-center px-1.5 py-0.5 ml-1 rounded bg-emerald-500/10 text-emerald-500 text-[9px] font-bold uppercase tracking-wider shrink-0">
+                    Classic
+                </span>
+            )}
+
+            {onToggleRibbonMode && (
+                <button
+                    type="button"
+                    onClick={onToggleRibbonMode}
+                    title={ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Ribbon'}
+                    aria-pressed={ribbonMode === 'classic'}
+                    className={`ml-1 px-1.5 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 border shrink-0 transition ${
+                        ribbonMode === 'classic'
+                            ? 'bg-emerald-600/15 border-emerald-500/40 text-emerald-500'
+                            : isDark ? 'border-slate-800 text-slate-400 hover:bg-slate-800' : 'border-slate-200 text-slate-500 hover:bg-slate-100'
+                    }`}
+                >
+                    <ChevronDown size={11} className={ribbonMode === 'classic' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                    <span className="hidden xl:inline">{ribbonMode === 'classic' ? 'Classic' : 'Simplified'}</span>
+                </button>
             )}
         </div>
     );

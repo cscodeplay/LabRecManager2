@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
     ArrowLeft,
@@ -69,17 +69,33 @@ import {
     AlignCenter,
     AlignRight,
     FileArchive,
-    HelpCircle
+    HelpCircle,
+    Search,
+    Pencil,
+    LayoutGrid,
+    Eye,
+    EyeOff,
+    Mic,
+    MicOff,
+    History,
+    Subtitles,
+    Check
 } from 'lucide-react';
 import api from '@/lib/api';
 
 import OfficeTabBar from '@/components/OfficeTabBar';
+import VersionHistoryDrawer from '@/components/VersionHistoryDrawer';
 import OfficeAppBlurLoader from '@/components/OfficeAppBlurLoader';
 import OfficeOpenImportMenu from '@/components/OfficeOpenImportMenu';
 import OfficeAppWelcomeHub from '@/components/OfficeAppWelcomeHub';
 import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
 import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
 import OfficeShareModal from '@/components/OfficeShareModal';
+import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
+import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
+import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
+import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import OfficeCommentsDrawer from '@/components/OfficeCommentsDrawer';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore, useAuthStore, useLanguageStore } from '@/lib/store';
 import { formatDateLocale } from '@/lib/localeUtils';
@@ -90,6 +106,22 @@ import {
     parsePageRange,
     resolveHeaderFooterToken
 } from '@/lib/officePrintShareUtils';
+
+const SLIDES_SAVE_AS_FORMATS = [
+    { id: 'pptx', label: 'PowerPoint Presentation (.pptx)' },
+    { id: 'pdf', label: 'Portable Document (.pdf)' },
+    { id: 'png', label: 'Current Slide Image (.png)' },
+    { id: 'png-zip', label: 'All Slides PNG Archive (.zip)' },
+    { id: 'html', label: 'Standalone Web Deck (.html)' },
+    { id: 'json', label: 'Raw JSON Deck (.json)' }
+];
+
+const DECK_THEME_MASTERS = [
+    { id: 'midnight', name: 'Midnight Indigo', bg: '#0f172a', gradient: 'linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%)', text: '#f8fafc', font: 'Inter' },
+    { id: 'clean-light', name: 'Crisp Executive', bg: '#ffffff', gradient: null, text: '#0f172a', font: 'Inter' },
+    { id: 'emerald-lab', name: 'Lab Science Green', bg: '#022c22', gradient: 'linear-gradient(135deg, #022c22 0%, #064e3b 100%)', text: '#ecfdf5', font: 'Inter' },
+    { id: 'warm-parchment', name: 'Classic Academic', bg: '#fefce8', gradient: null, text: '#1e293b', font: 'Georgia' }
+];
 
 function renderKatexSafe(tex = '', displayMode = true) {
     try {
@@ -494,7 +526,7 @@ export default function SlidesEditorPage() {
     const shareTokenParam = searchParams.get('shareToken') || searchParams.get('token');
     const titleParam = searchParams.get('title');
 
-    const { user } = useAuthStore();
+    const { user, isAuthenticated } = useAuthStore();
     const { language: appLanguage } = useLanguageStore();
 
     // Presentation state
@@ -502,7 +534,36 @@ export default function SlidesEditorPage() {
     const [mediaDocId, setMediaDocId] = useState(null);
     const [title, setTitle] = useState(titleParam || 'Untitled Presentation');
     const [isDriveFile, setIsDriveFile] = useState(Boolean(driveFileIdParam));
-    const [saveStatus, setSaveStatus] = useState('saved'); // 'saving', 'saved', 'offline'
+    const [isDirty, setIsDirty] = useState(false);
+    const [autoSaveEnabled, setAutoSaveEnabled] = useState(Boolean(docIdParam));
+    const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
+    const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [openRenameSignal, setOpenRenameSignal] = useState(0);
+    const [ribbonMode, setRibbonMode] = useState(() => (
+        typeof window !== 'undefined' && localStorage.getItem('labrec_slides_ribbon_mode') === 'classic'
+            ? 'classic'
+            : 'simplified'
+    ));
+    const [viewMode, setViewMode] = useState('normal'); // 'normal' | 'sorter' | 'reading'
+    const [sorterSelectedIndices, setSorterSelectedIndices] = useState([]);
+    const [stageZoom, setStageZoom] = useState(100);
+    const [showGridGuides, setShowGridGuides] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+    const [unresolvedCommentCount, setUnresolvedCommentCount] = useState(0);
+    const [showFindReplace, setShowFindReplace] = useState(false);
+    const [deckFindQuery, setDeckFindQuery] = useState('');
+    const [deckReplaceQuery, setDeckReplaceQuery] = useState('');
+    const [isNotesDictating, setIsNotesDictating] = useState(false);
+    const [captionsEnabled, setCaptionsEnabled] = useState(false);
+    const [liveCaptionText, setLiveCaptionText] = useState('');
+    const [saveStatus, setSaveStatus] = useState('saved'); // 'saving', 'saved', 'offline', 'dirty'
+    const autoSavePromptedRef = useRef(false);
+    const notesRecRef = useRef(null);
+    const captionsRecRef = useRef(null);
+    const isDirtyRef = useRef(false);
+    isDirtyRef.current = isDirty;
     const [showWelcomeHub, setShowWelcomeHub] = useState(!docIdParam && !driveFileIdParam && !shareTokenParam);
     const [isInitialLoading, setIsInitialLoading] = useState(true);
     const [slides, setSlides] = useState(DEFAULT_SLIDES);
@@ -731,8 +792,24 @@ export default function SlidesEditorPage() {
         };
     }, []);
 
-    // Auto-save logic (DB debounced at 1000ms, heavy CloudVault PPTX rebuild debounced at 8000ms)
+    // Auto-save logic (respects AutoSave ON/OFF + Pre-AutoSave prompt for unnamed drafts)
     const triggerAutoSave = useCallback((overrideSlides = null, overrideTitle = null) => {
+        setIsDirty(true);
+        if (!autoSaveEnabled) {
+            setSaveStatus('dirty');
+            return;
+        }
+        if (!latestDeckRef.current.docId) {
+            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+            if (!skipPrompt) {
+                if (!autoSavePromptedRef.current) {
+                    autoSavePromptedRef.current = true;
+                    setShowAutoSavePrompt(true);
+                }
+                setSaveStatus('dirty');
+                return;
+            }
+        }
         setSaveStatus('saving');
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
@@ -742,7 +819,10 @@ export default function SlidesEditorPage() {
                 let savedId = latestDeckRef.current.docId;
 
                 if (savedId) {
-                    await api.put(`/office/documents/${savedId}`, payload);
+                    await api.put(`/office/documents/${savedId}`, {
+                        ...payload,
+                        mediaDocId: latestDeckRef.current.mediaDocId || undefined
+                    });
                 } else {
                     const res = await api.post('/office/documents', payload);
                     if (res.data?.success && res.data.data?.id) {
@@ -772,13 +852,14 @@ export default function SlidesEditorPage() {
                     }, 8000);
                 }
 
+                setIsDirty(false);
                 setSaveStatus('saved');
             } catch (err) {
                 console.error('Auto-save error:', err);
                 setSaveStatus('offline');
             }
         }, 1000);
-    }, [buildDeckPayload]);
+    }, [buildDeckPayload, autoSaveEnabled]);
 
     useEffect(() => {
         return () => {
@@ -982,6 +1063,8 @@ export default function SlidesEditorPage() {
                     if (d) {
                         setTitle(d.title || 'Untitled Presentation');
                         setDocId(d.id);
+                        setAutoSaveEnabled(true);
+                        setIsDirty(false);
                         if (d.metadata?.documentId) setMediaDocId(d.metadata.documentId);
                         if (d.current_content?.slides && Array.isArray(d.current_content.slides) && d.current_content.slides.length > 0) {
                             setSlides(d.current_content.slides.map(canonicalizeSlide));
@@ -1089,14 +1172,18 @@ export default function SlidesEditorPage() {
         return activeId;
     }, [buildDeckPayload]);
 
-    const ensurePresentationSaved = useCallback(async ({ saveToMedia = false } = {}) => {
+    const ensurePresentationSaved = useCallback(async ({ saveToMedia = false, overrideTitle = null, enableAutoSaveAfter = null } = {}) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         if (mediaSyncTimerRef.current) clearTimeout(mediaSyncTimerRef.current);
         setSaveStatus('saving');
+        if (overrideTitle) {
+            setTitle(overrideTitle);
+            latestDeckRef.current.title = overrideTitle;
+        }
         const activeId = await ensurePresentationDocId();
         let currentMediaId = latestDeckRef.current.mediaDocId;
         if (saveToMedia && activeId) {
-            const payload = buildDeckPayload();
+            const payload = buildDeckPayload(null, overrideTitle || latestDeckRef.current.title);
             const res = await api.post('/office/documents/save-to-media-files', {
                 docType: 'presentation',
                 format: 'pptx',
@@ -1105,11 +1192,14 @@ export default function SlidesEditorPage() {
                 documentId: currentMediaId,
                 officeDocId: activeId
             });
-            if (res.data?.success && res.data.data?.document?.id) {
-                currentMediaId = res.data.data.document.id;
-                setMediaDocId(currentMediaId);
+            const mId = res.data?.data?.mediaDocId || res.data?.data?.document?.id;
+            if (mId) {
+                currentMediaId = mId;
+                setMediaDocId(mId);
             }
         }
+        if (enableAutoSaveAfter !== null) setAutoSaveEnabled(Boolean(enableAutoSaveAfter));
+        setIsDirty(false);
         setSaveStatus('saved');
         return { docId: activeId, mediaDocId: currentMediaId };
     }, [buildDeckPayload, ensurePresentationDocId]);
@@ -1124,6 +1214,75 @@ export default function SlidesEditorPage() {
             setSaveStatus('offline');
         }
     }, [ensurePresentationSaved]);
+
+    const handleCommitRenameSlides = useCallback(async (nextTitle) => {
+        const cleanTitle = String(nextTitle || '').trim() || 'Untitled Presentation';
+        const changed = cleanTitle !== title;
+        setTitle(cleanTitle);
+        latestDeckRef.current.title = cleanTitle;
+        if (!docId) {
+            if (changed) setIsDirty(true);
+            return;
+        }
+        try {
+            await api.put(`/office/documents/${docId}`, {
+                title: cleanTitle,
+                mediaDocId: mediaDocId || undefined
+            });
+            setSaveStatus('saved');
+            if (changed) toast.success(`Renamed to "${cleanTitle}"`);
+        } catch (err) {
+            console.error('Failed to rename deck:', err);
+            toast.error('Could not rename cloud presentation');
+        }
+    }, [docId, mediaDocId, title]);
+
+    const handleToggleAutoSaveSlides = useCallback((nextEnabled) => {
+        if (!nextEnabled) {
+            setAutoSaveEnabled(false);
+            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+            toast('AutoSave turned off — press Ctrl+S to save manually');
+            return;
+        }
+        if (!isAuthenticated) {
+            toast.error('Sign in to enable Cloud AutoSave');
+            return;
+        }
+        if (docId) {
+            setAutoSaveEnabled(true);
+            if (isDirty) ensurePresentationSaved({ enableAutoSaveAfter: true });
+            toast.success('AutoSave enabled');
+            return;
+        }
+        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+        if (skipPrompt) {
+            setAutoSaveEnabled(true);
+            ensurePresentationSaved({ enableAutoSaveAfter: true });
+        } else {
+            setShowAutoSavePrompt(true);
+        }
+    }, [isAuthenticated, docId, isDirty, ensurePresentationSaved]);
+
+    const handleToggleRibbonModeSlides = useCallback(() => {
+        setRibbonMode((prev) => {
+            const next = prev === 'classic' ? 'simplified' : 'classic';
+            if (typeof window !== 'undefined') {
+                try { localStorage.setItem('labrec_slides_ribbon_mode', next); } catch {}
+            }
+            return next;
+        });
+    }, []);
+
+    useEffect(() => {
+        const onBeforeUnload = (e) => {
+            if (isDirtyRef.current && (!autoSaveEnabled || !docId)) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    }, [autoSaveEnabled, docId]);
 
     const handleSaveToOfficeMediaFiles = async () => {
         try {
@@ -1190,6 +1349,8 @@ export default function SlidesEditorPage() {
                     const d = res.data?.data;
                     if (d && d.current_content) {
                         setDocId(d.id);
+                        setAutoSaveEnabled(true);
+                        setIsDirty(false);
                         setMediaDocId(d.metadata?.documentId || null);
                         setTitle(d.title || fileItem.name);
                         const slidesData = d.current_content.slides;
@@ -1226,7 +1387,7 @@ export default function SlidesEditorPage() {
     };
 
     // Slide operations (all snapshot undo history)
-    const addSlide = (layout = 'bullets') => {
+    const addSlide = useCallback((layout = 'bullets') => {
         pushUndoSnapshot(slides);
         const elementsByLayout = {
             title: [{ id: `el_${Date.now()}_1`, type: 'text', content: 'Presenter Name & Department' }],
@@ -1263,9 +1424,9 @@ export default function SlidesEditorPage() {
         triggerAutoSave(updated);
         triggerAdditionBadge('Slide Added', `Slide #${currentSlideIndex + 2} (${layout})`, 'slide');
         toast.success('Added new slide');
-    };
+    }, [pushUndoSnapshot, slides, currentSlide.bgColor, currentSlide.textColor, currentSlide.bgGradient, currentSlideIndex, triggerAutoSave, triggerAdditionBadge]);
 
-    const duplicateSlide = () => {
+    const duplicateSlide = useCallback(() => {
         pushUndoSnapshot(slides);
         const cloned = typeof structuredClone === 'function'
             ? structuredClone(currentSlide)
@@ -1284,7 +1445,7 @@ export default function SlidesEditorPage() {
         triggerAutoSave(updated);
         triggerAdditionBadge('Slide Duplicated', `Copy of slide #${currentSlideIndex + 1}`, 'slide');
         toast.success('Duplicated slide');
-    };
+    }, [pushUndoSnapshot, slides, currentSlide, currentSlideIndex, triggerAutoSave, triggerAdditionBadge]);
 
     const deleteSlide = () => {
         if (slides.length <= 1) {
@@ -1326,7 +1487,7 @@ export default function SlidesEditorPage() {
         triggerAutoSave(updated);
     };
 
-    const updateCurrentSlide = (fields, recordUndo = false) => {
+    const updateCurrentSlide = useCallback((fields, recordUndo = false) => {
         setSlides(prev => {
             if (recordUndo) pushUndoSnapshot(prev);
             const copy = [...prev];
@@ -1349,9 +1510,9 @@ export default function SlidesEditorPage() {
             return copy;
         });
         triggerAutoSave();
-    };
+    }, [pushUndoSnapshot, currentSlideIndex, triggerAutoSave]);
 
-    const updateElementField = (elIndex, fields, recordUndo = false) => {
+    const updateElementField = useCallback((elIndex, fields, recordUndo = false) => {
         setSlides(prev => {
             if (recordUndo) pushUndoSnapshot(prev);
             const copy = [...prev];
@@ -1363,7 +1524,7 @@ export default function SlidesEditorPage() {
             return copy;
         });
         triggerAutoSave();
-    };
+    }, [pushUndoSnapshot, currentSlideIndex, triggerAutoSave]);
 
     const updateElementContent = (elIndex, newContent) => {
         updateElementField(elIndex, { content: newContent });
@@ -1549,17 +1710,231 @@ export default function SlidesEditorPage() {
         toast.success(applyAll ? `Applied ${preset.name} to all slides` : `Applied ${preset.name} to current slide`);
     };
 
-    const applyTheme = (themeObj) => {
+    const applyTheme = useCallback((themeObj) => {
         pushUndoSnapshot(slides);
         setSlides(prev => prev.map(s => ({
             ...s,
             bgColor: themeObj.bg,
-            bgGradient: null,
-            textColor: themeObj.text
+            bgGradient: themeObj.gradient || null,
+            textColor: themeObj.text,
+            fontFamily: themeObj.font || s.fontFamily
         })));
         triggerAutoSave();
         toast.success(`Applied ${themeObj.name} Theme`);
-    };
+    }, [pushUndoSnapshot, slides, triggerAutoSave]);
+
+    const handleReorderElementExtreme = useCallback((elIndex, toFront = true) => {
+        pushUndoSnapshot(slides);
+        setSlides(prev => {
+            const copy = [...prev];
+            const s = { ...copy[currentSlideIndex] };
+            const els = [...(s.elements || [])];
+            if (elIndex < 0 || elIndex >= els.length) return prev;
+            const [moved] = els.splice(elIndex, 1);
+            if (toFront) {
+                els.push(moved);
+                setSelectedElIdx(els.length - 1);
+            } else {
+                els.unshift(moved);
+                setSelectedElIdx(0);
+            }
+            s.elements = els;
+            copy[currentSlideIndex] = s;
+            return copy;
+        });
+        triggerAutoSave();
+        toast.success(toFront ? 'Brought to Front' : 'Sent to Back');
+    }, [pushUndoSnapshot, slides, currentSlideIndex, triggerAutoSave]);
+
+    const handleAlignShapeElement = useCallback((elIndex, alignment) => {
+        const el = currentSlide.elements?.[elIndex];
+        if (!el || el.type !== 'shape') return;
+        const w = el.width ?? 18;
+        const h = el.height ?? 16;
+        if (alignment === 'left') updateElementField(elIndex, { x: 5 }, true);
+        else if (alignment === 'center') updateElementField(elIndex, { x: Math.max(0, Math.round((100 - w) / 2)) }, true);
+        else if (alignment === 'right') updateElementField(elIndex, { x: Math.max(0, Math.round(95 - w)) }, true);
+        else if (alignment === 'top') updateElementField(elIndex, { y: 8 }, true);
+        else if (alignment === 'middle') updateElementField(elIndex, { y: Math.max(4, Math.round((100 - h) / 2)) }, true);
+        else if (alignment === 'bottom') updateElementField(elIndex, { y: Math.max(4, Math.round(92 - h)) }, true);
+    }, [currentSlide.elements, updateElementField]);
+
+    const handleBatchSorterAction = useCallback((action) => {
+        const targets = sorterSelectedIndices.length > 0 ? sorterSelectedIndices : [currentSlideIndex];
+        pushUndoSnapshot(slides);
+        if (action === 'duplicate') {
+            const next = [];
+            slides.forEach((s, i) => {
+                next.push(s);
+                if (targets.includes(i)) {
+                    next.push({
+                        ...JSON.parse(JSON.stringify(s)),
+                        id: `slide_${Date.now()}_${i}`,
+                        title: `${s.title || 'Slide'} (Copy)`
+                    });
+                }
+            });
+            setSlides(next);
+            setSorterSelectedIndices([]);
+            triggerAutoSave(next);
+            toast.success(`Duplicated ${targets.length} slide(s)`);
+        } else if (action === 'hide') {
+            const next = slides.map((s, i) => (targets.includes(i) ? { ...s, hidden: !s.hidden } : s));
+            setSlides(next);
+            triggerAutoSave(next);
+            toast.success(`Toggled visibility for ${targets.length} slide(s)`);
+        } else if (action === 'delete') {
+            const remaining = slides.filter((_, i) => !targets.includes(i));
+            if (remaining.length === 0) {
+                toast.error('At least one slide must remain in the deck');
+                return;
+            }
+            setSlides(remaining);
+            setCurrentSlideIndex((idx) => Math.min(idx, remaining.length - 1));
+            setSorterSelectedIndices([]);
+            triggerAutoSave(remaining);
+            toast.success(`Deleted ${targets.length} slide(s)`);
+        }
+    }, [sorterSelectedIndices, currentSlideIndex, pushUndoSnapshot, slides, triggerAutoSave]);
+
+    const handleDeckFindNext = useCallback(() => {
+        const q = deckFindQuery.trim().toLowerCase();
+        if (!q) return;
+        for (let offset = 1; offset <= slides.length; offset++) {
+            const idx = (currentSlideIndex + offset) % slides.length;
+            const s = slides[idx];
+            const hay = [
+                s.title,
+                s.subtitle,
+                s.notes,
+                ...(s.elements || []).map((el) => `${el.header || ''} ${el.content || ''} ${el.label || ''} ${el.title || ''}`)
+            ].join('\n').toLowerCase();
+            if (hay.includes(q)) {
+                setCurrentSlideIndex(idx);
+                toast.success(`Matched on Slide #${idx + 1}`);
+                return;
+            }
+        }
+        toast('No matching text found in deck');
+    }, [deckFindQuery, slides, currentSlideIndex]);
+
+    const handleDeckReplaceAll = useCallback(() => {
+        const q = deckFindQuery.trim();
+        if (!q) return;
+        const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        let hits = 0;
+        pushUndoSnapshot(slides);
+        const nextSlides = slides.map((s) => {
+            const repStr = (val) => {
+                if (typeof val !== 'string' || !val) return val;
+                const matches = val.match(regex);
+                if (matches) hits += matches.length;
+                return val.replace(regex, deckReplaceQuery);
+            };
+            return {
+                ...s,
+                title: repStr(s.title),
+                subtitle: repStr(s.subtitle),
+                notes: repStr(s.notes),
+                elements: (s.elements || []).map((el) => ({
+                    ...el,
+                    content: repStr(el.content),
+                    label: repStr(el.label),
+                    header: repStr(el.header),
+                    title: repStr(el.title)
+                }))
+            };
+        });
+        if (hits === 0) {
+            toast('No occurrences replaced');
+            return;
+        }
+        setSlides(nextSlides);
+        triggerAutoSave(nextSlides);
+        toast.success(`Replaced ${hits} occurrence(s) across deck`);
+    }, [deckFindQuery, deckReplaceQuery, pushUndoSnapshot, slides, triggerAutoSave]);
+
+    const handleToggleNotesDictation = useCallback(() => {
+        if (typeof window === 'undefined') return;
+        if (isNotesDictating && notesRecRef.current) {
+            try { notesRecRef.current.stop(); } catch {}
+            notesRecRef.current = null;
+            setIsNotesDictating(false);
+            return;
+        }
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) {
+            toast.error('Speech dictation is not supported in this browser');
+            return;
+        }
+        try {
+            const rec = new SpeechRec();
+            rec.continuous = true;
+            rec.interimResults = false;
+            rec.lang = appLanguage === 'hi' ? 'hi-IN' : appLanguage === 'ur' ? 'ur-PK' : `${appLanguage || 'en'}-${(appLanguage || 'en').toUpperCase()}`;
+            rec.onresult = (event) => {
+                let text = '';
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    if (event.results[i].isFinal) text += `${event.results[i][0].transcript} `;
+                }
+                const clean = text.trim();
+                if (clean) {
+                    const existing = latestDeckRef.current.slides[latestDeckRef.current.currentSlideIndex]?.notes || '';
+                    updateCurrentSlide({ notes: existing ? `${existing} ${clean}` : clean });
+                }
+            };
+            rec.onerror = () => { setIsNotesDictating(false); notesRecRef.current = null; };
+            rec.onend = () => { setIsNotesDictating(false); notesRecRef.current = null; };
+            notesRecRef.current = rec;
+            rec.start();
+            setIsNotesDictating(true);
+            toast.success('Dictating into Speaker Notes...');
+        } catch {
+            toast.error('Could not start notes dictation');
+        }
+    }, [isNotesDictating, appLanguage, updateCurrentSlide]);
+
+    const handleToggleCaptions = useCallback(() => {
+        if (typeof window === 'undefined') return;
+        if (captionsEnabled && captionsRecRef.current) {
+            try { captionsRecRef.current.stop(); } catch {}
+            captionsRecRef.current = null;
+            setCaptionsEnabled(false);
+            setLiveCaptionText('');
+            return;
+        }
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) {
+            toast.error('Live Captions requires browser SpeechRecognition support');
+            return;
+        }
+        try {
+            const rec = new SpeechRec();
+            rec.continuous = true;
+            rec.interimResults = true;
+            rec.lang = appLanguage === 'hi' ? 'hi-IN' : appLanguage === 'ur' ? 'ur-PK' : `${appLanguage || 'en'}-${(appLanguage || 'en').toUpperCase()}`;
+            rec.onresult = (event) => {
+                let chunk = '';
+                for (let i = Math.max(0, event.results.length - 2); i < event.results.length; i++) {
+                    chunk += `${event.results[i][0].transcript} `;
+                }
+                setLiveCaptionText(chunk.trim());
+            };
+            rec.onerror = () => { setCaptionsEnabled(false); captionsRecRef.current = null; };
+            rec.onend = () => { setCaptionsEnabled(false); captionsRecRef.current = null; };
+            captionsRecRef.current = rec;
+            rec.start();
+            setCaptionsEnabled(true);
+            toast.success('Live Closed Captions enabled');
+        } catch {
+            toast.error('Could not start live captions');
+        }
+    }, [captionsEnabled, appLanguage]);
+
+    useEffect(() => () => {
+        if (notesRecRef.current) { try { notesRecRef.current.stop(); } catch {} }
+        if (captionsRecRef.current) { try { captionsRecRef.current.stop(); } catch {} }
+    }, []);
 
     // Client-side PNG & PNG-ZIP slide exporter using html2canvas + JSZip
     const handleExportImagesPng = async (exportAllSlides = false) => {
@@ -1753,6 +2128,11 @@ export default function SlidesEditorPage() {
                 setBlankMode(prev => (prev === 'white' ? null : 'white'));
                 return;
             }
+            if (isPresenting && (e.key === 'c' || e.key === 'C')) {
+                e.preventDefault();
+                handleToggleCaptions();
+                return;
+            }
             if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
                 e.preventDefault();
                 setBlankMode(null);
@@ -1801,9 +2181,30 @@ export default function SlidesEditorPage() {
             return;
         }
 
+        if (e.altKey && !mod && e.key.toLowerCase() === 'q') {
+            e.preventDefault();
+            setShowCommandPalette((v) => !v);
+            return;
+        }
+
         // Editor Shortcuts
         if (mod) {
             const k = e.key.toLowerCase();
+            if (e.shiftKey && k === 's') {
+                e.preventDefault();
+                setShowSaveAsModal(true);
+                return;
+            }
+            if (e.altKey && k === 'm') {
+                e.preventDefault();
+                setShowCommentsDrawer((v) => !v);
+                return;
+            }
+            if (k === 'f' || k === 'h') {
+                e.preventDefault();
+                setShowFindReplace(true);
+                return;
+            }
             if (k === 's') {
                 e.preventDefault();
                 handleForceSave();
@@ -1931,6 +2332,30 @@ export default function SlidesEditorPage() {
         return () => window.removeEventListener('click', closeMenu);
     }, []);
 
+    const handleExportRef = useRef(null);
+    handleExportRef.current = handleExport;
+
+    const slidesPaletteCommands = useMemo(() => [
+        { id: 'save', category: 'File', label: 'Save Presentation', shortcut: 'Ctrl+S', keywords: 'save cloud', onRun: () => handleForceSave() },
+        { id: 'rename', category: 'File', label: 'Rename Presentation', keywords: 'rename title', onRun: () => setOpenRenameSignal((n) => n + 1) },
+        { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy folder download', onRun: () => setShowSaveAsModal(true) },
+        { id: 'export-pptx', category: 'File', label: 'Download PowerPoint (.pptx)', keywords: 'export pptx', onRun: () => handleExportRef.current?.('pptx') },
+        { id: 'export-pdf', category: 'File', label: 'Download PDF Handout (.pdf)', keywords: 'export pdf', onRun: () => handleExportRef.current?.('pdf') },
+        { id: 'new-slide', category: 'Slide', label: 'Insert New Slide', shortcut: 'Ctrl+M', keywords: 'add slide', onRun: () => addSlide('bullets') },
+        { id: 'dup-slide', category: 'Slide', label: 'Duplicate Current Slide', shortcut: 'Ctrl+D', keywords: 'copy slide', onRun: () => duplicateSlide() },
+        { id: 'find', category: 'Edit', label: 'Find & Replace Across Deck', shortcut: 'Ctrl+F', keywords: 'search replace', onRun: () => setShowFindReplace(true) },
+        { id: 'sorter', category: 'View', label: 'Switch to Slide Sorter Grid View', keywords: 'grid sorter reorder', onRun: () => setViewMode('sorter') },
+        { id: 'normal', category: 'View', label: 'Switch to Normal Slide View', keywords: 'edit view normal', onRun: () => setViewMode('normal') },
+        { id: 'reading', category: 'View', label: 'Switch to Reading View', keywords: 'focus reading preview', onRun: () => setViewMode('reading') },
+        { id: 'present', category: 'Slideshow', label: 'Start Slideshow from Beginning', shortcut: 'F5', keywords: 'present fullscreen', onRun: () => { setCurrentSlideIndex(0); setBlankMode(null); setIsPresenting(true); } },
+        { id: 'presenter', category: 'Slideshow', label: 'Open Presenter View (Timer & Notes)', keywords: 'presenter notes', onRun: () => setIsPresenterMode(true) },
+        { id: 'captions', category: 'Slideshow', label: captionsEnabled ? 'Turn Off Live Captions' : 'Turn On Live Captions', keywords: 'subtitles accessibility mic', onRun: () => handleToggleCaptions() },
+        { id: 'comments', category: 'Review', label: 'Toggle Slide Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'comment discussion', onRun: () => setShowCommentsDrawer((v) => !v) },
+        { id: 'history', category: 'Review', label: 'Open Version History', keywords: 'revisions restore', onRun: () => setShowHistory(true) },
+        { id: 'guides', category: 'Arrange', label: showGridGuides ? 'Hide Snap Alignment Guides' : 'Show Snap Alignment Guides', keywords: 'grid guides align', onRun: () => setShowGridGuides((v) => !v) },
+        { id: 'ribbon', category: 'View', label: ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Ribbon', keywords: 'ribbon toolbar', onRun: () => handleToggleRibbonModeSlides() }
+    ], [handleForceSave, captionsEnabled, handleToggleCaptions, showGridGuides, ribbonMode, handleToggleRibbonModeSlides, addSlide, duplicateSlide]);
+
     return (
         <div className={`min-h-screen flex flex-col font-sans select-none ${isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900'}`}>
             {/* Top Navigation & App Bar */}
@@ -1972,38 +2397,33 @@ export default function SlidesEditorPage() {
                         />
                         <div className={`h-4 w-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
 
-                        {/* App Badge & Document Title */}
-                        <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center font-bold text-xs" title="LabSlides Presentation">
+                        {/* App Badge, Document Title Popover & AutoSave Switch */}
+                        <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-7 h-7 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center font-bold text-xs shrink-0" title="LabSlides Presentation">
                                 <Presentation size={15} />
                             </div>
-                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-300 hidden md:inline">
+                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-300 hidden md:inline shrink-0">
                                 LabSlides
                             </span>
-                            <input
-                                type="text"
-                                value={title}
-                                onChange={(e) => {
-                                    setTitle(e.target.value);
-                                    triggerAutoSave(null, e.target.value);
-                                }}
-                                onBlur={async () => {
-                                    if (docId) {
-                                        try {
-                                            await api.put(`/office/documents/${docId}`, { title });
-                                            setSaveStatus('saved');
-                                        } catch (e) {
-                                            console.error('Failed to update presentation title on blur:', e);
-                                        }
-                                    }
-                                }}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.target.blur();
-                                }}
-                                className={`bg-transparent border border-transparent rounded px-2 py-0.5 text-xs sm:text-sm font-bold focus:outline-none transition max-w-[180px] sm:max-w-xs md:max-w-sm truncate ${
-                                    isDark ? 'hover:bg-slate-800 focus:bg-slate-800 focus:border-slate-700 text-white' : 'hover:bg-slate-100 focus:bg-slate-100 focus:border-slate-300 text-slate-900'
-                                }`}
-                                title="Click to rename presentation"
+                            <OfficeTitleBarControl
+                                isDark={isDark}
+                                title={title}
+                                defaultTitle="Untitled Presentation"
+                                canEdit
+                                hasDocId={Boolean(docId)}
+                                isDriveFile={isDriveFile}
+                                mediaDocId={mediaDocId}
+                                isDirty={isDirty}
+                                saving={saveStatus === 'saving'}
+                                syncStatus={saveStatus}
+                                isOnline={saveStatus !== 'offline'}
+                                autoSaveEnabled={autoSaveEnabled}
+                                openRenameSignal={openRenameSignal}
+                                onTitleDraftChange={(val) => setTitle(val)}
+                                onCommitRename={handleCommitRenameSlides}
+                                onToggleAutoSave={handleToggleAutoSaveSlides}
+                                onOpenSaveAs={() => setShowSaveAsModal(true)}
+                                onOpenVersionHistory={() => setShowHistory(true)}
                             />
                             {isDriveFile && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-[10px] font-semibold whitespace-nowrap">
@@ -2038,37 +2458,66 @@ export default function SlidesEditorPage() {
                             </button>
                         </div>
 
-                        {/* Auto-save Status */}
-                        <div className="flex items-center gap-1.5 text-xs text-slate-400 mr-1">
-                            {saveStatus === 'saving' && (
-                                <>
-                                    <RefreshCw size={13} className="text-amber-400 animate-spin" />
-                                    <span className="hidden sm:inline">Saving...</span>
-                                </>
+                        <button
+                            type="button"
+                            onClick={() => setShowCommandPalette(true)}
+                            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition ${
+                                isDark ? 'bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-600'
+                            }`}
+                            title="Tell Me what you want to do (Alt+Q)"
+                        >
+                            <Search size={12} className="text-amber-500" />
+                            <span className="hidden xl:inline">Tell Me</span>
+                            <span className="text-[10px] font-mono opacity-60">Alt+Q</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={handleForceSave}
+                            disabled={saveStatus === 'saving'}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                            title="Save Presentation (Ctrl+S)"
+                        >
+                            <Save size={13} />
+                            <span className="hidden sm:inline">{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowCommentsDrawer((v) => !v)}
+                            className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition ${
+                                showCommentsDrawer
+                                    ? 'bg-emerald-600 text-white border-emerald-500'
+                                    : isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                            }`}
+                            title="Slide Comments (Ctrl+Alt+M)"
+                        >
+                            <MessageSquare size={13} className={showCommentsDrawer ? 'text-white' : 'text-emerald-500'} />
+                            {unresolvedCommentCount > 0 && (
+                                <span className="px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold">{unresolvedCommentCount}</span>
                             )}
-                            {saveStatus === 'saved' && (
-                                <>
-                                    <Cloud size={14} className="text-emerald-500" />
-                                    <span className={`hidden sm:inline ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Saved to Cloud</span>
-                                </>
-                            )}
-                            {saveStatus === 'offline' && (
-                                <>
-                                    <CloudOff size={14} className="text-rose-500" />
-                                    <span className="hidden sm:inline text-rose-500">Offline</span>
-                                </>
-                            )}
-                        </div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setShowHistory(true)}
+                            className={`p-1.5 rounded-lg border text-xs transition ${
+                                isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                            }`}
+                            title="Version History & Milestones"
+                        >
+                            <History size={14} className="text-amber-500" />
+                        </button>
 
                         {/* School AI Copilot, Share & Print */}
                         <button
                             type="button"
                             onClick={() => setShowCopilotModal(true)}
                             className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition"
-                            title="AI Slide Deck & Classroom Quiz Generator"
+                            title="OfficeIntel AI Slide Deck & Classroom Quiz Generator"
                         >
                             <Wand2 size={13} />
-                            <span className="hidden xl:inline">AI Deck</span>
+                            <span className="hidden xl:inline">OfficeIntel</span>
                         </button>
                         <button
                             type="button"
@@ -2256,6 +2705,16 @@ export default function SlidesEditorPage() {
                                 <button onClick={() => { handleForceSave(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Save size={13} /> Save Presentation (Ctrl+S)
                                 </button>
+                                <button onClick={() => { setOpenRenameSignal((n) => n + 1); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <Pencil size={13} /> Rename Presentation...
+                                </button>
+                                <button onClick={() => { setShowSaveAsModal(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Copy size={13} className="text-emerald-500" /> Save As / Save a Copy...</span>
+                                    <span className="text-[10px] text-slate-400 font-mono">Ctrl+Shift+S</span>
+                                </button>
+                                <button onClick={() => { setShowHistory(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <History size={13} className="text-amber-500" /> Version History...
+                                </button>
                                 <button onClick={() => { setShowShareModal(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 text-sky-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-sky-50'}`}>
                                     <Share2 size={13} /> Share &amp; Permissions...
                                 </button>
@@ -2313,6 +2772,10 @@ export default function SlidesEditorPage() {
                                 <button onClick={() => { duplicateSlide(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Copy size={13} /> Duplicate Slide
                                 </button>
+                                <button onClick={() => { setShowFindReplace(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Search size={13} /> Find &amp; Replace Across Deck</span>
+                                    <span className="text-[10px] text-slate-400 font-mono">Ctrl+F</span>
+                                </button>
                                 {selectedElIdx !== null && (
                                     <button onClick={() => { handleDuplicateElement(selectedElIdx); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                         <Copy size={13} /> Duplicate Selected Element
@@ -2367,6 +2830,26 @@ export default function SlidesEditorPage() {
                                 </div>
                                 <button onClick={() => { setShowNotesDrawer(!showNotesDrawer); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <MessageSquare size={13} /> Toggle Speaker Notes Drawer
+                                </button>
+                                <button onClick={() => { setViewMode('normal'); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${viewMode === 'normal' ? 'font-bold text-amber-500' : ''} ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Layout size={13} /> Normal Slide View</span>
+                                    {viewMode === 'normal' && <Check size={12} />}
+                                </button>
+                                <button onClick={() => { setViewMode('sorter'); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${viewMode === 'sorter' ? 'font-bold text-amber-500' : ''} ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><LayoutGrid size={13} /> Slide Sorter Grid View</span>
+                                    {viewMode === 'sorter' && <Check size={12} />}
+                                </button>
+                                <button onClick={() => { setViewMode('reading'); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${viewMode === 'reading' ? 'font-bold text-amber-500' : ''} ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Eye size={13} /> Reading View</span>
+                                    {viewMode === 'reading' && <Check size={12} />}
+                                </button>
+                                <button onClick={() => { setShowGridGuides((v) => !v); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span>Snap Alignment Guides</span>
+                                    <span className="text-[10px] text-amber-500 font-semibold">{showGridGuides ? 'ON' : 'OFF'}</span>
+                                </button>
+                                <button onClick={() => { handleToggleRibbonModeSlides(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span>Ribbon Style</span>
+                                    <span className="text-[10px] text-amber-500 font-semibold uppercase">{ribbonMode}</span>
                                 </button>
                                 <button onClick={() => { setShowPrintPreview(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Printer size={13} /> Print Preview &amp; Handouts
@@ -2502,10 +2985,10 @@ export default function SlidesEditorPage() {
 
                     <div className={`h-4 w-px mx-2 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
 
-                    {/* Theme Quick Switcher */}
-                    <div className="flex items-center gap-1.5">
+                    {/* Theme Master Presets + Ribbon Switcher */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
                         <span className={`text-[11px] mr-1 flex items-center gap-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                            <Palette size={12} /> Theme:
+                            <Palette size={12} /> Theme Masters:
                         </span>
                         {THEMES.map((th) => (
                             <button
@@ -2517,7 +3000,32 @@ export default function SlidesEditorPage() {
                                 title={th.name}
                             />
                         ))}
+                        {ribbonMode === 'classic' && DECK_THEME_MASTERS.map((tm) => (
+                            <button
+                                key={tm.id}
+                                type="button"
+                                onClick={() => applyTheme(tm)}
+                                className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition ${
+                                    isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'
+                                }`}
+                            >
+                                {tm.name}
+                            </button>
+                        ))}
                     </div>
+                    <button
+                        type="button"
+                        onClick={handleToggleRibbonModeSlides}
+                        title={ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Ribbon'}
+                        className={`ml-auto px-2 py-0.5 rounded border text-[10px] font-semibold flex items-center gap-1 transition ${
+                            ribbonMode === 'classic'
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
+                                : isDark ? 'border-slate-800 text-slate-400 hover:bg-slate-800' : 'border-slate-300 text-slate-600 hover:bg-slate-200'
+                        }`}
+                    >
+                        <ChevronDown size={10} className={ribbonMode === 'classic' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                        <span>{ribbonMode === 'classic' ? 'Classic' : 'Simplified'}</span>
+                    </button>
                 </div>
             </header>
 
@@ -2533,8 +3041,141 @@ export default function SlidesEditorPage() {
                 />
             </div>
 
-            {/* Main Application Body: Slide Thumbnails + Canvas */}
+            {/* Main Application Body: Normal View, Slide Sorter Grid View, or Reading View */}
             <div className="print:hidden flex-1 flex overflow-hidden">
+                {viewMode === 'sorter' ? (
+                    <div className={`flex-1 overflow-y-auto p-6 space-y-4 ${isDark ? 'bg-slate-950' : 'bg-slate-100'}`}>
+                        <div className={`px-4 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                            isDark ? 'bg-slate-900 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800 shadow-xs'
+                        }`}>
+                            <div className="flex items-center gap-2 font-bold">
+                                <LayoutGrid size={15} className="text-amber-500" />
+                                <span>Slide Sorter ({slides.length} slides)</span>
+                                <span className="text-[11px] font-normal opacity-70">
+                                    • Drag cards to reorder • Click to select multiple • Double-click to edit
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                    type="button"
+                                    onClick={() => handleBatchSorterAction('duplicate')}
+                                    className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'}`}
+                                >
+                                    <Copy size={12} /> Duplicate ({sorterSelectedIndices.length || 1})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleBatchSorterAction('hide')}
+                                    className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'}`}
+                                >
+                                    <EyeOff size={12} /> Hide / Unhide
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleBatchSorterAction('delete')}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 text-rose-500 font-semibold flex items-center gap-1"
+                                >
+                                    <Trash2 size={12} /> Delete
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode('normal')}
+                                    className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold"
+                                >
+                                    Done Sorting
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                            {slides.map((slide, idx) => {
+                                const isChecked = sorterSelectedIndices.includes(idx);
+                                return (
+                                    <div
+                                        key={slide.id || idx}
+                                        draggable
+                                        onDragStart={() => setDraggedSlideIdx(idx)}
+                                        onDragOver={(e) => e.preventDefault()}
+                                        onDrop={(e) => {
+                                            e.preventDefault();
+                                            reorderSlideByDrag(draggedSlideIdx, idx);
+                                            setDraggedSlideIdx(null);
+                                        }}
+                                        onClick={(e) => {
+                                            setCurrentSlideIndex(idx);
+                                            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                                setSorterSelectedIndices((prev) =>
+                                                    prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
+                                                );
+                                            } else {
+                                                setSorterSelectedIndices([idx]);
+                                            }
+                                        }}
+                                        onDoubleClick={() => {
+                                            setCurrentSlideIndex(idx);
+                                            setViewMode('normal');
+                                        }}
+                                        className={`rounded-2xl border p-3 cursor-pointer transition space-y-2 ${
+                                            isChecked || currentSlideIndex === idx
+                                                ? 'border-amber-500 ring-2 ring-amber-500/35 shadow-lg'
+                                                : isDark ? 'bg-slate-900 border-slate-800 hover:border-slate-700' : 'bg-white border-slate-200 hover:border-slate-300'
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between text-[11px] font-bold">
+                                            <span>Slide #{idx + 1}</span>
+                                            <div className="flex items-center gap-1.5">
+                                                {slide.hidden && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-500 text-[9px]">HIDDEN</span>}
+                                                <span className="uppercase opacity-60 text-[10px]">{slide.layout}</span>
+                                            </div>
+                                        </div>
+                                        <div
+                                            className="aspect-video rounded-xl p-3 flex flex-col justify-between overflow-hidden border border-white/10 shadow-inner"
+                                            style={{
+                                                backgroundColor: slide.bgColor || '#0f172a',
+                                                backgroundImage: slide.bgGradient || 'none',
+                                                color: slide.textColor || '#ffffff'
+                                            }}
+                                        >
+                                            <div>
+                                                <div className="text-xs font-extrabold line-clamp-1">{slide.title || 'Untitled Slide'}</div>
+                                                {slide.subtitle && <div className="text-[10px] opacity-80 line-clamp-1">{slide.subtitle}</div>}
+                                            </div>
+                                            <div className="text-[9px] opacity-75 line-clamp-2">
+                                                {slide.elements?.[0]?.content || slide.elements?.[0]?.label || ''}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ) : viewMode === 'reading' ? (
+                    <div
+                        className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 relative overflow-hidden"
+                        style={{
+                            backgroundColor: currentSlide.bgColor || '#0f172a',
+                            backgroundImage: currentSlide.bgGradient || 'none',
+                            color: currentSlide.textColor || '#f8fafc'
+                        }}
+                    >
+                        <div className="w-full max-w-5xl space-y-6">
+                            <h1 className="text-4xl font-extrabold">{currentSlide.title}</h1>
+                            {currentSlide.subtitle && <h3 className="text-xl opacity-85">{currentSlide.subtitle}</h3>}
+                            <div className="space-y-3 text-lg opacity-95">
+                                {(currentSlide.elements || []).map((el, i) => (
+                                    el.content ? <p key={el.id || i} className="whitespace-pre-wrap">{el.content}</p> : null
+                                ))}
+                            </div>
+                        </div>
+                        <div className="mt-8 flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/80 text-white text-xs">
+                            <button type="button" onClick={() => setCurrentSlideIndex((i) => Math.max(0, i - 1))} disabled={currentSlideIndex === 0} className="disabled:opacity-35">Prev</button>
+                            <span className="font-mono font-bold">{currentSlideIndex + 1} / {slides.length}</span>
+                            <button type="button" onClick={() => setCurrentSlideIndex((i) => Math.min(slides.length - 1, i + 1))} disabled={currentSlideIndex === slides.length - 1} className="disabled:opacity-35">Next</button>
+                            <button type="button" onClick={() => setViewMode('normal')} className="ml-2 px-2.5 py-0.5 rounded-full bg-amber-600 hover:bg-amber-500 font-semibold">Edit Slides</button>
+                        </div>
+                    </div>
+                ) : (
+                    <>
                 {/* 1. Slide Thumbnails Sidebar */}
                 <aside className={`w-56 border-r flex flex-col shrink-0 ${
                     isDark ? 'bg-slate-900 border-slate-800 text-slate-300' : 'bg-white border-slate-200 text-slate-700'
@@ -2673,9 +3314,30 @@ export default function SlidesEditorPage() {
                                         </div>
                                     </>
                                 )}
-                                <div className="ml-auto flex items-center gap-1">
+                                <div className="ml-auto flex items-center gap-1 flex-wrap">
+                                    {sel.type === 'shape' && (
+                                        <div className="flex items-center gap-0.5 border-r border-slate-500/20 pr-1.5 mr-0.5 text-[10px]">
+                                            <button type="button" onClick={() => handleAlignShapeElement(selectedElIdx, 'left')} className="px-1 py-0.5 rounded hover:bg-amber-500/20" title="Align Left">L</button>
+                                            <button type="button" onClick={() => handleAlignShapeElement(selectedElIdx, 'center')} className="px-1 py-0.5 rounded hover:bg-amber-500/20" title="Align Center">C</button>
+                                            <button type="button" onClick={() => handleAlignShapeElement(selectedElIdx, 'right')} className="px-1 py-0.5 rounded hover:bg-amber-500/20" title="Align Right">R</button>
+                                            <button type="button" onClick={() => handleAlignShapeElement(selectedElIdx, 'middle')} className="px-1 py-0.5 rounded hover:bg-amber-500/20" title="Center Vertically">M</button>
+                                        </div>
+                                    )}
+                                    <select
+                                        value={sel.animation || 'none'}
+                                        onChange={(e) => updateElementField(selectedElIdx, { animation: e.target.value }, true)}
+                                        title="Entrance animation during F5 Slideshow"
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${isDark ? 'bg-slate-950 border-slate-700 text-amber-300' : 'bg-slate-50 border-slate-300 text-amber-700'}`}
+                                    >
+                                        <option value="none">Anim: None</option>
+                                        <option value="fade">Anim: Fade In</option>
+                                        <option value="fly-up">Anim: Fly Up</option>
+                                        <option value="zoom">Anim: Zoom In</option>
+                                    </select>
+                                    <button type="button" onClick={() => handleReorderElementExtreme(selectedElIdx, false)} className="px-1.5 py-0.5 rounded text-[10px] hover:bg-amber-500/20" title="Send to Back">Back</button>
                                     <button type="button" onClick={() => handleReorderElement(selectedElIdx, -1)} className="p-1 rounded hover:bg-amber-500/20" title="Send Backward"><MoveDown size={12} /></button>
                                     <button type="button" onClick={() => handleReorderElement(selectedElIdx, 1)} className="p-1 rounded hover:bg-amber-500/20" title="Bring Forward"><MoveUp size={12} /></button>
+                                    <button type="button" onClick={() => handleReorderElementExtreme(selectedElIdx, true)} className="px-1.5 py-0.5 rounded text-[10px] hover:bg-amber-500/20" title="Bring to Front">Front</button>
                                     <button type="button" onClick={() => handleDuplicateElement(selectedElIdx)} className="p-1 rounded hover:bg-amber-500/20" title="Duplicate (Ctrl+D)"><Copy size={12} /></button>
                                     <button type="button" onClick={() => handleRemoveElement(selectedElIdx)} className="p-1 rounded text-rose-500 hover:bg-rose-500/15" title="Delete (Del)"><Trash2 size={12} /></button>
                                 </div>
@@ -2767,11 +3429,22 @@ export default function SlidesEditorPage() {
                             aspectRatio === '16:9' ? 'max-w-4xl aspect-video' : 'max-w-3xl aspect-[4/3]'
                         }`}
                         style={{
+                            zoom: `${stageZoom}%`,
                             backgroundColor: currentSlide.bgColor || '#0f172a',
                             backgroundImage: currentSlide.bgGradient || 'none',
                             color: currentSlide.textColor || '#f8fafc'
                         }}
                     >
+                        {showGridGuides && (
+                            <div
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 z-[5] opacity-25"
+                                style={{
+                                    backgroundImage: 'linear-gradient(to right, currentColor 1px, transparent 1px), linear-gradient(to bottom, currentColor 1px, transparent 1px)',
+                                    backgroundSize: '40px 40px'
+                                }}
+                            />
+                        )}
                         {/* Decorative Top Accent Bar */}
                         <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600" />
 
@@ -3197,7 +3870,20 @@ export default function SlidesEditorPage() {
                                     <MessageSquare size={13} />
                                     Speaker Notes for Slide #{currentSlideIndex + 1}
                                 </span>
-                                <span className={`text-[10px] ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Visible only to you during Presenter View</span>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={handleToggleNotesDictation}
+                                        className={`px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 transition ${
+                                            isNotesDictating ? 'bg-rose-600 text-white animate-pulse' : isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                        }`}
+                                        title="Dictate Speaker Notes via Microphone"
+                                    >
+                                        {isNotesDictating ? <MicOff size={11} /> : <Mic size={11} className="text-rose-500" />}
+                                        <span>{isNotesDictating ? 'Stop Mic' : 'Dictate Notes'}</span>
+                                    </button>
+                                    <span className={`text-[10px] hidden sm:inline ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Visible only to you during Presenter View</span>
+                                </div>
                             </div>
                             <textarea
                                 rows={3}
@@ -3382,7 +4068,75 @@ export default function SlidesEditorPage() {
                         </button>
                     </div>
                 </main>
+                    </>
+                )}
+
+                <OfficeCommentsDrawer
+                    isOpen={showCommentsDrawer}
+                    isDark={isDark}
+                    docId={docId}
+                    canComment
+                    contextLabel={`Slide #${currentSlideIndex + 1}`}
+                    defaultAnchorKey={`SLIDE-${currentSlideIndex + 1}`}
+                    onEnsureSavedDoc={() => ensurePresentationDocId()}
+                    onJumpToAnchor={(c) => {
+                        const match = String(c.cell_key || '').match(/SLIDE-(\d+)/i);
+                        if (match) {
+                            const idx = Math.max(0, Math.min(slides.length - 1, Number(match[1]) - 1));
+                            setCurrentSlideIndex(idx);
+                            setViewMode('normal');
+                        }
+                    }}
+                    onCountChange={setUnresolvedCommentCount}
+                    onClose={() => setShowCommentsDrawer(false)}
+                />
             </div>
+
+            {/* MS 365 PowerPoint Online Status Bar */}
+            <footer className={`print:hidden border-t px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                isDark ? 'border-slate-800 bg-slate-950 text-slate-400' : 'border-slate-200 bg-white text-slate-600'
+            }`}>
+                <div className="flex items-center gap-3">
+                    <span className="font-semibold">Slide {currentSlideIndex + 1} of {slides.length}</span>
+                    <button
+                        type="button"
+                        onClick={() => setShowNotesDrawer((v) => !v)}
+                        className={`px-2 py-0.5 rounded font-semibold transition ${showNotesDrawer ? 'bg-amber-500/20 text-amber-500' : 'hover:bg-slate-500/10'}`}
+                    >
+                        Notes
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setShowCommentsDrawer((v) => !v)}
+                        className={`px-2 py-0.5 rounded font-semibold transition ${showCommentsDrawer ? 'bg-emerald-500/20 text-emerald-500' : 'hover:bg-slate-500/10'}`}
+                    >
+                        Comments {unresolvedCommentCount > 0 ? `(${unresolvedCommentCount})` : ''}
+                    </button>
+                </div>
+                <div className="flex items-center gap-3">
+                    <div className={`flex items-center rounded-md border p-0.5 text-[11px] ${isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-300 bg-slate-50'}`}>
+                        <button type="button" onClick={() => setViewMode('normal')} className={`px-2 py-0.5 rounded ${viewMode === 'normal' ? 'bg-amber-600 text-white font-semibold' : ''}`}>Normal</button>
+                        <button type="button" onClick={() => setViewMode('sorter')} className={`px-2 py-0.5 rounded ${viewMode === 'sorter' ? 'bg-amber-600 text-white font-semibold' : ''}`}>Slide Sorter</button>
+                        <button type="button" onClick={() => setViewMode('reading')} className={`px-2 py-0.5 rounded ${viewMode === 'reading' ? 'bg-amber-600 text-white font-semibold' : ''}`}>Reading</button>
+                        <button type="button" onClick={() => { setBlankMode(null); setIsPresenting(true); }} className="px-2 py-0.5 rounded hover:text-amber-500 font-semibold">Slideshow</button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <button type="button" onClick={() => setStageZoom((z) => Math.max(50, z - 10))} className="px-1 rounded hover:bg-slate-500/15 font-mono">-</button>
+                        <input
+                            type="range"
+                            min={50}
+                            max={150}
+                            step={5}
+                            value={stageZoom}
+                            onChange={(e) => setStageZoom(Number(e.target.value))}
+                            aria-label="Slide stage zoom"
+                            className="w-20 accent-amber-500 cursor-pointer"
+                        />
+                        <button type="button" onClick={() => setStageZoom((z) => Math.min(150, z + 10))} className="px-1 rounded hover:bg-slate-500/15 font-mono">+</button>
+                        <button type="button" onClick={() => setStageZoom(100)} className="font-mono text-[11px] font-semibold w-10 text-right hover:underline">{stageZoom}%</button>
+                    </div>
+                </div>
+            </footer>
 
             {/* 4. Fullscreen Simple Slideshow Mode (F5) */}
             {isPresenting && (
@@ -3423,6 +4177,13 @@ export default function SlidesEditorPage() {
                                 <div className="flex items-center gap-2">
                                     <button
                                         type="button"
+                                        onClick={handleToggleCaptions}
+                                        className={`px-2 py-1 rounded text-xs font-semibold cursor-pointer flex items-center gap-1 ${captionsEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-800/80 hover:bg-slate-700 text-slate-200'}`}
+                                    >
+                                        <Subtitles size={13} /> Captions (C)
+                                    </button>
+                                    <button
+                                        type="button"
                                         onClick={() => setBlankMode(prev => (prev === 'black' ? null : 'black'))}
                                         className="px-2 py-1 rounded text-xs font-semibold cursor-pointer bg-slate-800/80 hover:bg-slate-700 text-white"
                                     >
@@ -3459,15 +4220,19 @@ export default function SlidesEditorPage() {
                                 {/* Positioned Vector Shape Overlay */}
                                 {(currentSlide.elements || []).map((el, i) => {
                                     if (el.type !== 'shape') return null;
+                                    const animCls = el.animation === 'fade' ? 'animate-in fade-in duration-500'
+                                        : el.animation === 'fly-up' ? 'animate-in slide-in-from-bottom-8 fade-in duration-500'
+                                            : el.animation === 'zoom' ? 'animate-in zoom-in-95 fade-in duration-500' : '';
                                     return (
                                         <div
                                             key={el.id || i}
-                                            className="absolute pointer-events-none z-10"
+                                            className={`absolute pointer-events-none z-10 ${animCls}`}
                                             style={{
                                                 left: `${el.x ?? 62}%`,
                                                 top: `${el.y ?? 24 + i * 8}%`,
                                                 width: `${el.width ?? 18}%`,
-                                                height: `${el.height ?? 16}%`
+                                                height: `${el.height ?? 16}%`,
+                                                animationDelay: `${i * 90}ms`
                                             }}
                                         >
                                             {renderShapeGraphic(el)}
@@ -3571,8 +4336,11 @@ export default function SlidesEditorPage() {
                                                         </div>
                                                     );
                                                 }
+                                                const animCls = el.animation === 'fade' ? 'animate-in fade-in duration-500'
+                                                    : el.animation === 'fly-up' ? 'animate-in slide-in-from-bottom-8 fade-in duration-500'
+                                                        : el.animation === 'zoom' ? 'animate-in zoom-in-95 fade-in duration-500' : '';
                                                 return (
-                                                    <p key={el.id || i} className="text-xl sm:text-2xl leading-relaxed opacity-95 whitespace-pre-wrap">
+                                                    <p key={el.id || i} style={{ animationDelay: `${i * 90}ms` }} className={`text-xl sm:text-2xl leading-relaxed opacity-95 whitespace-pre-wrap ${animCls}`}>
                                                         {el.content}
                                                     </p>
                                                 );
@@ -3582,10 +4350,16 @@ export default function SlidesEditorPage() {
                                 </div>
                             </div>
 
+                            {captionsEnabled && (
+                                <div className="mx-auto mb-2 px-4 py-2 rounded-xl bg-black/75 border border-white/15 text-white text-sm text-center max-w-3xl shadow-lg">
+                                    {liveCaptionText || 'Listening for live closed captions...'}
+                                </div>
+                            )}
+
                             {/* Bottom Status & Slide Navigation */}
                             <div className="flex items-center justify-between text-xs opacity-80 relative z-20">
                                 <span className="text-[11px]">
-                                    Arrows/Space: Next • L: Laser • B/. Black • W/, White • 1-9+Enter: Jump • Esc: Exit
+                                    Arrows/Space: Next • L: Laser • C: Captions • B/. Black • W/, White • Esc: Exit
                                 </span>
                                 <span className={`font-mono font-bold ${isLightSlide ? 'text-amber-700' : 'text-amber-400'}`}>
                                     {(() => {
@@ -4068,7 +4842,7 @@ export default function SlidesEditorPage() {
                         isDark ? 'bg-slate-900 border-slate-700 text-white' : 'bg-white border-slate-200 text-slate-900'
                     }`}>
                         <div className={`flex items-center justify-between border-b pb-3 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
-                            <h4 className="text-sm font-bold flex items-center gap-2"><Wand2 size={16} className="text-violet-500" /> AI Slide Deck &amp; Quiz Generator</h4>
+                            <h4 className="text-sm font-bold flex items-center gap-2"><Wand2 size={16} className="text-violet-500" /> OfficeIntel • Slide Deck &amp; Quiz Generator</h4>
                             <button onClick={() => setShowCopilotModal(false)} className={isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'}><X size={16} /></button>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4639,6 +5413,156 @@ export default function SlidesEditorPage() {
                     setShowWelcomeHub(false);
                     router.push('/documents');
                 }}
+            />
+
+            {/* Deck-Wide Find & Replace Modal */}
+            {showFindReplace && (
+                <div className="fixed inset-0 z-[130] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowFindReplace(false)}>
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`w-full max-w-md rounded-2xl border shadow-2xl p-5 space-y-3.5 text-xs ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-sm flex items-center gap-2">
+                                <Search size={15} className="text-amber-500" />
+                                Find &amp; Replace Across All Slides
+                            </h3>
+                            <button type="button" onClick={() => setShowFindReplace(false)}><X size={15} /></button>
+                        </div>
+                        <input
+                            type="text"
+                            autoFocus
+                            value={deckFindQuery}
+                            onChange={(e) => setDeckFindQuery(e.target.value)}
+                            placeholder="Find text in titles, notes, or slide elements..."
+                            className={`w-full px-3 py-2 rounded-lg border text-xs ${
+                                isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                            }`}
+                        />
+                        <input
+                            type="text"
+                            value={deckReplaceQuery}
+                            onChange={(e) => setDeckReplaceQuery(e.target.value)}
+                            placeholder="Replace with..."
+                            className={`w-full px-3 py-2 rounded-lg border text-xs ${
+                                isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                            }`}
+                        />
+                        <div className="flex justify-end gap-2 pt-1">
+                            <button
+                                type="button"
+                                onClick={handleDeckFindNext}
+                                className={`px-3 py-1.5 rounded-lg font-semibold ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-200 hover:bg-slate-300'}`}
+                            >
+                                Find Next
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleDeckReplaceAll}
+                                className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold"
+                            >
+                                Replace All Across Deck
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Version History Drawer */}
+            <VersionHistoryDrawer
+                isOpen={showHistory}
+                onClose={() => setShowHistory(false)}
+                docId={docId}
+                docTitle={title}
+                onRestore={(snapshot) => {
+                    if (Array.isArray(snapshot?.slides) && snapshot.slides.length > 0) {
+                        pushUndoSnapshot(slides);
+                        setSlides(snapshot.slides.map(canonicalizeSlide));
+                        setCurrentSlideIndex(0);
+                        triggerAutoSave(snapshot.slides);
+                        toast.success('Presentation restored from revision');
+                    }
+                }}
+            />
+
+            <OfficeSaveAsModal
+                isOpen={showSaveAsModal}
+                isDark={isDark}
+                appType="slides"
+                currentTitle={title || 'Untitled Presentation'}
+                hasDocId={Boolean(docId)}
+                isAuthenticated={isAuthenticated}
+                downloadFormats={SLIDES_SAVE_AS_FORMATS}
+                onSaveCloudCopy={async ({ title: copyTitle, enableAutoSave }) => {
+                    const payload = buildDeckPayload(slides, copyTitle);
+                    const res = await api.post('/office/documents', payload);
+                    if (res.data?.success && res.data.data?.id) {
+                        const saved = res.data.data;
+                        setDocId(saved.id);
+                        setMediaDocId(null);
+                        setTitle(saved.title || copyTitle);
+                        setAutoSaveEnabled(Boolean(enableAutoSave));
+                        setIsDirty(false);
+                        setSaveStatus('saved');
+                        if (typeof window !== 'undefined') {
+                            const url = new URL(window.location.href);
+                            url.searchParams.set('id', saved.id);
+                            window.history.replaceState(null, '', url.toString());
+                        }
+                        toast.success(`Saved copy "${copyTitle}" to Cloud!`);
+                    }
+                }}
+                onSaveToFolder={async ({ title: copyTitle, subfolderName, folderId }) => {
+                    const payload = buildDeckPayload(slides, copyTitle);
+                    await api.post('/office/documents/save-to-media-files', {
+                        docType: 'presentation',
+                        format: 'pptx',
+                        title: copyTitle,
+                        content: payload.content,
+                        subfolderName,
+                        folderId,
+                        createCopy: true
+                    });
+                    toast.success(`Saved "${copyTitle}.pptx" copy to "${subfolderName}"!`);
+                }}
+                onDownloadCopy={({ format }) => {
+                    handleExport(format || 'pptx');
+                }}
+                onClose={() => setShowSaveAsModal(false)}
+            />
+
+            <OfficeAutoSavePromptModal
+                isOpen={showAutoSavePrompt}
+                isDark={isDark}
+                appType="slides"
+                defaultTitle={title || 'Untitled Presentation'}
+                isAuthenticated={isAuthenticated}
+                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
+                    setShowAutoSavePrompt(false);
+                    setAutoSaveEnabled(true);
+                    await ensurePresentationSaved({
+                        overrideTitle: nextTitle,
+                        saveToMedia: destination === 'media',
+                        enableAutoSaveAfter: true
+                    });
+                    toast.success(`Saved "${nextTitle}" and enabled AutoSave`);
+                }}
+                onKeepManualSave={() => {
+                    setShowAutoSavePrompt(false);
+                    setAutoSaveEnabled(false);
+                    toast('Manual Save mode active — use Ctrl+S to save');
+                }}
+                onClose={() => setShowAutoSavePrompt(false)}
+            />
+
+            <OfficeCommandPaletteModal
+                isOpen={showCommandPalette}
+                isDark={isDark}
+                appTitle="LabSlides"
+                commands={slidesPaletteCommands}
+                onClose={() => setShowCommandPalette(false)}
             />
         </div>
     );

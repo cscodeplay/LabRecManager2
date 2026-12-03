@@ -101,11 +101,14 @@ export const TAB_COLORS = [
 ];
 
 export const PALETTES = {
+    office: ['#4472c4', '#ed7d31', '#a5a5a5', '#ffc000', '#5b9bd5'],
     emerald: ['#10b981', '#059669', '#34d399', '#6ee7b7', '#047857'],
     indigo: ['#6366f1', '#4f46e5', '#818cf8', '#a5b4fc', '#3730a3'],
     amber: ['#f59e0b', '#d97706', '#fbbf24', '#fde68a', '#b45309'],
     crimson: ['#ef4444', '#dc2626', '#f87171', '#fca5a5', '#991b1b'],
-    ocean: ['#06b6d4', '#0891b2', '#22d3ee', '#67e8f9', '#0e7490']
+    ocean: ['#06b6d4', '#0891b2', '#22d3ee', '#67e8f9', '#0e7490'],
+    pastel: ['#60a5fa', '#34d399', '#fbbf24', '#f472b6', '#a78bfa'],
+    monochrome: ['#0f172a', '#334155', '#64748b', '#94a3b8', '#cbd5e1']
 };
 
 export const REFERENCE_COLORS = [
@@ -127,7 +130,7 @@ export const EXCEL_SHORTCUT_CATALOG = [
             ['Ctrl/Cmd + Y / Ctrl+Shift+Z', 'Redo'],
             ['Ctrl/Cmd + F / Ctrl/Cmd + H', 'Open Find & Replace'],
             ['F5 / Ctrl/Cmd + G', 'Go To cell / range via Name Box'],
-            ['Ctrl/Cmd + K', 'Toggle LabIntel AI Formula Bar'],
+            ['Ctrl/Cmd + K', 'Toggle OfficeIntel AI Assistant'],
             ['Ctrl/Cmd + Alt + M', 'Add Cell Comment'],
             ['Ctrl/Cmd + PageUp / PageDown', 'Switch Previous / Next Worksheet'],
             ['Shift + F11', 'Insert New Worksheet'],
@@ -220,23 +223,51 @@ export function extractFormulaReferences(formula) {
     if (!formula || typeof formula !== 'string' || !formula.startsWith('=')) return [];
     // Mask double-quoted string literals, preserve single-quoted sheet refs
     const cleanFormula = formula.replace(/"(?:[^"\\]|\\.)*"/g, m => ' '.repeat(m.length));
-    const regex = /(?:(?:'([^']+)'|([A-Za-z0-9_]+))!)?(?<![A-Za-z0-9_])(\$?[A-Za-z]+)(\$?[0-9]+)(?::(\$?[A-Za-z]+)(\$?[0-9]+))?(?!\w|\()/gi;
+    const regex = /(?:(?:'([^']+)'|([A-Za-z0-9_]+))!)?(?<![A-Za-z0-9_])(?:(\$?[A-Za-z]+)(\$?[0-9]+)(?::(\$?[A-Za-z]+)(\$?[0-9]+))?|(\$?[A-Za-z]+):(\$?[A-Za-z]+)|(\$?[0-9]+):(\$?[0-9]+))(?!\w|\()/gi;
     const refs = [];
     let match;
     let colorIdx = 0;
     while ((match = regex.exec(cleanFormula)) !== null) {
         const sheetName = match[1] || match[2] || null;
-        const col1Str = match[3].replace(/\$/g, '').toUpperCase();
-        const row1Str = match[4].replace(/\$/g, '');
-        const col2Str = match[5] ? match[5].replace(/\$/g, '').toUpperCase() : null;
-        const row2Str = match[6] ? match[6].replace(/\$/g, '') : null;
+        let startCol = 0;
+        let endCol = 0;
+        let startRow = 1;
+        let endRow = 1;
 
-        const startCol = letterToCol(col1Str);
-        const startRow = parseInt(row1Str, 10);
-        const endCol = col2Str ? letterToCol(col2Str) : startCol;
-        const endRow = row2Str ? parseInt(row2Str, 10) : startRow;
+        if (match[3] && match[4]) {
+            const col1Str = match[3].replace(/\$/g, '').toUpperCase();
+            const row1Str = match[4].replace(/\$/g, '');
+            const col2Str = match[5] ? match[5].replace(/\$/g, '').toUpperCase() : null;
+            const row2Str = match[6] ? match[6].replace(/\$/g, '') : null;
 
-        if (isNaN(startRow) || isNaN(startCol) || startRow < 1 || startCol < 0) continue;
+            const c1 = letterToCol(col1Str);
+            const r1 = parseInt(row1Str, 10);
+            const c2 = col2Str ? letterToCol(col2Str) : c1;
+            const r2 = row2Str ? parseInt(row2Str, 10) : r1;
+            if (isNaN(r1) || isNaN(c1) || r1 < 1 || c1 < 0) continue;
+            startCol = Math.min(c1, c2);
+            endCol = Math.max(c1, c2);
+            startRow = Math.min(r1, r2);
+            endRow = Math.max(r1, r2);
+        } else if (match[7] && match[8]) {
+            const c1 = letterToCol(match[7].replace(/\$/g, '').toUpperCase());
+            const c2 = letterToCol(match[8].replace(/\$/g, '').toUpperCase());
+            if (isNaN(c1) || isNaN(c2) || c1 < 0 || c2 < 0) continue;
+            startCol = Math.min(c1, c2);
+            endCol = Math.max(c1, c2);
+            startRow = 1;
+            endRow = 200;
+        } else if (match[9] && match[10]) {
+            const r1 = parseInt(match[9].replace(/\$/g, ''), 10);
+            const r2 = parseInt(match[10].replace(/\$/g, ''), 10);
+            if (isNaN(r1) || isNaN(r2) || r1 < 1 || r2 < 1) continue;
+            startCol = 0;
+            endCol = 25;
+            startRow = Math.min(r1, r2);
+            endRow = Math.max(r1, r2);
+        } else {
+            continue;
+        }
 
         const color = REFERENCE_COLORS[colorIdx % REFERENCE_COLORS.length];
         colorIdx++;
@@ -244,10 +275,10 @@ export function extractFormulaReferences(formula) {
         refs.push({
             raw: match[0],
             sheetName,
-            startCol: Math.min(startCol, endCol),
-            startRow: Math.min(startRow, endRow),
-            endCol: Math.max(startCol, endCol),
-            endRow: Math.max(startRow, endRow),
+            startCol,
+            startRow,
+            endCol,
+            endRow,
             color
         });
     }
@@ -1222,7 +1253,8 @@ export function createWorkbookTabRecord(overrides = {}) {
         undoStack: Array.isArray(overrides.undoStack) ? overrides.undoStack : [],
         redoStack: Array.isArray(overrides.redoStack) ? overrides.redoStack : [],
         isDirty: Boolean(overrides.isDirty),
-        isPristineStarter: Boolean(overrides.isPristineStarter)
+        isPristineStarter: Boolean(overrides.isPristineStarter),
+        autoSaveEnabled: overrides.autoSaveEnabled !== undefined ? Boolean(overrides.autoSaveEnabled) : Boolean(overrides.docId)
     };
 }
 
@@ -1371,10 +1403,79 @@ export function formatSheetQualifiedRef(refCoordOrRange, targetSheetName = null,
 }
 
 /**
- * Inserts or updates a pointed cell/range token in a formula at cursorPos (or replaceSpan).
+ * Inspects whether the active cursor sits immediately after (or inside) a cell/range reference
+ * token (including whole-col/row ranges and sheet-qualified refs) so Shift+Click or Shift+Arrow
+ * can expand an anchor into a contiguous range cleanly.
  */
-export function upsertFormulaRefAtCursor(formulaText = '=', cursorPos = null, refText = 'A1', replaceSpan = null) {
+export function getFormulaPointTokenAtCursor(formulaText = '', cursorPos = null, activeSpan = null) {
+    const raw = String(formulaText || '');
+    if (!raw.startsWith('=')) return null;
+    const pos = typeof cursorPos === 'number' && cursorPos >= 0 ? Math.min(cursorPos, raw.length) : raw.length;
+    const tokenPattern = /^((?:'[^']+'!|[A-Za-z0-9_]+!)?(?:\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?|\$?[A-Za-z]+:\$?[A-Za-z]+|\$?[0-9]+:\$?[0-9]+))$/;
+
+    const extractEndpoints = (tokText) => {
+        const clean = tokText.includes('!') ? tokText.split('!').pop() : tokText;
+        const sheetName = tokText.includes('!') ? tokText.slice(0, tokText.indexOf('!')).replace(/^'|'$/g, '') : null;
+        if (clean.includes(':')) {
+            const [s, e] = clean.split(':');
+            return { sheetName, startToken: s.replace(/\$/g, '').toUpperCase(), endToken: e.replace(/\$/g, '').toUpperCase() };
+        }
+        const single = clean.replace(/\$/g, '').toUpperCase();
+        return { sheetName, startToken: single, endToken: single };
+    };
+
+    if (activeSpan && typeof activeSpan.start === 'number' && typeof activeSpan.end === 'number') {
+        if (pos >= activeSpan.start && pos <= activeSpan.end) {
+            const slice = raw.slice(activeSpan.start, activeSpan.end);
+            if (tokenPattern.test(slice)) {
+                return {
+                    start: activeSpan.start,
+                    end: activeSpan.end,
+                    text: slice,
+                    ...extractEndpoints(slice)
+                };
+            }
+        }
+    }
+
+    const before = raw.slice(0, pos);
+    const quoteCount = (before.match(/"/g) || []).length;
+    if (quoteCount % 2 !== 0) return null;
+
+    const trailingRegex = /(?<![A-Za-z0-9_])((?:'[^']+'!|[A-Za-z0-9_]+!)?(?:\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?|\$?[A-Za-z]+:\$?[A-Za-z]+|\$?[0-9]+:\$?[0-9]+))$/;
+    const m = before.match(trailingRegex);
+    if (!m) return null;
+    const tokText = m[1];
+    const start = before.length - tokText.length;
+    return {
+        start,
+        end: before.length,
+        text: tokText,
+        ...extractEndpoints(tokText)
+    };
+}
+
+/**
+ * Inserts or updates a pointed cell/range token in a formula at cursorPos (or replaceSpan).
+ * Supports `appendComma: true` for Ctrl/Cmd+Click multi-argument selection.
+ */
+export function upsertFormulaRefAtCursor(formulaText = '=', cursorPos = null, refText = 'A1', replaceSpan = null, { appendComma = false } = {}) {
     const raw = String(formulaText || '=').startsWith('=') ? String(formulaText || '=') : `=${formulaText}`;
+    const pos = typeof cursorPos === 'number' && cursorPos >= 0 ? Math.min(cursorPos, raw.length) : raw.length;
+
+    if (appendComma) {
+        const before = raw.slice(0, pos);
+        const after = raw.slice(pos);
+        const needsComma = before.length > 0 && !/(?:[(,=+\-*\/^&<>;:]\s*)$/.test(before);
+        const prefix = needsComma ? `${before},` : before;
+        const nextFormula = `${prefix}${refText}${after}`;
+        return {
+            nextFormula,
+            nextCaretPos: prefix.length + refText.length,
+            tokenSpan: { start: prefix.length, end: prefix.length + refText.length }
+        };
+    }
+
     if (replaceSpan && typeof replaceSpan.start === 'number' && typeof replaceSpan.end === 'number') {
         const s = Math.max(0, Math.min(replaceSpan.start, raw.length));
         const e = Math.max(s, Math.min(replaceSpan.end, raw.length));
@@ -1386,19 +1487,17 @@ export function upsertFormulaRefAtCursor(formulaText = '=', cursorPos = null, re
         };
     }
 
-    const pos = typeof cursorPos === 'number' && cursorPos >= 0 ? Math.min(cursorPos, raw.length) : raw.length;
     const before = raw.slice(0, pos);
     const after = raw.slice(pos);
 
     // Check if right before caret is already a trailing cell/range reference
-    const trailingMatch = before.match(/((?:'[^']+'!|[A-Za-z0-9_]+!)?\$?[A-Za-z]+\$?[0-9]+(?::\$?[A-Za-z]+\$?[0-9]+)?)$/);
-    if (trailingMatch && !isExpectingFormulaRef(before, before.length)) {
-        const start = before.length - trailingMatch[1].length;
-        const nextFormula = `${before.slice(0, start)}${refText}${after}`;
+    const existingTok = getFormulaPointTokenAtCursor(raw, pos, null);
+    if (existingTok && !isExpectingFormulaRef(before, before.length)) {
+        const nextFormula = `${raw.slice(0, existingTok.start)}${refText}${raw.slice(existingTok.end)}`;
         return {
             nextFormula,
-            nextCaretPos: start + refText.length,
-            tokenSpan: { start, end: start + refText.length }
+            nextCaretPos: existingTok.start + refText.length,
+            tokenSpan: { start: existingTok.start, end: existingTok.start + refText.length }
         };
     }
 
@@ -1715,4 +1814,530 @@ export function buildRangeBordersPatch(cellsMap = {}, bounds, preset = 'all', { 
     }
 
     return patch;
+}
+
+const SUMMARY_LABEL_RE = /^(?:total|grand\s*total|all\s*students?(?:\s*total)?|sum|overall|sub\s*total|subtotal|avg|average|mean|median|mode|max|maximum|highest|top(?:\s*score)?|min|minimum|lowest|bottom|count|summary|std\s*dev|stdev|percentage|pct|%|grade|rank|result|status|remarks?)(?:\b|$)/i;
+const ID_HEADER_RE = /^(?:s\.?\s*no\.?|sr\.?\s*no\.?|serial(?:\s*no\.?)?|roll\s*(?:no\.?|num|number)?|id|emp(?:loyee)?\s*id|student\s*id|reg(?:istration)?\s*(?:no\.?|number)?|admission\s*(?:no\.?|number)?|code|year|#)$/i;
+const VERTICAL_AGG_RE = /^=\s*(?:SUM|AVERAGE|MEAN|MEDIAN|MODE(?:\.SNGL)?|MIN|MAX|COUNT|COUNTA|STDEV(?:\.[SP])?|VAR(?:\.[SP])?)\s*\(/i;
+const HORIZONTAL_AGG_RE = /^=\s*(?:SUM|AVERAGE|MEAN|MIN|MAX|MEDIAN|MODE|STDEV(?:\.[SP])?|IF|IFS|ROUND)\s*\(/i;
+
+function isVerticalFormulaRange(formulaStr, rowNum, colIdx) {
+    if (!formulaStr || typeof formulaStr !== 'string' || !formulaStr.startsWith('=')) return false;
+    const refs = extractFormulaReferences(formulaStr);
+    if (refs.length === 0) return false;
+    return refs.some((ref) => ref.startCol === colIdx && ref.endCol === colIdx && ref.endRow < rowNum);
+}
+
+function isHorizontalFormulaRange(formulaStr, rowNum, colIdx) {
+    if (!formulaStr || typeof formulaStr !== 'string' || !formulaStr.startsWith('=')) return false;
+    const refs = extractFormulaReferences(formulaStr);
+    if (refs.length === 0) return false;
+    return refs.some((ref) => ref.startRow === rowNum && ref.endRow === rowNum && ref.endCol < colIdx);
+}
+
+/**
+ * Semantically analyzes populated worksheet cells to separate raw input data bounds
+ * from identifier columns and existing summary/total rows or columns.
+ */
+export function analyzeSheetStructure(cells = {}, activeCell = 'A1', selectionRange = null) {
+    const populatedCoords = Object.keys(cells || {}).filter((k) => cellHasContent(cells[k]));
+    if (populatedCoords.length === 0) {
+        return {
+            isEmpty: true,
+            usedRange: '',
+            headerRow: 1,
+            inputStartRow: 2,
+            lastInputRow: 1,
+            lastPopulatedRow: 1,
+            firstColIdx: 0,
+            lastPopulatedColIdx: 0,
+            firstInputColLetter: 'A',
+            lastInputColLetter: 'A',
+            nextHorizontalColLetter: 'A',
+            nextVerticalRow: 1,
+            inputColLetters: [],
+            summaryColLetters: [],
+            identifierColLetters: [],
+            summaryRowNumbers: [],
+            columns: [],
+            headers: [],
+            sampleRows: [],
+            activeColumnDataRange: '',
+            selectedRangeValues: {}
+        };
+    }
+
+    let minR = Infinity;
+    let maxR = 0;
+    let minC = Infinity;
+    let maxC = 0;
+    populatedCoords.forEach((k) => {
+        const p = parseCellCoord(k);
+        if (!p) return;
+        minR = Math.min(minR, p.row);
+        maxR = Math.max(maxR, p.row);
+        minC = Math.min(minC, p.col);
+        maxC = Math.max(maxC, p.col);
+    });
+
+    const headerRow = minR;
+    let candidateDataStart = minR + 1;
+    // Detect if top row is pure numeric data without text headers
+    let topRowTextCount = 0;
+    let topRowNumCount = 0;
+    for (let c = minC; c <= maxC; c++) {
+        const v = cells[`${colToLetter(c)}${minR}`]?.val;
+        const f = cells[`${colToLetter(c)}${minR}`]?.formula;
+        if (f || (v !== undefined && v !== '' && !isNaN(Number(v)))) topRowNumCount++;
+        else if (v !== undefined && String(v).trim() !== '') topRowTextCount++;
+    }
+    const hasHeaderRow = topRowTextCount > 0 || topRowNumCount === 0;
+    if (!hasHeaderRow) candidateDataStart = minR;
+
+    // 1. Identify summary/aggregate rows (e.g. Total, Grand Total, Max, Min, Average)
+    const summaryRowSet = new Set();
+    const summaryRowMeta = [];
+    for (let r = candidateDataStart; r <= maxR; r++) {
+        let labelMatched = false;
+        let labelText = '';
+        let formulaAboveCount = 0;
+        let nonEmptyCount = 0;
+
+        for (let c = minC; c <= maxC; c++) {
+            const cell = cells[`${colToLetter(c)}${r}`];
+            if (!cellHasContent(cell)) continue;
+            nonEmptyCount++;
+            const valStr = String(cell?.val ?? '').trim();
+            if (c <= minC + 1 && !cell?.formula && valStr && isNaN(Number(valStr))) {
+                if (!labelText) labelText = valStr;
+                if (SUMMARY_LABEL_RE.test(valStr)) labelMatched = true;
+            }
+            if (cell?.formula && VERTICAL_AGG_RE.test(cell.formula) && isVerticalFormulaRange(cell.formula, r, c)) {
+                formulaAboveCount++;
+            }
+        }
+
+        if (nonEmptyCount > 0 && (labelMatched || formulaAboveCount >= 2 || (nonEmptyCount <= 3 && formulaAboveCount >= 1 && r === maxR))) {
+            summaryRowSet.add(r);
+            summaryRowMeta.push({ row: r, label: labelText || `Row ${r}`, formulaCount: formulaAboveCount });
+        }
+    }
+
+    const inputRowNumbers = [];
+    for (let r = candidateDataStart; r <= maxR; r++) {
+        if (!summaryRowSet.has(r)) {
+            let rowHasAny = false;
+            for (let c = minC; c <= maxC; c++) {
+                if (cellHasContent(cells[`${colToLetter(c)}${r}`])) {
+                    rowHasAny = true;
+                    break;
+                }
+            }
+            if (rowHasAny) inputRowNumbers.push(r);
+        }
+    }
+
+    const inputStartRow = inputRowNumbers[0] ?? candidateDataStart;
+    const lastInputRow = inputRowNumbers[inputRowNumbers.length - 1] ?? Math.max(candidateDataStart, maxR);
+
+    // 2. Classify every column inside minC..maxC
+    const columns = [];
+    const headers = [];
+    const inputColLetters = [];
+    const summaryColLetters = [];
+    const identifierColLetters = [];
+
+    for (let c = minC; c <= maxC; c++) {
+        const colL = colToLetter(c);
+        const headerVal = hasHeaderRow ? String(cells[`${colL}${headerRow}`]?.val ?? '').trim() : `Column ${colL}`;
+        if (headerVal) headers.push({ col: colL, label: headerVal });
+
+        let numInputCount = 0;
+        let textCount = 0;
+        let horizFormulaCount = 0;
+        let sequentialIdMatch = 0;
+        const sampleVals = [];
+
+        inputRowNumbers.forEach((r, rPos) => {
+            const cell = cells[`${colL}${r}`];
+            if (!cellHasContent(cell)) return;
+            if (sampleVals.length < 6) sampleVals.push(cell.formula || cell.val);
+            if (cell?.formula) {
+                if (HORIZONTAL_AGG_RE.test(cell.formula) || isHorizontalFormulaRange(cell.formula, r, c)) {
+                    horizFormulaCount++;
+                } else {
+                    numInputCount++;
+                }
+            } else if (cell?.val !== undefined && cell.val !== '' && !isNaN(Number(cell.val))) {
+                numInputCount++;
+                if (Number(cell.val) === rPos + 1) sequentialIdMatch++;
+            } else {
+                textCount++;
+            }
+        });
+
+        let role = 'label';
+        const isSummaryHeader = SUMMARY_LABEL_RE.test(headerVal);
+        const isIdHeader = ID_HEADER_RE.test(headerVal);
+
+        if (isSummaryHeader || (horizFormulaCount > 0 && horizFormulaCount >= numInputCount)) {
+            role = 'summary_formula';
+            summaryColLetters.push(colL);
+        } else if (isIdHeader || (c === minC && numInputCount >= 3 && sequentialIdMatch === numInputCount && maxC > minC)) {
+            role = 'identifier';
+            identifierColLetters.push(colL);
+        } else if (numInputCount > 0 && numInputCount >= textCount) {
+            role = 'input_metric';
+            inputColLetters.push(colL);
+        } else {
+            role = 'label';
+        }
+
+        const inputRange = inputRowNumbers.length > 0 ? `${colL}${inputStartRow}:${colL}${lastInputRow}` : '';
+        columns.push({
+            col: colL,
+            colIndex: c,
+            header: headerVal || colL,
+            role,
+            inputDataRange: inputRange,
+            fullUsedRange: `${colL}${hasHeaderRow ? headerRow + 1 : minR}:${colL}${maxR}`,
+            sampleValues: sampleVals
+        });
+    }
+
+    // Determine exact aggregate placement slots horizontally & vertically after input data
+    const lastInputColIdx = inputColLetters.length > 0
+        ? letterToCol(inputColLetters[inputColLetters.length - 1])
+        : maxC;
+    const nextHorizontalColIdx = Math.max(lastInputColIdx + 1, maxC + 1);
+    const nextHorizontalColLetter = colToLetter(
+        // If summary cols don't exist yet, maxC === lastInputColIdx, so this is immediately after last input data col
+        // If summary cols (e.g. Total) already exist right after input cols, place in next free column without overwriting Total
+        nextHorizontalColIdx
+    );
+
+    // Sample rows snapshot (capped cleanly for prompt context while marking summary rows)
+    const sampleRows = [];
+    for (let r = minR; r <= Math.min(maxR, minR + 35); r++) {
+        const rowObj = { row: r, isHeader: hasHeaderRow && r === headerRow, isSummaryRow: summaryRowSet.has(r) };
+        for (let c = minC; c <= Math.min(maxC, minC + 18); c++) {
+            const colL = colToLetter(c);
+            const cell = cells[`${colL}${r}`];
+            if (cellHasContent(cell)) {
+                rowObj[colL] = cell.formula ? `${cell.val ?? ''} (${cell.formula})`.trim() : cell.val;
+            }
+        }
+        sampleRows.push(rowObj);
+    }
+
+    // Active column range directly above focused activeCell (stopping above summary rows if below them or spanning input block)
+    const activeP = parseCellCoord(activeCell);
+    let activeColumnDataRange = '';
+    if (activeP) {
+        const colL = colToLetter(activeP.col);
+        if (inputRowNumbers.length > 0 && activeP.row > lastInputRow) {
+            activeColumnDataRange = `${colL}${inputStartRow}:${colL}${lastInputRow}`;
+        }
+    }
+
+    const selectedRangeValues = {};
+    if (selectionRange?.start && selectionRange?.end) {
+        const p1 = parseCellCoord(selectionRange.start);
+        const p2 = parseCellCoord(selectionRange.end);
+        if (p1 && p2) {
+            const rMin = Math.min(p1.row, p2.row);
+            const rMax = Math.min(Math.max(p1.row, p2.row), rMin + 25);
+            const cMin = Math.min(p1.col, p2.col);
+            const cMax = Math.min(Math.max(p1.col, p2.col), cMin + 12);
+            for (let r = rMin; r <= rMax; r++) {
+                for (let c = cMin; c <= cMax; c++) {
+                    const coord = `${colToLetter(c)}${r}`;
+                    if (cellHasContent(cells[coord])) {
+                        selectedRangeValues[coord] = cells[coord].formula || cells[coord].val;
+                    }
+                }
+            }
+        }
+    }
+
+    return {
+        isEmpty: false,
+        usedRange: `${colToLetter(minC)}${minR}:${colToLetter(maxC)}${maxR}`,
+        headerRow,
+        hasHeaderRow,
+        inputStartRow,
+        lastInputRow,
+        lastPopulatedRow: maxR,
+        firstColIdx: minC,
+        lastPopulatedColIdx: maxC,
+        firstInputColLetter: inputColLetters[0] || colToLetter(minC),
+        lastInputColLetter: inputColLetters[inputColLetters.length - 1] || colToLetter(maxC),
+        firstEmptyAfterInputColLetter: colToLetter(lastInputColIdx + 1),
+        nextHorizontalColLetter,
+        nextVerticalRow: maxR + 1,
+        firstEmptyAfterInputRow: lastInputRow + 1,
+        inputColLetters,
+        summaryColLetters,
+        identifierColLetters,
+        summaryRowNumbers: Array.from(summaryRowSet),
+        summaryRowsMeta: summaryRowMeta,
+        columns,
+        headers,
+        sampleRows,
+        activeColumnDataRange,
+        selectedRangeValues
+    };
+}
+
+/**
+ * Sanitizes an aggregate formula so MAX / MIN / AVERAGE / SUM over input metrics
+ * never accidentally expands into summary/total rows or identifier/summary columns.
+ */
+export function sanitizeFormulaAgainstStructure(formulaStr, structure, { targetCoord = null } = {}) {
+    if (!formulaStr || typeof formulaStr !== 'string' || !formulaStr.startsWith('=')) return formulaStr;
+    if (!structure || structure.isEmpty) return formulaStr;
+
+    const targetP = targetCoord ? parseCellCoord(targetCoord) : null;
+    const summaryRows = new Set(structure.summaryRowNumbers || []);
+    const summaryCols = new Set(structure.summaryColLetters || []);
+    const idCols = new Set(structure.identifierColLetters || []);
+    const inputCols = structure.inputColLetters || [];
+    const inputStartRow = structure.inputStartRow;
+    const lastInputRow = structure.lastInputRow;
+    const aggFnNames = /^(?:SUM|AVERAGE|MEAN|MEDIAN|MODE(?:\.SNGL)?|MIN|MAX|COUNT|COUNTA|STDEV(?:\.[SP])?|VAR(?:\.[SP])?)$/i;
+
+    return formulaStr.replace(/([A-Za-z0-9_.]+)\(([^()]+)\)/g, (full, fnName, inner) => {
+        if (!aggFnNames.test(fnName)) return full;
+        const fixedArgs = inner.split(',').map((rawArg) => {
+            const trimmed = rawArg.trim();
+            const rm = trimmed.match(/^(?:('[^']+'!|[A-Za-z0-9_]+!))?(\$?[A-Za-z]+)(\$?[0-9]+):(\$?[A-Za-z]+)(\$?[0-9]+)$/);
+            if (!rm) return trimmed;
+            const [, prefix = '', c1Raw, r1Raw, c2Raw, r2Raw] = rm;
+            if (prefix) return trimmed;
+
+            const c1 = letterToCol(c1Raw.replace(/\$/g, '').toUpperCase());
+            const r1 = parseInt(r1Raw.replace(/\$/g, ''), 10);
+            const c2 = letterToCol(c2Raw.replace(/\$/g, '').toUpperCase());
+            const r2 = parseInt(r2Raw.replace(/\$/g, ''), 10);
+            const minC = Math.min(c1, c2);
+            const maxC = Math.max(c1, c2);
+            const minR = Math.min(r1, r2);
+            const maxR = Math.max(r1, r2);
+
+            // Vertical column aggregation: trim out any trailing summary/total rows
+            if (minC === maxC && minR >= inputStartRow && maxR > lastInputRow) {
+                let anySummaryTrimmed = false;
+                let safeMaxR = maxR;
+                while (safeMaxR > minR && summaryRows.has(safeMaxR)) {
+                    safeMaxR--;
+                    anySummaryTrimmed = true;
+                }
+                if (anySummaryTrimmed && safeMaxR >= minR) {
+                    const colL = colToLetter(minC);
+                    const targetIsSummaryRow = targetP ? (targetP.row > lastInputRow || summaryRows.has(targetP.row)) : true;
+                    if (targetIsSummaryRow) {
+                        return `${c1Raw.startsWith('$') ? '$' : ''}${colL}${r1Raw.startsWith('$') ? '$' : ''}${minR}:${c2Raw.startsWith('$') ? '$' : ''}${colL}${r2Raw.startsWith('$') ? '$' : ''}${safeMaxR}`;
+                    }
+                }
+            }
+
+            // Horizontal row aggregation: trim out leading identifier cols and trailing Total/Summary cols
+            if (minR === maxR && inputCols.length > 0 && !(targetP && summaryRows.has(targetP.row))) {
+                let safeMinC = minC;
+                let safeMaxC = maxC;
+                const firstInputIdx = letterToCol(inputCols[0]);
+                const lastInputIdx = letterToCol(inputCols[inputCols.length - 1]);
+                while (safeMinC < safeMaxC && idCols.has(colToLetter(safeMinC))) {
+                    safeMinC = Math.max(safeMinC + 1, firstInputIdx);
+                }
+                while (safeMaxC > safeMinC && summaryCols.has(colToLetter(safeMaxC)) && safeMaxC > lastInputIdx) {
+                    safeMaxC--;
+                }
+                if (safeMinC !== minC || safeMaxC !== maxC) {
+                    return `${c1Raw.startsWith('$') ? '$' : ''}${colToLetter(safeMinC)}${r1Raw.startsWith('$') ? '$' : ''}${minR}:${c2Raw.startsWith('$') ? '$' : ''}${colToLetter(safeMaxC)}${r2Raw.startsWith('$') ? '$' : ''}${maxR}`;
+                }
+            }
+            return trimmed;
+        });
+        return `${fnName}(${fixedArgs.join(', ')})`;
+    });
+}
+
+/**
+ * Converts any OfficeIntel AI response payload (`tableData`, `columns`, `columnData`,
+ * `summaryRows`, `batchUpdates`, `updates`, `targetCell`+`formula`, `cells`) into a
+ * normalized LabSheets cell patch placed cleanly after input data and excluding summary totals.
+ */
+export function buildOfficeIntelSheetPatch(aiAction, existingCells = {}, selectedCell = 'A1') {
+    if (!aiAction || typeof aiAction !== 'object') return { patch: {}, appliedRange: null };
+    const patch = {};
+    let structure = analyzeSheetStructure(existingCells, selectedCell);
+    const touchedCoords = [];
+
+    const writeEntry = (coord, rawVal, styleOverrides = null, customStructure = structure) => {
+        const cleanCoord = String(coord || '').trim().toUpperCase();
+        if (!parseCellCoord(cleanCoord)) return;
+        const prev = existingCells[cleanCoord] || patch[cleanCoord] || {};
+        if (typeof rawVal === 'string' && rawVal.trim().startsWith('=')) {
+            const safeFormula = sanitizeFormulaAgainstStructure(rawVal.trim(), customStructure, { targetCoord: cleanCoord });
+            patch[cleanCoord] = {
+                ...prev,
+                formula: safeFormula,
+                textPrefixQuote: false,
+                ...(styleOverrides || {})
+            };
+        } else if (rawVal && typeof rawVal === 'object' && ('val' in rawVal || 'formula' in rawVal)) {
+            patch[cleanCoord] = {
+                ...prev,
+                ...rawVal,
+                ...(rawVal.formula
+                    ? { formula: sanitizeFormulaAgainstStructure(String(rawVal.formula), customStructure, { targetCoord: cleanCoord }) }
+                    : {}),
+                ...(styleOverrides || {})
+            };
+        } else {
+            const parsed = parseTypedCellInput(rawVal ?? '', prev);
+            patch[cleanCoord] = {
+                ...prev,
+                ...parsed,
+                ...(styleOverrides || {})
+            };
+        }
+        touchedCoords.push(cleanCoord);
+    };
+
+    // 1. Complete Table Generation (data + headers + horizontal/vertical aggregate formulas)
+    if (aiAction.tableData && Array.isArray(aiAction.tableData.headers)) {
+        const td = aiAction.tableData;
+        const startAnchor = parseCellCoord(td.startCell || (structure.isEmpty ? 'A1' : selectedCell)) || { col: 0, row: 1 };
+        const tempTableCells = {};
+        const headerStyle = { bold: true, bg: '#ecfdf5', borders: { bottom: '1.5px solid #10b981' } };
+
+        td.headers.forEach((h, idx) => {
+            const cCoord = `${colToLetter(startAnchor.col + idx)}${startAnchor.row}`;
+            tempTableCells[cCoord] = { val: String(h ?? '') };
+        });
+        (td.rows || []).forEach((rowArr, rIdx) => {
+            if (!Array.isArray(rowArr)) return;
+            rowArr.forEach((cellVal, cIdx) => {
+                const cCoord = `${colToLetter(startAnchor.col + cIdx)}${startAnchor.row + 1 + rIdx}`;
+                if (typeof cellVal === 'string' && cellVal.trim().startsWith('=')) {
+                    tempTableCells[cCoord] = { formula: cellVal.trim() };
+                } else {
+                    tempTableCells[cCoord] = { val: cellVal };
+                }
+            });
+        });
+
+        const tableStruct = analyzeSheetStructure(tempTableCells, `${colToLetter(startAnchor.col)}${startAnchor.row}`);
+        const summaryRowSet = new Set(tableStruct.summaryRowNumbers || []);
+        const summaryColSet = new Set(tableStruct.summaryColLetters || []);
+
+        td.headers.forEach((h, idx) => {
+            const colL = colToLetter(startAnchor.col + idx);
+            const cCoord = `${colL}${startAnchor.row}`;
+            const style = summaryColSet.has(colL)
+                ? { ...headerStyle, bg: '#eff6ff', borders: { bottom: '1.5px solid #3b82f6' } }
+                : headerStyle;
+            writeEntry(cCoord, String(h ?? ''), style, tableStruct);
+        });
+
+        (td.rows || []).forEach((rowArr, rIdx) => {
+            if (!Array.isArray(rowArr)) return;
+            const rNum = startAnchor.row + 1 + rIdx;
+            const isSumRow = summaryRowSet.has(rNum);
+            rowArr.forEach((cellVal, cIdx) => {
+                const colL = colToLetter(startAnchor.col + cIdx);
+                const cCoord = `${colL}${rNum}`;
+                const rowStyle = isSumRow
+                    ? { bold: true, bg: '#f8fafc', borders: { top: '1px solid #94a3b8' } }
+                    : summaryColSet.has(colL)
+                        ? { bold: true }
+                        : null;
+                writeEntry(cCoord, cellVal, rowStyle, tableStruct);
+            });
+        });
+
+        // Update structure for any follow-up columnData/summaryRows inside same payload
+        structure = analyzeSheetStructure({ ...existingCells, ...patch }, selectedCell);
+    }
+
+    // 2. Single or Multiple Derived Horizontal Columns (e.g. Total, Average, Percentage)
+    const columnItems = Array.isArray(aiAction.columns)
+        ? aiAction.columns
+        : (aiAction.columnData ? [aiAction.columnData] : []);
+
+    columnItems.forEach((colSpec, idx) => {
+        if (!colSpec) return;
+        const headerRow = colSpec.headerRow || structure.headerRow || 1;
+        const startRow = colSpec.startRow || structure.inputStartRow || (headerRow + 1);
+        const colL = colSpec.targetColLetter
+            ? String(colSpec.targetColLetter).toUpperCase().replace(/[^A-Z]/g, '')
+            : colToLetter(letterToCol(structure.nextHorizontalColLetter || 'A') + idx);
+
+        if (colSpec.header) {
+            writeEntry(`${colL}${headerRow}`, colSpec.header, { bold: true, bg: '#eff6ff', borders: { bottom: '1.5px solid #3b82f6' } });
+        }
+        (colSpec.formulas || []).forEach((f, fIdx) => {
+            writeEntry(`${colL}${startRow + fIdx}`, f, { bold: true });
+        });
+    });
+
+    // 3. Structured Vertical Summary Rows (e.g. Total, Max, Min, Average across subjects)
+    if (Array.isArray(aiAction.summaryRows)) {
+        let nextRow = structure.nextVerticalRow || (structure.lastPopulatedRow + 1);
+        aiAction.summaryRows.forEach((sRow) => {
+            if (!sRow) return;
+            const targetRow = sRow.row || sRow.targetRow || nextRow;
+            nextRow = Math.max(nextRow, targetRow) + 1;
+            if (sRow.label) {
+                const labelCol = colToLetter(structure.firstColIdx || 0);
+                writeEntry(`${labelCol}${targetRow}`, sRow.label, { bold: true, bg: '#f8fafc', borders: { top: '1px solid #94a3b8' } });
+            }
+            const cellMap = sRow.cells || sRow.formulas;
+            if (cellMap && typeof cellMap === 'object') {
+                Object.entries(cellMap).forEach(([colOrCoord, val]) => {
+                    const coord = /^[A-Z]+$/i.test(colOrCoord)
+                        ? `${colOrCoord.toUpperCase()}${targetRow}`
+                        : colOrCoord.toUpperCase();
+                    writeEntry(coord, val, { bold: true, bg: '#f8fafc', borders: { top: '1px solid #94a3b8' } });
+                });
+            }
+        });
+    }
+
+    // 4. Batch Updates / Updates Map (e.g. { "B7": "=MAX(B2:B6)", "A7": "Max" })
+    const batchMap = aiAction.batchUpdates || aiAction.updates || aiAction.cells;
+    if (batchMap && typeof batchMap === 'object') {
+        Object.entries(batchMap).forEach(([coord, val]) => {
+            writeEntry(coord, val);
+        });
+    }
+
+    // 5. Single Cell Formula Fallback
+    if (aiAction.formula && !aiAction.columnData && !batchMap && !aiAction.tableData && !Array.isArray(aiAction.columns) && !(Array.isArray(aiAction.summaryRows) && aiAction.summaryRows.length > 0)) {
+        const target = aiAction.targetCell || aiAction.cell || selectedCell;
+        writeEntry(target, aiAction.formula);
+    }
+
+    let appliedRange = null;
+    if (touchedCoords.length > 0) {
+        let minC = Infinity, maxC = 0, minR = Infinity, maxR = 0;
+        touchedCoords.forEach((c) => {
+            const p = parseCellCoord(c);
+            if (!p) return;
+            minC = Math.min(minC, p.col);
+            maxC = Math.max(maxC, p.col);
+            minR = Math.min(minR, p.row);
+            maxR = Math.max(maxR, p.row);
+        });
+        if (minC <= maxC && minR <= maxR) {
+            appliedRange = {
+                start: `${colToLetter(minC)}${minR}`,
+                end: `${colToLetter(maxC)}${maxR}`
+            };
+        }
+    }
+
+    return { patch, appliedRange, focusCell: appliedRange?.start || null };
 }

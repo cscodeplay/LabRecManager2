@@ -3,26 +3,36 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
     Sparkles, Save, Download, Share2, MessageSquare, Clock,
-    Database, BarChart2, Copy, Globe, Lock, WifiOff, CheckCircle2,
-    RefreshCw, Sun, Moon, ChevronDown, Printer, FileSpreadsheet, FileText
+    Database, BarChart2, Copy, Globe, Lock,
+    Sun, Moon, ChevronDown, Printer, FileSpreadsheet, FileText, Search
 } from 'lucide-react';
 import { FluentExcelDocIcon } from '@/components/FluentAppIcons';
+import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
 
 /**
  * Single compact workbook header bar sitting directly beneath the top-most OfficeTabBar.
- * Displays workbook title, access/permission pill, live sync state, collaborator avatars,
- * comments toggle, school data, share, LabIntel AI, and export menu.
+ * Displays workbook title popover + inline rename, AutoSave ON/OFF pill, permission pill,
+ * live sync state, collaborator avatars, Tell Me launcher, comments toggle, school data,
+ * share, LabIntel AI, and export menu.
  */
 export default function WorkbookHeaderBar({
     isDark,
     onToggleTheme,
     title,
     onTitleChange,
+    onCommitRename,
     canEdit,
     canDownload,
     permission,
     shareToken,
     isDriveFile,
+    mediaDocId,
+    isDirty,
+    autoSaveEnabled,
+    onToggleAutoSave,
+    openRenameSignal,
+    onOpenSaveAs,
+    onOpenCommandPalette,
     saving,
     syncStatus,
     isOnline,
@@ -41,6 +51,7 @@ export default function WorkbookHeaderBar({
     onOpenRevisions,
     onOpenSchoolData,
     onOpenShare,
+    onToggleOfficeIntel,
     onToggleLabIntel,
     showChartBuilder,
     onToggleChartBuilder,
@@ -63,51 +74,37 @@ export default function WorkbookHeaderBar({
         return () => document.removeEventListener('mousedown', onDocDown);
     }, [exportMenuOpen]);
 
-    const syncLabel = (() => {
-        if (!isOnline || syncStatus === 'offline-draft') {
-            return { icon: WifiOff, text: 'Offline draft saved', cls: 'text-amber-500' };
-        }
-        if (saving || syncStatus === 'syncing') {
-            return { icon: RefreshCw, text: 'Syncing...', cls: 'text-sky-500 animate-spin' };
-        }
-        if (syncStatus === 'conflict') {
-            return { icon: RefreshCw, text: 'Merged remote update', cls: 'text-amber-500' };
-        }
-        if (syncStatus === 'error') {
-            return { icon: WifiOff, text: 'Retry pending', cls: 'text-rose-500' };
-        }
-        if (hasDocId) {
-            return { icon: CheckCircle2, text: 'Saved', cls: 'text-emerald-500' };
-        }
-        return null;
-    })();
-
     return (
         <header
             className={`px-3 py-1.5 border-b flex items-center justify-between gap-2 relative z-[65] shrink-0 ${
                 isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
             }`}
         >
-            {/* Left cluster: Workbook Identity, Permission & Live Sync State */}
+            {/* Left cluster: Workbook Identity, Rename Popover, AutoSave Switch & Live Sync */}
             <div className="flex items-center gap-2 min-w-0">
                 <div className="w-7 h-7 rounded-lg bg-emerald-600/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
                     <FluentExcelDocIcon size={18} />
                 </div>
 
-                <input
-                    type="text"
-                    value={title}
-                    readOnly={!canEdit}
-                    onChange={(e) => canEdit && onTitleChange(e.target.value)}
-                    aria-label="Workbook title"
-                    title={canEdit ? 'Rename workbook' : 'Read-only workbook'}
-                    className={`min-w-[130px] max-w-[240px] px-2 py-1 text-xs font-bold rounded-md border border-transparent focus:outline-none truncate ${
-                        canEdit
-                            ? isDark
-                                ? 'bg-slate-950/60 hover:border-slate-700 focus:border-emerald-500 text-white'
-                                : 'bg-slate-50 hover:border-slate-300 focus:border-emerald-500 text-slate-900'
-                            : 'bg-transparent opacity-90 cursor-default'
-                    }`}
+                <OfficeTitleBarControl
+                    isDark={isDark}
+                    title={title}
+                    defaultTitle="Untitled Spreadsheet"
+                    canEdit={canEdit}
+                    hasDocId={hasDocId}
+                    isDriveFile={isDriveFile}
+                    mediaDocId={mediaDocId}
+                    isDirty={isDirty}
+                    saving={saving}
+                    syncStatus={syncStatus}
+                    isOnline={isOnline}
+                    autoSaveEnabled={autoSaveEnabled}
+                    openRenameSignal={openRenameSignal}
+                    onTitleDraftChange={onTitleChange}
+                    onCommitRename={onCommitRename}
+                    onToggleAutoSave={onToggleAutoSave}
+                    onOpenSaveAs={onOpenSaveAs}
+                    onOpenVersionHistory={hasDocId && isAuthenticated ? onOpenRevisions : undefined}
                 />
 
                 {isDriveFile && (
@@ -132,15 +129,6 @@ export default function WorkbookHeaderBar({
                             Make a Copy
                         </button>
                     </div>
-                )}
-
-                {syncLabel && (
-                    <span className={`hidden sm:inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
-                        isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}>
-                        <syncLabel.icon size={12} className={syncLabel.cls.replace('text-', '') ? syncLabel.cls : ''} />
-                        <span>{syncLabel.text}</span>
-                    </span>
                 )}
 
                 {offlineDraftInfo && canEdit && (
@@ -279,21 +267,36 @@ export default function WorkbookHeaderBar({
                             ? 'bg-indigo-600 text-white border-indigo-500'
                             : isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
                     }`}
-                    title="Chart & Lab Intelligence Inspector"
-                    aria-label="Chart & Lab Intelligence Inspector"
+                    title="Chart & OfficeIntel Inspector"
+                    aria-label="Chart & OfficeIntel Inspector"
                 >
                     <BarChart2 size={14} />
                 </button>
 
+                {onOpenCommandPalette && (
+                    <button
+                        type="button"
+                        onClick={onOpenCommandPalette}
+                        className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-xs transition ${
+                            isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300' : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600'
+                        }`}
+                        title="Tell Me what you want to do (Alt+Q)"
+                    >
+                        <Search size={12} className="text-emerald-500" />
+                        <span className="hidden xl:inline text-[11px]">Tell Me</span>
+                        <span className="text-[10px] font-mono opacity-60 hidden lg:inline">Alt+Q</span>
+                    </button>
+                )}
+
                 {canEdit && (
                     <button
                         type="button"
-                        onClick={onToggleLabIntel}
+                        onClick={onToggleOfficeIntel || onToggleLabIntel}
                         className="px-2 py-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-semibold flex items-center gap-1 shadow-xs transition"
-                        title="LabIntel AI Formula Assistant (Ctrl/Cmd+K)"
+                        title="OfficeIntel AI Assistant (Ctrl/Cmd+K)"
                     >
                         <Sparkles size={13} />
-                        <span className="hidden lg:inline">AI</span>
+                        <span className="hidden lg:inline">OfficeIntel</span>
                     </button>
                 )}
 

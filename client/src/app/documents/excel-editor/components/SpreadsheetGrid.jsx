@@ -14,6 +14,7 @@ import {
 
 const HEADER_COL_W = 46;
 const HEADER_ROW_H = 26;
+const DEFAULT_COL_W = 112;
 const BLANK_FILTER_TOKEN = '__LAB_BLANK__';
 
 /**

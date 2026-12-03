@@ -1,11 +1,11 @@
 'use client';
 
-import React from 'react';
-import { BarChart2, X, Plus, Trash2, Sparkles, Check, Crosshair } from 'lucide-react';
+import React, { useState } from 'react';
+import { BarChart2, X, Plus, Trash2, Sparkles, Check, Crosshair, SlidersHorizontal, ArrowLeftRight } from 'lucide-react';
 import { PALETTES } from '../utils/sheetHelpers';
 
 /**
- * Right-side Chart Builder & Statistical Inspector Drawer.
+ * Right-side Excel-parity Chart Builder, Customize Elements, & Statistical Inspector Drawer.
  * Supports live in-place editing of selected existing charts as well as inserting new charts.
  */
 export default function ChartInspectorDrawer({
@@ -27,6 +27,8 @@ export default function ChartInspectorDrawer({
     onPickRangeFromSelection,
     statsSummary
 }) {
+    const [activeSection, setActiveSection] = useState('setup'); // 'setup' | 'customize'
+
     if (!isOpen) return null;
 
     const rangeLabel = selectionRange
@@ -34,14 +36,27 @@ export default function ChartInspectorDrawer({
         : 'A1:D5';
 
     const updateConfigField = (patch) => {
-        setChartConfig((prev) => {
-            const next = { ...prev, ...patch };
-            return next;
-        });
+        setChartConfig((prev) => ({ ...prev, ...patch }));
         if (editingChartId && canEdit) {
             onUpdateEditingChart?.(editingChartId, patch);
         }
     };
+
+    const isReadOnlyExisting = !canEdit && Boolean(editingChartId);
+    const inputCls = `w-full px-2.5 py-1.5 rounded-lg border text-xs ${
+        isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300 text-slate-900'
+    }`;
+    const chipBtn = (active) => `px-2 py-1 rounded-md text-[11px] font-semibold border transition ${
+        active
+            ? 'bg-emerald-600 text-white border-emerald-500'
+            : isDark ? 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500' : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-slate-400'
+    }`;
+
+    const legendPos = chartConfig.legendPosition || (chartConfig.showLegend === false ? 'none' : 'bottom');
+    const chartType = chartConfig.type || 'bar';
+    const isPieOrDonut = chartType === 'pie' || chartType === 'donut';
+    const isLineOrArea = chartType === 'line' || chartType === 'area';
+    const isBarOrArea = chartType === 'bar' || chartType === 'area';
 
     return (
         <aside
@@ -53,7 +68,7 @@ export default function ChartInspectorDrawer({
             <div className={`px-3.5 py-2.5 border-b flex items-center justify-between ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                 <div className="flex items-center gap-2 font-bold text-xs">
                     <BarChart2 size={14} className="text-emerald-500" />
-                    <span>{editingChartId ? 'Edit Chart & Stats' : 'Chart & Stats Inspector'}</span>
+                    <span>{editingChartId ? 'Format Chart & Stats' : 'Chart & Stats Inspector'}</span>
                 </div>
                 <button type="button" onClick={onClose} className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800" aria-label="Close inspector">
                     <X size={14} />
@@ -79,7 +94,7 @@ export default function ChartInspectorDrawer({
                     </div>
                 )}
 
-                {/* Chart Configuration */}
+                {/* Chart Header & Section Tabs */}
                 <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
@@ -103,110 +118,347 @@ export default function ChartInspectorDrawer({
                         )}
                     </div>
 
-                    <div>
-                        <label className="block text-[11px] font-semibold mb-1">Chart Title</label>
-                        <input
-                            type="text"
-                            disabled={!canEdit && Boolean(editingChartId)}
-                            value={chartConfig.title}
-                            onChange={(e) => updateConfigField({ title: e.target.value })}
-                            className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${
-                                isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300'
+                    <div className={`grid grid-cols-2 p-0.5 rounded-xl border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
+                        <button
+                            type="button"
+                            onClick={() => setActiveSection('setup')}
+                            className={`py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                                activeSection === 'setup'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                             }`}
-                        />
+                        >
+                            <BarChart2 size={11} /> Data & Type
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveSection('customize')}
+                            className={`py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                                activeSection === 'customize'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                        >
+                            <SlidersHorizontal size={11} /> Excel Options
+                        </button>
                     </div>
 
-                    <div>
-                        <div className="flex items-center justify-between mb-1">
-                            <label className="block text-[11px] font-semibold">Data Range</label>
-                            {canEdit && (
-                                <button
-                                    type="button"
-                                    onClick={onPickRangeFromSelection}
-                                    title="Use active grid selection"
-                                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-500 hover:underline"
-                                >
-                                    <Crosshair size={10} /> Use Grid Selection ({rangeLabel})
-                                </button>
+                    {activeSection === 'setup' ? (
+                        <div className="space-y-2.5">
+                            <div>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-[11px] font-semibold">Chart Title</label>
+                                    <div className="flex items-center gap-1">
+                                        {['left', 'center'].map((al) => (
+                                            <button
+                                                key={al}
+                                                type="button"
+                                                disabled={isReadOnlyExisting}
+                                                onClick={() => updateConfigField({ titleAlign: al })}
+                                                className={`px-1.5 py-0.5 rounded text-[10px] capitalize border ${
+                                                    (chartConfig.titleAlign || 'left') === al
+                                                        ? 'bg-emerald-600 text-white border-emerald-500'
+                                                        : isDark ? 'border-slate-700 text-slate-400' : 'border-slate-300 text-slate-600'
+                                                }`}
+                                            >
+                                                {al}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <input
+                                    type="text"
+                                    disabled={isReadOnlyExisting}
+                                    value={chartConfig.title}
+                                    onChange={(e) => updateConfigField({ title: e.target.value })}
+                                    className={inputCls}
+                                />
+                            </div>
+
+                            <div>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-[11px] font-semibold">Data Range</label>
+                                    {canEdit && (
+                                        <button
+                                            type="button"
+                                            onClick={onPickRangeFromSelection}
+                                            title="Use active grid selection"
+                                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-500 hover:underline"
+                                        >
+                                            <Crosshair size={10} /> Use Grid ({rangeLabel})
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <input
+                                        type="text"
+                                        disabled={isReadOnlyExisting}
+                                        value={chartConfig.range}
+                                        placeholder={rangeLabel}
+                                        onChange={(e) => updateConfigField({ range: e.target.value.toUpperCase() })}
+                                        className={`${inputCls} font-mono`}
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => updateConfigField({ switchRowCol: !chartConfig.switchRowCol, seriesCols: [] })}
+                                        title="Switch Row / Column data orientation"
+                                        aria-label="Switch Row / Column"
+                                        className={`px-2 py-1.5 rounded-lg border shrink-0 transition flex items-center gap-1 text-[10px] font-semibold ${
+                                            chartConfig.switchRowCol
+                                                ? 'bg-emerald-600 text-white border-emerald-500'
+                                                : isDark ? 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500' : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-slate-400'
+                                        }`}
+                                    >
+                                        <ArrowLeftRight size={11} />
+                                        <span>Swap</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="block text-[11px] font-semibold mb-1">Chart Type</label>
+                                    <select
+                                        disabled={isReadOnlyExisting}
+                                        value={chartType === 'bar' && chartConfig.barLayout === 'horizontal' ? 'bar_horizontal' : chartType}
+                                        onChange={(e) => {
+                                            const v = e.target.value;
+                                            if (v === 'bar_horizontal') {
+                                                updateConfigField({ type: 'bar', barLayout: 'horizontal' });
+                                            } else if (v === 'bar') {
+                                                updateConfigField({ type: 'bar', barLayout: 'vertical' });
+                                            } else {
+                                                updateConfigField({ type: v });
+                                            }
+                                        }}
+                                        className={inputCls}
+                                    >
+                                        <option value="bar">Column (Vertical)</option>
+                                        <option value="bar_horizontal">Bar (Horizontal)</option>
+                                        <option value="line">Line</option>
+                                        <option value="area">Area</option>
+                                        <option value="pie">Pie</option>
+                                        <option value="donut">Doughnut</option>
+                                        <option value="scatter">Scatter</option>
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block text-[11px] font-semibold mb-1">Color Palette</label>
+                                    <select
+                                        disabled={isReadOnlyExisting}
+                                        value={chartConfig.palette}
+                                        onChange={(e) => updateConfigField({ palette: e.target.value })}
+                                        className={inputCls}
+                                    >
+                                        {Object.keys(PALETTES).map((p) => (
+                                            <option key={p} value={p} className="capitalize">{p}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            {/* Color Palette Preview Strip */}
+                            <div className="flex items-center gap-1 px-0.5">
+                                {(PALETTES[chartConfig.palette] || PALETTES.emerald).map((hex, idx) => (
+                                    <span key={idx} className="h-2 flex-1 rounded-full" style={{ backgroundColor: hex }} />
+                                ))}
+                            </div>
+
+                            {availableCols.length > 0 && (
+                                <div>
+                                    <label className="block text-[11px] font-semibold mb-1">Series Columns</label>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {availableCols.map((colKey) => {
+                                            const active = chartConfig.seriesCols.includes(colKey);
+                                            return (
+                                                <button
+                                                    key={colKey}
+                                                    type="button"
+                                                    disabled={isReadOnlyExisting}
+                                                    onClick={() => {
+                                                        const nextSeriesCols = active
+                                                            ? chartConfig.seriesCols.filter((c) => c !== colKey)
+                                                            : [...chartConfig.seriesCols, colKey];
+                                                        updateConfigField({ seriesCols: nextSeriesCols });
+                                                    }}
+                                                    className={chipBtn(active)}
+                                                >
+                                                    {colKey}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
                             )}
                         </div>
-                        <input
-                            type="text"
-                            disabled={!canEdit && Boolean(editingChartId)}
-                            value={chartConfig.range}
-                            placeholder={rangeLabel}
-                            onChange={(e) => updateConfigField({ range: e.target.value.toUpperCase() })}
-                            className={`w-full px-2.5 py-1.5 rounded-lg border font-mono text-xs ${
-                                isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300'
-                            }`}
-                        />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                        <div>
-                            <label className="block text-[11px] font-semibold mb-1">Chart Type</label>
-                            <select
-                                disabled={!canEdit && Boolean(editingChartId)}
-                                value={chartConfig.type}
-                                onChange={(e) => updateConfigField({ type: e.target.value })}
-                                className={`w-full px-2 py-1.5 rounded-lg border text-xs ${
-                                    isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300'
-                                }`}
-                            >
-                                <option value="bar">Bar</option>
-                                <option value="line">Line</option>
-                                <option value="area">Area</option>
-                                <option value="pie">Pie</option>
-                                <option value="donut">Donut</option>
-                                <option value="scatter">Scatter</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label className="block text-[11px] font-semibold mb-1">Palette</label>
-                            <select
-                                disabled={!canEdit && Boolean(editingChartId)}
-                                value={chartConfig.palette}
-                                onChange={(e) => updateConfigField({ palette: e.target.value })}
-                                className={`w-full px-2 py-1.5 rounded-lg border text-xs ${
-                                    isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-white border-slate-300'
-                                }`}
-                            >
-                                {Object.keys(PALETTES).map((p) => (
-                                    <option key={p} value={p} className="capitalize">{p}</option>
-                                ))}
-                            </select>
-                        </div>
-                    </div>
-
-                    {availableCols.length > 0 && (
-                        <div>
-                            <label className="block text-[11px] font-semibold mb-1">Series Columns</label>
-                            <div className="flex flex-wrap gap-1.5">
-                                {availableCols.map((colKey) => {
-                                    const active = chartConfig.seriesCols.includes(colKey);
-                                    return (
+                    ) : (
+                        <div className="space-y-3">
+                            {/* Legend Position (Excel parity) */}
+                            <div>
+                                <label className="block text-[11px] font-semibold mb-1">Legend Position</label>
+                                <div className="grid grid-cols-5 gap-1">
+                                    {[
+                                        { id: 'top', label: 'Top' },
+                                        { id: 'bottom', label: 'Bottom' },
+                                        { id: 'left', label: 'Left' },
+                                        { id: 'right', label: 'Right' },
+                                        { id: 'none', label: 'None' }
+                                    ].map((pos) => (
                                         <button
-                                            key={colKey}
+                                            key={pos.id}
                                             type="button"
-                                            disabled={!canEdit && Boolean(editingChartId)}
-                                            onClick={() => {
-                                                const nextSeriesCols = active
-                                                    ? chartConfig.seriesCols.filter((c) => c !== colKey)
-                                                    : [...chartConfig.seriesCols, colKey];
-                                                updateConfigField({ seriesCols: nextSeriesCols });
-                                            }}
-                                            className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                                                active
+                                            disabled={isReadOnlyExisting}
+                                            onClick={() => updateConfigField({
+                                                legendPosition: pos.id,
+                                                showLegend: pos.id !== 'none'
+                                            })}
+                                            className={`py-1 rounded-md text-[10px] font-semibold border transition ${
+                                                legendPos === pos.id
                                                     ? 'bg-emerald-600 text-white border-emerald-500'
-                                                    : isDark ? 'bg-slate-950 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                                                    : isDark ? 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500' : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-slate-400'
                                             }`}
                                         >
-                                            {colKey}
+                                            {pos.label}
                                         </button>
-                                    );
-                                })}
+                                    ))}
+                                </div>
                             </div>
+
+                            {/* Axis Titles */}
+                            {!isPieOrDonut && (
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                        <label className="block text-[11px] font-semibold mb-1">X-Axis Title</label>
+                                        <input
+                                            type="text"
+                                            disabled={isReadOnlyExisting}
+                                            value={chartConfig.xAxisTitle || ''}
+                                            placeholder="Category / X"
+                                            onChange={(e) => updateConfigField({ xAxisTitle: e.target.value })}
+                                            className={inputCls}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] font-semibold mb-1">Y-Axis Title</label>
+                                        <input
+                                            type="text"
+                                            disabled={isReadOnlyExisting}
+                                            value={chartConfig.yAxisTitle || ''}
+                                            placeholder="Value / Units"
+                                            onChange={(e) => updateConfigField({ yAxisTitle: e.target.value })}
+                                            className={inputCls}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Gridlines & Data Labels */}
+                            <div>
+                                <label className="block text-[11px] font-semibold mb-1">Chart Elements</label>
+                                <div className="flex flex-wrap gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => updateConfigField({ showDataLabels: !chartConfig.showDataLabels })}
+                                        className={chipBtn(Boolean(chartConfig.showDataLabels))}
+                                    >
+                                        Data Labels
+                                    </button>
+                                    {!isPieOrDonut && (
+                                        <>
+                                            <button
+                                                type="button"
+                                                disabled={isReadOnlyExisting}
+                                                onClick={() => updateConfigField({ showHorizontalGrid: chartConfig.showHorizontalGrid === false })}
+                                                className={chipBtn(chartConfig.showHorizontalGrid !== false)}
+                                            >
+                                                H Gridlines
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={isReadOnlyExisting}
+                                                onClick={() => updateConfigField({ showVerticalGrid: !chartConfig.showVerticalGrid })}
+                                                className={chipBtn(Boolean(chartConfig.showVerticalGrid))}
+                                            >
+                                                V Gridlines
+                                            </button>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Series Mode Options (Stacking, Curves, Markers, Bounds) */}
+                            {isBarOrArea && (
+                                <div>
+                                    <label className="block text-[11px] font-semibold mb-1">Series Grouping</label>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                        {[
+                                            { id: 'clustered', label: 'Clustered' },
+                                            { id: 'stacked', label: 'Stacked' }
+                                        ].map((st) => (
+                                            <button
+                                                key={st.id}
+                                                type="button"
+                                                disabled={isReadOnlyExisting}
+                                                onClick={() => updateConfigField({ stacking: st.id })}
+                                                className={chipBtn((chartConfig.stacking || 'clustered') === st.id)}
+                                            >
+                                                {st.label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {isLineOrArea && (
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => updateConfigField({ lineCurve: chartConfig.lineCurve === 'linear' ? 'monotone' : 'linear' })}
+                                        className={chipBtn((chartConfig.lineCurve || 'monotone') === 'monotone')}
+                                    >
+                                        Smooth Curve
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => updateConfigField({ showMarkers: chartConfig.showMarkers === false })}
+                                        className={chipBtn(chartConfig.showMarkers !== false)}
+                                    >
+                                        Data Markers
+                                    </button>
+                                </div>
+                            )}
+
+                            {!isPieOrDonut && (
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                        <label className="block text-[11px] font-semibold mb-1">Axis Min (Optional)</label>
+                                        <input
+                                            type="number"
+                                            disabled={isReadOnlyExisting}
+                                            value={chartConfig.yAxisMin ?? ''}
+                                            placeholder="Auto"
+                                            onChange={(e) => updateConfigField({ yAxisMin: e.target.value })}
+                                            className={`${inputCls} font-mono`}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-[11px] font-semibold mb-1">Axis Max (Optional)</label>
+                                        <input
+                                            type="number"
+                                            disabled={isReadOnlyExisting}
+                                            value={chartConfig.yAxisMax ?? ''}
+                                            placeholder="Auto"
+                                            onChange={(e) => updateConfigField({ yAxisMax: e.target.value })}
+                                            className={`${inputCls} font-mono`}
+                                        />
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
 

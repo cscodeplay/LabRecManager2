@@ -25,8 +25,10 @@ import OfficeTabBar from '@/components/OfficeTabBar';
 import OfficeOpenImportMenu from '@/components/OfficeOpenImportMenu';
 import OfficeAppWelcomeHub from '@/components/OfficeAppWelcomeHub';
 import OfficeShareModal from '@/components/OfficeShareModal';
-import InlineLabIntelBar from './components/InlineLabIntelBar';
-import LabIntelSidebar from './components/LabIntelSidebar';
+import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
+import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
+import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import OfficeIntelSidebar from './components/OfficeIntelSidebar';
 
 import { useSpreadsheetCollab } from './hooks/useSpreadsheetCollab';
 import WorkbookHeaderBar from './components/WorkbookHeaderBar';
@@ -61,15 +63,22 @@ import {
     createWorkbookTabRecord,
     getMatchingFormulaSuggestions,
     isExpectingFormulaRef,
+    getFormulaPointTokenAtCursor,
     formatSheetQualifiedRef,
     upsertFormulaRefAtCursor,
     buildAutoFillEntries,
     buildRangeBordersPatch,
     parseTypedCellInput,
-    buildXlsxWorkbookFromSheets
+    buildXlsxWorkbookFromSheets,
+    analyzeSheetStructure,
+    buildOfficeIntelSheetPatch
 } from './utils/sheetHelpers';
 
 const TAB_STORAGE_KEY = 'labsheets_open_workbooks_v2';
+const EXCEL_SAVE_AS_FORMATS = [
+    { id: 'xlsx', label: 'Microsoft Excel (.xlsx)' },
+    { id: 'csv', label: 'Comma-Separated Values (.csv)' }
+];
 
 function buildTemplateSheets(templateId) {
     if (templateId === 'budget' || templateId === 'lab-budget') {
@@ -245,8 +254,8 @@ function LabSheetsWorkspaceInner() {
     const [showShareModal, setShowShareModal] = useState(false);
     const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
     const [showChartBuilder, setShowChartBuilder] = useState(false);
-    const [showLabIntelBar, setShowLabIntelBar] = useState(false);
-    const [showLabIntelSidebar, setShowLabIntelSidebar] = useState(false);
+    const [showOfficeIntel, setShowOfficeIntel] = useState(false);
+    const [officeIntelMode, setOfficeIntelMode] = useState('chat');
     const [showFindReplace, setShowFindReplace] = useState(false);
     const [showCondFormat, setShowCondFormat] = useState(false);
     const [showValidationModal, setShowValidationModal] = useState(false);
@@ -268,6 +277,16 @@ function LabSheetsWorkspaceInner() {
     const [validationDropdown, setValidationDropdown] = useState(null);
     const [validationTarget, setValidationTarget] = useState('A1');
     const [authRequiredPrompt, setAuthRequiredPrompt] = useState(false);
+    const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
+    const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [openRenameSignal, setOpenRenameSignal] = useState(0);
+    const [ribbonMode, setRibbonMode] = useState(() => (
+        typeof window !== 'undefined' && localStorage.getItem('labrec_excel_ribbon_mode') === 'classic'
+            ? 'classic'
+            : 'simplified'
+    ));
+    const autoSavePromptedTabsRef = useRef(new Set());
 
     // Find & Replace
     const [findQuery, setFindQuery] = useState('');
@@ -275,14 +294,31 @@ function LabSheetsWorkspaceInner() {
     const [matchCase, setMatchCase] = useState(false);
     const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-    // Chart config
-    const [chartConfig, setChartConfig] = useState({
-        title: 'Lab Metrics Comparison',
-        range: 'A1:D5',
-        type: 'bar',
-        palette: 'emerald',
-        seriesCols: []
+    // Chart config (Excel-parity fields)
+    const buildNormalizedChartConfig = (chart = {}) => ({
+        title: chart.title || 'Lab Metrics Comparison',
+        titleAlign: chart.titleAlign || 'left',
+        range: chart.range || 'A1:D5',
+        type: chart.type || 'bar',
+        barLayout: chart.barLayout || 'vertical',
+        stacking: chart.stacking || 'clustered',
+        lineCurve: chart.lineCurve || 'monotone',
+        showMarkers: chart.showMarkers !== undefined ? Boolean(chart.showMarkers) : true,
+        palette: chart.palette || 'emerald',
+        seriesCols: Array.isArray(chart.seriesCols) ? chart.seriesCols : [],
+        legendPosition: chart.legendPosition || (chart.showLegend === false ? 'none' : 'bottom'),
+        showLegend: chart.showLegend !== undefined ? Boolean(chart.showLegend) : (chart.legendPosition !== 'none'),
+        showHorizontalGrid: chart.showHorizontalGrid !== undefined ? Boolean(chart.showHorizontalGrid) : true,
+        showVerticalGrid: Boolean(chart.showVerticalGrid),
+        showDataLabels: Boolean(chart.showDataLabels),
+        xAxisTitle: chart.xAxisTitle || '',
+        yAxisTitle: chart.yAxisTitle || '',
+        yAxisMin: chart.yAxisMin ?? '',
+        yAxisMax: chart.yAxisMax ?? '',
+        switchRowCol: Boolean(chart.switchRowCol)
     });
+
+    const [chartConfig, setChartConfig] = useState(() => buildNormalizedChartConfig());
 
     // Synchronous edit buffer ref to completely eliminate cell click-away text loss
     const liveEditRef = useRef({
@@ -307,6 +343,8 @@ function LabSheetsWorkspaceInner() {
     const formulaPointOriginRef = useRef(null);
     const formulaPointSpanRef = useRef(null);
     const formulaDragAnchorRef = useRef(null);
+    const formulaPointEndRef = useRef(null);
+    const formulaArrowPointEnabledRef = useRef(false);
 
     const focusGridContainer = useCallback(() => {
         requestAnimationFrame(() => {
@@ -680,6 +718,8 @@ function LabSheetsWorkspaceInner() {
         formulaPointOriginRef.current = null;
         formulaPointSpanRef.current = null;
         formulaDragAnchorRef.current = null;
+        formulaPointEndRef.current = null;
+        formulaArrowPointEnabledRef.current = false;
         setFormulaPointSheetNotice(null);
 
         liveEditRef.current = {
@@ -742,6 +782,18 @@ function LabSheetsWorkspaceInner() {
         return ok;
     }, [collab, commitCellChanges, sheets, activeSheetIndex, updateTab]);
 
+    const getSelectionBounds = useCallback(() => {
+        const a = parseCellCoord(selectionRange?.start || selectedCell);
+        const b = parseCellCoord(selectionRange?.end || selectedCell);
+        if (!a || !b) return null;
+        return {
+            minC: Math.min(a.col, b.col),
+            maxC: Math.max(a.col, b.col),
+            minR: Math.min(a.row, b.row),
+            maxR: Math.max(a.row, b.row)
+        };
+    }, [selectionRange, selectedCell]);
+
     const startEditingCell = useCallback((rawCoord, seedValue = null, modeOverride = null) => {
         if (!canEdit) {
             toast('View-only mode. Click "Make a Copy" to edit.', { icon: '🔒' });
@@ -767,6 +819,8 @@ function LabSheetsWorkspaceInner() {
         focusSourceRef.current = 'cell';
         formulaPointSpanRef.current = null;
         formulaDragAnchorRef.current = null;
+        formulaPointEndRef.current = null;
+        formulaArrowPointEnabledRef.current = isExpectingFormulaRef(initialVal, initialVal.length);
         formulaPointOriginRef.current = null;
         setFormulaPointSheetNotice(null);
 
@@ -803,8 +857,11 @@ function LabSheetsWorkspaceInner() {
     const handleEditDraftChange = useCallback((val, caretPos = null) => {
         liveEditRef.current.value = val;
         formulaPointSpanRef.current = null;
+        formulaDragAnchorRef.current = null;
+        formulaPointEndRef.current = null;
         const nextPos = typeof caretPos === 'number' ? caretPos : String(val || '').length;
         editCaretPosRef.current = nextPos;
+        formulaArrowPointEnabledRef.current = isExpectingFormulaRef(val, nextPos);
         setEditCaretPos(nextPos);
         setInlineSugIdx(0);
         setLiveEditValue(val);
@@ -812,11 +869,178 @@ function LabSheetsWorkspaceInner() {
     }, []);
 
     const handleEditCaretChange = useCallback((caretPos) => {
-        if (typeof caretPos === 'number') {
-            editCaretPosRef.current = caretPos;
-            setEditCaretPos(caretPos);
+        if (typeof caretPos !== 'number') return;
+        editCaretPosRef.current = caretPos;
+        setEditCaretPos(caretPos);
+        const span = formulaPointSpanRef.current;
+        if (span && caretPos >= span.start && caretPos <= span.end) {
+            return;
         }
+        formulaArrowPointEnabledRef.current = isExpectingFormulaRef(liveEditRef.current.value, caretPos);
     }, []);
+
+    const insertOrUpdatePointRef = useCallback((rawCoordOrRange, { replaceSpan = null, appendComma = false } = {}) => {
+        const curFormula = String(liveEditRef.current.value || '');
+        const curCaret = Math.max(0, Math.min(curFormula.length, editCaretPosRef.current ?? curFormula.length));
+        const originSheetIdx = liveEditRef.current.sheetIndex ?? activeSheetIndex;
+        const originSheetName = sheets[originSheetIdx]?.name || 'Sheet1';
+        const targetSheetName = activeSheet?.name || 'Sheet1';
+
+        const prevSpan = replaceSpan || formulaPointSpanRef.current;
+        const canReplacePrevSpan = Boolean(
+            !appendComma &&
+            prevSpan &&
+            curCaret >= prevSpan.start &&
+            curCaret <= prevSpan.end
+        );
+
+        const refText = formatSheetQualifiedRef(rawCoordOrRange, targetSheetName, originSheetName);
+        const { nextFormula, nextCaretPos, tokenSpan } = upsertFormulaRefAtCursor(
+            curFormula,
+            curCaret,
+            refText,
+            canReplacePrevSpan ? prevSpan : null,
+            { appendComma }
+        );
+
+        liveEditRef.current.value = nextFormula;
+        editCaretPosRef.current = nextCaretPos;
+        formulaPointSpanRef.current = tokenSpan;
+        formulaArrowPointEnabledRef.current = true;
+        setEditCaretPos(nextCaretPos);
+        setLiveEditValue(nextFormula);
+        setFormulaInput(nextFormula);
+        setInlineSugIdx(0);
+
+        requestAnimationFrame(() => {
+            const targetEl = focusSourceRef.current === 'formulabar' ? formulaInputRef.current : cellInputRef.current;
+            if (targetEl) {
+                targetEl.focus({ preventScroll: true });
+                try { targetEl.setSelectionRange(nextCaretPos, nextCaretPos); } catch {}
+            }
+        });
+    }, [activeSheetIndex, sheets, activeSheet?.name]);
+
+    const handleFormulaPointArrowKey = useCallback((e) => {
+        if (!liveEditRef.current.isEditing) return false;
+        const curVal = String(liveEditRef.current.value || '');
+        if (!curVal.startsWith('=')) return false;
+        const curCaret = Math.max(0, Math.min(curVal.length, editCaretPosRef.current ?? curVal.length));
+
+        if (e.key === 'F4') {
+            e.preventDefault();
+            e.stopPropagation();
+            const res = cycleFormulaAbsoluteRef(curVal, curCaret);
+            const nextFormula = typeof res === 'object' ? res.formula : res;
+            const nextCaret = typeof res === 'object' ? res.caretPos : String(nextFormula).length;
+            liveEditRef.current.value = nextFormula;
+            editCaretPosRef.current = nextCaret;
+            setEditCaretPos(nextCaret);
+            setLiveEditValue(nextFormula);
+            setFormulaInput(nextFormula);
+            requestAnimationFrame(() => {
+                const targetEl = focusSourceRef.current === 'formulabar' ? formulaInputRef.current : cellInputRef.current;
+                try { targetEl?.setSelectionRange(nextCaret, nextCaret); } catch {}
+            });
+            return true;
+        }
+
+        if (e.key === 'F2') {
+            e.preventDefault();
+            e.stopPropagation();
+            formulaArrowPointEnabledRef.current = !formulaArrowPointEnabledRef.current;
+            editModeKindRef.current = formulaArrowPointEnabledRef.current ? 'type' : 'f2';
+            return true;
+        }
+
+        const dirMap = { ArrowDown: [0, 1], ArrowUp: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] };
+        if (!dirMap[e.key]) return false;
+
+        const tokAtCaret = getFormulaPointTokenAtCursor(curVal, curCaret, formulaPointSpanRef.current);
+        const expectingNew = isExpectingFormulaRef(curVal, curCaret);
+        const canPoint = Boolean(
+            formulaArrowPointEnabledRef.current ||
+            expectingNew ||
+            (e.shiftKey && (formulaDragAnchorRef.current || tokAtCaret))
+        );
+        if (!canPoint) return false;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (!formulaPointOriginRef.current) {
+            formulaPointOriginRef.current = {
+                sheetIndex: liveEditRef.current.sheetIndex ?? activeSheetIndex,
+                sheetName: sheets[liveEditRef.current.sheetIndex ?? activeSheetIndex]?.name || 'Sheet1',
+                coord: liveEditRef.current.coord || selectedCell
+            };
+        }
+
+        const [dCol, dRow] = dirMap[e.key];
+        const mod = Boolean(e.ctrlKey || e.metaKey);
+
+        if (e.shiftKey) {
+            const anchorRaw = formulaDragAnchorRef.current?.coord
+                || (tokAtCaret?.startToken && parseCellCoord(tokAtCaret.startToken) ? tokAtCaret.startToken : null)
+                || (liveEditRef.current.coord || selectedCell);
+            const endRaw = formulaPointEndRef.current?.coord
+                || (tokAtCaret?.endToken && parseCellCoord(tokAtCaret.endToken) ? tokAtCaret.endToken : null)
+                || anchorRaw;
+
+            const anchorP = parseCellCoord(anchorRaw);
+            const movingP = parseCellCoord(endRaw);
+            if (!anchorP || !movingP) return false;
+
+            let nextEndCol = movingP.col;
+            let nextEndRow = movingP.row;
+            if (mod) {
+                const edge = findEdgeCoord(activeSheet?.cells || {}, movingP.col, movingP.row, dCol, dRow, colCount, rowCount);
+                nextEndCol = edge.col;
+                nextEndRow = edge.row;
+            } else {
+                nextEndCol = Math.max(0, Math.min(colCount - 1, movingP.col + dCol));
+                nextEndRow = Math.max(1, Math.min(rowCount, movingP.row + dRow));
+            }
+            const nextEndCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(nextEndCol)}${nextEndRow}`);
+            const p2 = parseCellCoord(nextEndCoord) || { col: nextEndCol, row: nextEndRow };
+
+            if (!formulaDragAnchorRef.current) {
+                formulaDragAnchorRef.current = { coord: anchorRaw, sheetName: activeSheet?.name || 'Sheet1' };
+            }
+            formulaPointEndRef.current = { coord: nextEndCoord, sheetName: activeSheet?.name || 'Sheet1' };
+
+            const normRange = (anchorP.col === p2.col && anchorP.row === p2.row)
+                ? anchorRaw
+                : `${colToLetter(Math.min(anchorP.col, p2.col))}${Math.min(anchorP.row, p2.row)}:${colToLetter(Math.max(anchorP.col, p2.col))}${Math.max(anchorP.row, p2.row)}`;
+            insertOrUpdatePointRef(normRange, { replaceSpan: tokAtCaret });
+            return true;
+        }
+
+        // Plain arrow inside formula point mode moves single-cell target
+        const baseCoord = formulaPointEndRef.current?.coord
+            || (tokAtCaret?.endToken && parseCellCoord(tokAtCaret.endToken) ? tokAtCaret.endToken : null)
+            || liveEditRef.current.coord
+            || selectedCell;
+        const baseP = parseCellCoord(baseCoord);
+        if (!baseP) return false;
+
+        let nextCol = baseP.col;
+        let nextRow = baseP.row;
+        if (mod) {
+            const edge = findEdgeCoord(activeSheet?.cells || {}, baseP.col, baseP.row, dCol, dRow, colCount, rowCount);
+            nextCol = edge.col;
+            nextRow = edge.row;
+        } else {
+            nextCol = Math.max(0, Math.min(colCount - 1, baseP.col + dCol));
+            nextRow = Math.max(1, Math.min(rowCount, baseP.row + dRow));
+        }
+        const nextCoord = resolveMergeAnchor(activeSheet?.cells || {}, `${colToLetter(nextCol)}${nextRow}`);
+        const sheetLabel = activeSheet?.name || 'Sheet1';
+        formulaDragAnchorRef.current = { coord: nextCoord, sheetName: sheetLabel };
+        formulaPointEndRef.current = { coord: nextCoord, sheetName: sheetLabel };
+        insertOrUpdatePointRef(nextCoord, { replaceSpan: tokAtCaret });
+        return true;
+    }, [activeSheet?.cells, activeSheet?.name, activeSheetIndex, colCount, rowCount, selectedCell, sheets, insertOrUpdatePointRef]);
 
     const handleSelectInlineSuggestion = useCallback((funcMeta) => {
         if (!funcMeta?.name) return;
@@ -900,6 +1124,8 @@ function LabSheetsWorkspaceInner() {
         formulaPointOriginRef.current = null;
         formulaPointSpanRef.current = null;
         formulaDragAnchorRef.current = null;
+        formulaPointEndRef.current = null;
+        formulaArrowPointEnabledRef.current = false;
         setFormulaPointSheetNotice(null);
         liveEditRef.current.isEditing = false;
         liveEditRef.current.coord = null;
@@ -969,6 +1195,31 @@ function LabSheetsWorkspaceInner() {
         }
         focusGridContainer();
     }, [canEdit, selectedCell, formulaInput, activeSheetIndex, collab, sheets, getSelectionBounds, commitCellChanges, focusGridContainer]);
+
+    const handleApplyLiveStyle = useCallback((stylePatch) => {
+        const targetCoord = liveEditRef.current?.coord || editingCell;
+        if (!canEdit || !targetCoord) return;
+        const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
+        const curCell = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells?.[targetCoord] || {};
+        commitCellChanges({ [targetCoord]: { ...curCell, ...stylePatch } }, { sheetIdx: sIdx });
+        requestAnimationFrame(() => cellInputRef.current?.focus({ preventScroll: true }));
+    }, [canEdit, editingCell, activeSheetIndex, commitCellChanges]);
+
+    const handleInsertNewlineInEdit = useCallback(() => {
+        const el = cellInputRef.current;
+        const curVal = String(liveEditRef.current?.value || '');
+        const start = typeof el?.selectionStart === 'number' ? el.selectionStart : curVal.length;
+        const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
+        const nextVal = `${curVal.slice(0, start)}\n${curVal.slice(end)}`;
+        handleEditDraftChange(nextVal, start + 1);
+        handleApplyLiveStyle({ wrap: 'wrap' });
+        requestAnimationFrame(() => {
+            if (cellInputRef.current) {
+                cellInputRef.current.focus({ preventScroll: true });
+                try { cellInputRef.current.setSelectionRange(start + 1, start + 1); } catch {}
+            }
+        });
+    }, [handleEditDraftChange, handleApplyLiveStyle]);
 
     const handleInlineInputKeyDown = useCallback((e) => {
         if (typeof e.currentTarget?.selectionStart === 'number') {
@@ -1066,59 +1317,54 @@ function LabSheetsWorkspaceInner() {
             handleCancelInlineEdit();
             return;
         }
-        if (e.key === 'F2') {
-            e.preventDefault();
-            e.stopPropagation();
-            editModeKindRef.current = editModeKindRef.current === 'type' ? 'f2' : 'type';
-            return;
-        }
-        if (e.key === 'F4') {
-            e.preventDefault();
-            e.stopPropagation();
-            const res = cycleFormulaAbsoluteRef(curVal, editCaretPosRef.current ?? curVal.length);
-            const nextFormula = typeof res === 'object' ? res.formula : res;
-            const nextCaret = typeof res === 'object' ? res.caretPos : String(nextFormula).length;
-            handleEditDraftChange(nextFormula, nextCaret);
-            requestAnimationFrame(() => {
-                try { cellInputRef.current?.setSelectionRange(nextCaret, nextCaret); } catch {}
-            });
-            return;
-        }
-        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            const hasNewline = curVal.includes('\n');
-            if (!hasNewline || editModeKindRef.current === 'type') {
+        if (e.key === 'F2' || e.key === 'F4') {
+            if (handleFormulaPointArrowKey(e)) return;
+            if (e.key === 'F2') {
                 e.preventDefault();
                 e.stopPropagation();
-                handleCommitInlineEdit(e.key === 'ArrowUp' ? 'up' : 'down');
+                editModeKindRef.current = editModeKindRef.current === 'type' ? 'f2' : 'type';
+                return;
             }
-            return;
+            if (e.key === 'F4') {
+                e.preventDefault();
+                e.stopPropagation();
+                const res = cycleFormulaAbsoluteRef(curVal, editCaretPosRef.current ?? curVal.length);
+                const nextFormula = typeof res === 'object' ? res.formula : res;
+                const nextCaret = typeof res === 'object' ? res.caretPos : String(nextFormula).length;
+                handleEditDraftChange(nextFormula, nextCaret);
+                requestAnimationFrame(() => {
+                    try { cellInputRef.current?.setSelectionRange(nextCaret, nextCaret); } catch {}
+                });
+                return;
+            }
         }
-        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && editModeKindRef.current === 'type') {
-            e.preventDefault();
-            e.stopPropagation();
-            handleCommitInlineEdit(e.key === 'ArrowLeft' ? 'left' : 'right');
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            if (handleFormulaPointArrowKey(e)) return;
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                const hasNewline = curVal.includes('\n');
+                if (!hasNewline || editModeKindRef.current === 'type') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleCommitInlineEdit(e.key === 'ArrowUp' ? 'up' : 'down');
+                }
+                return;
+            }
+            if (editModeKindRef.current === 'type') {
+                e.preventDefault();
+                e.stopPropagation();
+                handleCommitInlineEdit(e.key === 'ArrowLeft' ? 'left' : 'right');
+            }
         }
     }, [
         isFormulaBarFocused, inlineSugIdx, handleSelectInlineSuggestion, selectedCell,
         activeSheet?.cells, rowCount, handleCommitInlineEdit, handleInsertNewlineInEdit,
-        handleFillSelectionWithCurrentDraft, handleCancelInlineEdit, handleEditDraftChange
+        handleFillSelectionWithCurrentDraft, handleCancelInlineEdit, handleEditDraftChange,
+        handleFormulaPointArrowKey
     ]);
 
     // =========================================================================
     // CELL & GRID INTERACTIONS
     // =========================================================================
-    const getSelectionBounds = useCallback(() => {
-        const a = parseCellCoord(selectionRange?.start || selectedCell);
-        const b = parseCellCoord(selectionRange?.end || selectedCell);
-        if (!a || !b) return null;
-        return {
-            minC: Math.min(a.col, b.col),
-            maxC: Math.max(a.col, b.col),
-            minR: Math.min(a.row, b.row),
-            maxR: Math.max(a.row, b.row)
-        };
-    }, [selectionRange, selectedCell]);
-
     const getSelectedCoordsList = useCallback(() => {
         const bounds = getSelectionBounds();
         if (!bounds) return [selectedCell];
@@ -1183,61 +1429,29 @@ function LabSheetsWorkspaceInner() {
         commitCellChanges(updates);
     }, [canEdit, commitPendingEditIfAny, getSelectionBounds, activeSheet?.cells, commitCellChanges]);
 
-    const insertOrUpdatePointRef = useCallback((rawCoordOrRange) => {
-        const curFormula = String(liveEditRef.current.value || '');
-        const curCaret = Math.max(0, Math.min(curFormula.length, editCaretPosRef.current ?? curFormula.length));
-        const originSheetIdx = liveEditRef.current.sheetIndex ?? activeSheetIndex;
-        const originSheetName = sheets[originSheetIdx]?.name || 'Sheet1';
-        const targetSheetName = activeSheet?.name || 'Sheet1';
-
-        const prevSpan = formulaPointSpanRef.current;
-        const canReplacePrevSpan = Boolean(
-            prevSpan &&
-            curCaret >= prevSpan.start &&
-            curCaret <= prevSpan.end
-        );
-
-        const refText = formatSheetQualifiedRef(rawCoordOrRange, targetSheetName, originSheetName);
-        const { nextFormula, nextCaretPos, tokenSpan } = upsertFormulaRefAtCursor(
-            curFormula,
-            curCaret,
-            refText,
-            canReplacePrevSpan ? prevSpan : null
-        );
-
-        liveEditRef.current.value = nextFormula;
-        editCaretPosRef.current = nextCaretPos;
-        formulaPointSpanRef.current = tokenSpan;
-        setEditCaretPos(nextCaretPos);
-        setLiveEditValue(nextFormula);
-        setFormulaInput(nextFormula);
-        setInlineSugIdx(0);
-
-        requestAnimationFrame(() => {
-            const targetEl = focusSourceRef.current === 'formulabar' ? formulaInputRef.current : cellInputRef.current;
-            if (targetEl) {
-                targetEl.focus({ preventScroll: true });
-                try { targetEl.setSelectionRange(nextCaretPos, nextCaretPos); } catch {}
-            }
-        });
-    }, [activeSheetIndex, sheets, activeSheet?.name]);
-
     const handleMouseDownCell = useCallback((e, rawCoord) => {
         setContextMenu(null);
         setValidationDropdown(null);
         const coord = resolveMergeAnchor(activeSheet?.cells || {}, rawCoord);
 
-        // Formula Point-and-Click Mode (Excel / Google Sheets parity)
-        if (
-            e.button === 0 &&
-            liveEditRef.current.isEditing &&
-            isExpectingFormulaRef(liveEditRef.current.value, editCaretPosRef.current)
-        ) {
+        // Formula Point-and-Click Mode (Excel / Google Sheets parity: click, Shift+Click range, Ctrl+Click multi-arg, drag)
+        const curFormulaVal = String(liveEditRef.current.value || '');
+        if (e.button === 0 && liveEditRef.current.isEditing && curFormulaVal.startsWith('=')) {
+            const curCaret = Math.max(0, Math.min(curFormulaVal.length, editCaretPosRef.current ?? curFormulaVal.length));
+            const expectNew = isExpectingFormulaRef(curFormulaVal, curCaret);
+            const tokAtCaret = getFormulaPointTokenAtCursor(curFormulaVal, curCaret, formulaPointSpanRef.current);
             const isSameOriginCell =
                 coord === liveEditRef.current.coord &&
                 activeSheetIndex === liveEditRef.current.sheetIndex;
 
-            if (!isSameOriginCell) {
+            const shiftCanExtend = Boolean(e.shiftKey && (formulaDragAnchorRef.current || tokAtCaret));
+            const ctrlCanAppend = Boolean((e.ctrlKey || e.metaKey) && (tokAtCaret || expectNew));
+            const activeSpanPoint = Boolean(
+                (formulaPointSpanRef.current && curCaret >= formulaPointSpanRef.current.start && curCaret <= formulaPointSpanRef.current.end) ||
+                (formulaDragAnchorRef.current && tokAtCaret)
+            );
+
+            if ((expectNew || shiftCanExtend || ctrlCanAppend || activeSpanPoint) && (!isSameOriginCell || shiftCanExtend)) {
                 e.preventDefault();
                 if (!formulaPointOriginRef.current) {
                     formulaPointOriginRef.current = {
@@ -1247,22 +1461,34 @@ function LabSheetsWorkspaceInner() {
                     };
                 }
 
-                if (e.shiftKey && formulaDragAnchorRef.current) {
-                    const p1 = parseCellCoord(formulaDragAnchorRef.current.coord);
+                const targetSheetLabel = activeSheet?.name || 'Sheet1';
+                if (shiftCanExtend) {
+                    const anchorCoord = formulaDragAnchorRef.current?.coord
+                        || (tokAtCaret?.startToken && parseCellCoord(tokAtCaret.startToken) ? tokAtCaret.startToken : coord);
+                    if (!formulaDragAnchorRef.current) {
+                        formulaDragAnchorRef.current = { coord: anchorCoord, sheetName: targetSheetLabel };
+                    }
+                    formulaPointEndRef.current = { coord, sheetName: targetSheetLabel };
+                    const p1 = parseCellCoord(anchorCoord);
                     const p2 = parseCellCoord(coord);
                     const normalizedRange = (p1 && p2)
                         ? (p1.col === p2.col && p1.row === p2.row
                             ? coord
                             : `${colToLetter(Math.min(p1.col, p2.col))}${Math.min(p1.row, p2.row)}:${colToLetter(Math.max(p1.col, p2.col))}${Math.max(p1.row, p2.row)}`)
                         : coord;
-                    insertOrUpdatePointRef(normalizedRange);
-                } else {
-                    formulaDragAnchorRef.current = {
-                        coord,
-                        sheetName: activeSheet?.name || 'Sheet1'
-                    };
                     isSelectingRef.current = 'formula';
-                    insertOrUpdatePointRef(coord);
+                    insertOrUpdatePointRef(normalizedRange, { replaceSpan: tokAtCaret });
+                } else if (ctrlCanAppend) {
+                    formulaDragAnchorRef.current = { coord, sheetName: targetSheetLabel };
+                    formulaPointEndRef.current = { coord, sheetName: targetSheetLabel };
+                    formulaPointSpanRef.current = null;
+                    isSelectingRef.current = 'formula';
+                    insertOrUpdatePointRef(coord, { appendComma: true });
+                } else {
+                    formulaDragAnchorRef.current = { coord, sheetName: targetSheetLabel };
+                    formulaPointEndRef.current = { coord, sheetName: targetSheetLabel };
+                    isSelectingRef.current = 'formula';
+                    insertOrUpdatePointRef(coord, { replaceSpan: expectNew ? null : tokAtCaret });
                 }
                 return;
             }
@@ -1308,6 +1534,7 @@ function LabSheetsWorkspaceInner() {
             const p1 = parseCellCoord(formulaDragAnchorRef.current.coord);
             const p2 = parseCellCoord(coord);
             if (!p1 || !p2) return;
+            formulaPointEndRef.current = { coord, sheetName: activeSheet?.name || 'Sheet1' };
             const norm = (p1.col === p2.col && p1.row === p2.row)
                 ? coord
                 : `${colToLetter(Math.min(p1.col, p2.col))}${Math.min(p1.row, p2.row)}:${colToLetter(Math.max(p1.col, p2.col))}${Math.max(p1.row, p2.row)}`;
@@ -1316,7 +1543,7 @@ function LabSheetsWorkspaceInner() {
         }
         if (isSelectingRef.current !== true) return;
         setSelectionRange((prev) => ({ start: prev?.start || selectedCell, end: coord }));
-    }, [selectedCell, insertOrUpdatePointRef]);
+    }, [selectedCell, activeSheet?.name, insertOrUpdatePointRef]);
 
     useEffect(() => {
         const handleGlobalMouseUp = () => {
@@ -1363,6 +1590,13 @@ function LabSheetsWorkspaceInner() {
 
     const handleDoubleClickCell = useCallback((e, coord) => {
         e.stopPropagation();
+        if (
+            liveEditRef.current.isEditing &&
+            String(liveEditRef.current.value || '').startsWith('=') &&
+            (formulaDragAnchorRef.current || isExpectingFormulaRef(liveEditRef.current.value, editCaretPosRef.current))
+        ) {
+            return;
+        }
         startEditingCell(coord, null, 'f2');
     }, [startEditingCell]);
 
@@ -1472,11 +1706,40 @@ function LabSheetsWorkspaceInner() {
 
     const handleColHeaderMouseDown = useCallback((cIdx, e) => {
         if (e.button !== 0) return;
-        commitPendingEditIfAny();
         const colL = colToLetter(cIdx);
+        const curVal = String(liveEditRef.current.value || '');
+        const curCaret = Math.max(0, Math.min(curVal.length, editCaretPosRef.current ?? curVal.length));
+        const tokAtCaret = getFormulaPointTokenAtCursor(curVal, curCaret, formulaPointSpanRef.current);
+        if (
+            liveEditRef.current.isEditing &&
+            curVal.startsWith('=') &&
+            (isExpectingFormulaRef(curVal, curCaret) || (e.shiftKey && (formulaDragAnchorRef.current || tokAtCaret)) || formulaArrowPointEnabledRef.current)
+        ) {
+            e.preventDefault();
+            if (!formulaPointOriginRef.current) {
+                formulaPointOriginRef.current = {
+                    sheetIndex: liveEditRef.current.sheetIndex,
+                    sheetName: sheets[liveEditRef.current.sheetIndex]?.name || 'Sheet1',
+                    coord: liveEditRef.current.coord
+                };
+            }
+            const sheetLabel = activeSheet?.name || 'Sheet1';
+            if (e.shiftKey && formulaDragAnchorRef.current?.colIdx !== undefined) {
+                const aC = formulaDragAnchorRef.current.colIdx;
+                const ref = `${colToLetter(Math.min(aC, cIdx))}:${colToLetter(Math.max(aC, cIdx))}`;
+                insertOrUpdatePointRef(ref, { replaceSpan: tokAtCaret });
+            } else {
+                formulaDragAnchorRef.current = { coord: `${colL}1`, colIdx: cIdx, sheetName: sheetLabel };
+                formulaPointEndRef.current = { coord: `${colL}1`, sheetName: sheetLabel };
+                headerDragRef.current = { type: 'formula-col', anchor: cIdx };
+                insertOrUpdatePointRef(`${colL}:${colL}`, { replaceSpan: tokAtCaret });
+            }
+            return;
+        }
+        commitPendingEditIfAny();
         const endRow = rowCount;
         if (e.shiftKey) {
-            const anchorP = parseCellCoord(selectionRange?.start || selectedCell);
+            const anchorP = parseCellCoord(selectedCell);
             const aC = anchorP ? anchorP.col : cIdx;
             const minC = Math.min(aC, cIdx);
             const maxC = Math.max(aC, cIdx);
@@ -1487,9 +1750,15 @@ function LabSheetsWorkspaceInner() {
             setSelectionRange({ start: `${colL}1`, end: `${colL}${endRow}` });
         }
         focusGridContainer();
-    }, [commitPendingEditIfAny, rowCount, selectionRange?.start, selectedCell, focusGridContainer]);
+    }, [commitPendingEditIfAny, rowCount, selectedCell, focusGridContainer, sheets, activeSheet?.name, insertOrUpdatePointRef]);
 
     const handleColHeaderMouseEnter = useCallback((cIdx) => {
+        if (headerDragRef.current?.type === 'formula-col') {
+            const aC = headerDragRef.current.anchor;
+            const ref = `${colToLetter(Math.min(aC, cIdx))}:${colToLetter(Math.max(aC, cIdx))}`;
+            insertOrUpdatePointRef(ref);
+            return;
+        }
         if (headerDragRef.current?.type !== 'col') return;
         const aC = headerDragRef.current.anchor;
         const endRow = rowCount;
@@ -1497,14 +1766,43 @@ function LabSheetsWorkspaceInner() {
             start: `${colToLetter(Math.min(aC, cIdx))}1`,
             end: `${colToLetter(Math.max(aC, cIdx))}${endRow}`
         });
-    }, [rowCount]);
+    }, [rowCount, insertOrUpdatePointRef]);
 
     const handleRowHeaderMouseDown = useCallback((rNum, e) => {
         if (e.button !== 0) return;
+        const curVal = String(liveEditRef.current.value || '');
+        const curCaret = Math.max(0, Math.min(curVal.length, editCaretPosRef.current ?? curVal.length));
+        const tokAtCaret = getFormulaPointTokenAtCursor(curVal, curCaret, formulaPointSpanRef.current);
+        if (
+            liveEditRef.current.isEditing &&
+            curVal.startsWith('=') &&
+            (isExpectingFormulaRef(curVal, curCaret) || (e.shiftKey && (formulaDragAnchorRef.current || tokAtCaret)) || formulaArrowPointEnabledRef.current)
+        ) {
+            e.preventDefault();
+            if (!formulaPointOriginRef.current) {
+                formulaPointOriginRef.current = {
+                    sheetIndex: liveEditRef.current.sheetIndex,
+                    sheetName: sheets[liveEditRef.current.sheetIndex]?.name || 'Sheet1',
+                    coord: liveEditRef.current.coord
+                };
+            }
+            const sheetLabel = activeSheet?.name || 'Sheet1';
+            if (e.shiftKey && formulaDragAnchorRef.current?.rowNum !== undefined) {
+                const aR = formulaDragAnchorRef.current.rowNum;
+                const ref = `${Math.min(aR, rNum)}:${Math.max(aR, rNum)}`;
+                insertOrUpdatePointRef(ref, { replaceSpan: tokAtCaret });
+            } else {
+                formulaDragAnchorRef.current = { coord: `A${rNum}`, rowNum: rNum, sheetName: sheetLabel };
+                formulaPointEndRef.current = { coord: `A${rNum}`, sheetName: sheetLabel };
+                headerDragRef.current = { type: 'formula-row', anchor: rNum };
+                insertOrUpdatePointRef(`${rNum}:${rNum}`, { replaceSpan: tokAtCaret });
+            }
+            return;
+        }
         commitPendingEditIfAny();
         const endColL = colToLetter(colCount - 1);
         if (e.shiftKey) {
-            const anchorP = parseCellCoord(selectionRange?.start || selectedCell);
+            const anchorP = parseCellCoord(selectedCell);
             const aR = anchorP ? anchorP.row : rNum;
             setSelectionRange({
                 start: `A${Math.min(aR, rNum)}`,
@@ -1516,9 +1814,15 @@ function LabSheetsWorkspaceInner() {
             setSelectionRange({ start: `A${rNum}`, end: `${endColL}${rNum}` });
         }
         focusGridContainer();
-    }, [commitPendingEditIfAny, colCount, selectionRange?.start, selectedCell, focusGridContainer]);
+    }, [commitPendingEditIfAny, colCount, selectedCell, focusGridContainer, sheets, activeSheet?.name, insertOrUpdatePointRef]);
 
     const handleRowHeaderMouseEnter = useCallback((rNum) => {
+        if (headerDragRef.current?.type === 'formula-row') {
+            const aR = headerDragRef.current.anchor;
+            const ref = `${Math.min(aR, rNum)}:${Math.max(aR, rNum)}`;
+            insertOrUpdatePointRef(ref);
+            return;
+        }
         if (headerDragRef.current?.type !== 'row') return;
         const aR = headerDragRef.current.anchor;
         const endColL = colToLetter(colCount - 1);
@@ -1526,7 +1830,7 @@ function LabSheetsWorkspaceInner() {
             start: `A${Math.min(aR, rNum)}`,
             end: `${endColL}${Math.max(aR, rNum)}`
         });
-    }, [colCount]);
+    }, [colCount, insertOrUpdatePointRef]);
 
     const handleColHeaderContextMenu = useCallback((e, cIdx) => {
         e.preventDefault();
@@ -1721,25 +2025,35 @@ function LabSheetsWorkspaceInner() {
         });
     }, [canEdit, commitPendingEditIfAny, collab, updateTab]);
 
-    const saveActiveWorkbook = useCallback(async () => {
+    const saveActiveWorkbook = useCallback(async ({
+        silent = false,
+        titleOverride = null,
+        saveToMediaFolder = false,
+        enableAutoSave = null
+    } = {}) => {
         commitPendingEditIfAny();
         const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
         if (!tab || tab.permission !== 'edit') return null;
 
+        const effectiveTitle = String(titleOverride || tab.title || 'Untitled Spreadsheet').trim();
         setSaving(true);
         try {
             if (tab.docId) {
                 const flushed = await collab.flushPendingOpsNow();
-                if (flushed) {
-                    updateTab({ isDirty: false }, tab.id);
-                    toast.success('Saved!');
+                if (flushed && !titleOverride && !saveToMediaFolder) {
+                    updateTab({
+                        isDirty: false,
+                        ...(enableAutoSave !== null ? { autoSaveEnabled: Boolean(enableAutoSave) } : {})
+                    }, tab.id);
+                    if (!silent) toast.success('Saved!');
                     return tab.docId;
                 }
             }
 
             const payload = {
-                title: tab.title || 'Untitled Spreadsheet',
+                title: effectiveTitle,
                 docType: 'excel',
+                mediaDocId: tab.mediaDocId || undefined,
                 content: {
                     sheets: tab.sheets,
                     activeSheet: tab.activeSheetIndex,
@@ -1760,24 +2074,133 @@ function LabSheetsWorkspaceInner() {
 
             if (res.data?.success && res.data.data) {
                 const saved = res.data.data;
+                let linkedMediaId = saved.media_doc_id || tab.mediaDocId || null;
+                if (saveToMediaFolder && !linkedMediaId) {
+                    try {
+                        const mRes = await api.post('/office/documents/save-to-media-files', {
+                            officeDocId: saved.id,
+                            docType: 'excel',
+                            title: effectiveTitle,
+                            content: payload.content
+                        });
+                        linkedMediaId = mRes.data?.data?.mediaDocId || linkedMediaId;
+                    } catch {
+                        // Cloud document save still succeeded
+                    }
+                }
                 updateTab({
                     docId: saved.id,
-                    mediaDocId: saved.media_doc_id || tab.mediaDocId || null,
+                    title: effectiveTitle,
+                    mediaDocId: linkedMediaId,
                     version: Number(saved.version) || tab.version + 1,
                     isDirty: false,
-                    isPristineStarter: false
+                    isPristineStarter: false,
+                    autoSaveEnabled: enableAutoSave !== null ? Boolean(enableAutoSave) : true
                 }, tab.id);
                 collab.clearOfflineDraft(saved.id);
-                toast.success('Workbook saved to Cloud!');
+                if (!silent) toast.success('Workbook saved to Cloud!');
                 return saved.id;
             }
         } catch (err) {
-            toast.error(err.response?.data?.message || 'Save failed');
+            if (!silent) toast.error(err.response?.data?.message || 'Save failed');
         } finally {
             setSaving(false);
         }
         return null;
     }, [commitPendingEditIfAny, collab, freezeRows, freezeCols, updateTab]);
+
+    const handleCommitRename = useCallback(async (nextTitle) => {
+        const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        if (!tab || tab.permission !== 'edit') return;
+        const cleanTitle = String(nextTitle || '').trim() || 'Untitled Spreadsheet';
+        const changed = cleanTitle !== tab.title;
+        updateTab({ title: cleanTitle, ...(tab.docId ? {} : { isDirty: true }) }, tab.id);
+        if (!tab.docId || !isAuthenticated) return;
+        try {
+            await api.put(`/office/documents/${tab.docId}`, {
+                title: cleanTitle,
+                mediaDocId: tab.mediaDocId || undefined
+            }, { headers: collab.getCollabHeaders() });
+            if (changed) toast.success(`Renamed to "${cleanTitle}"`);
+        } catch (err) {
+            toast.error(err.response?.data?.message || 'Failed to rename cloud workbook');
+        }
+    }, [collab, isAuthenticated, updateTab]);
+
+    const handleToggleAutoSave = useCallback((nextEnabled) => {
+        const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        if (!tab || tab.permission !== 'edit') return;
+        if (!nextEnabled) {
+            updateTab({ autoSaveEnabled: false }, tab.id);
+            toast('AutoSave turned off — press Ctrl+S to save manually');
+            return;
+        }
+        if (!isAuthenticated) {
+            toast.error('Sign in to enable Cloud AutoSave');
+            return;
+        }
+        if (tab.docId) {
+            updateTab({ autoSaveEnabled: true }, tab.id);
+            if (tab.isDirty) saveActiveWorkbook({ silent: true, enableAutoSave: true });
+            toast.success('AutoSave enabled');
+            return;
+        }
+        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+        if (skipPrompt) {
+            saveActiveWorkbook({ enableAutoSave: true });
+        } else {
+            setShowAutoSavePrompt(true);
+        }
+    }, [isAuthenticated, saveActiveWorkbook, updateTab]);
+
+    const handleToggleRibbonMode = useCallback(() => {
+        setRibbonMode((prev) => {
+            const next = prev === 'classic' ? 'simplified' : 'classic';
+            if (typeof window !== 'undefined') {
+                try { localStorage.setItem('labrec_excel_ribbon_mode', next); } catch {}
+            }
+            return next;
+        });
+    }, []);
+
+    // Debounced AutoSave when AutoSave is ON + dirty tab
+    useEffect(() => {
+        if (!activeTab?.autoSaveEnabled || !activeTab?.isDirty || !canEdit || !isAuthenticated || !collab.isOnline || saving) {
+            return undefined;
+        }
+        if (!activeTab?.docId) {
+            if (activeTab.isPristineStarter) return undefined;
+            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+            if (!skipPrompt && !autoSavePromptedTabsRef.current.has(activeTab.id)) {
+                autoSavePromptedTabsRef.current.add(activeTab.id);
+                setShowAutoSavePrompt(true);
+                return undefined;
+            }
+            if (!skipPrompt) return undefined;
+        }
+        const timer = setTimeout(() => {
+            saveActiveWorkbook({ silent: true, enableAutoSave: true });
+        }, 1800);
+        return () => clearTimeout(timer);
+    }, [
+        activeTab?.id, activeTab?.autoSaveEnabled, activeTab?.isDirty, activeTab?.docId,
+        activeTab?.isPristineStarter, canEdit, isAuthenticated, collab.isOnline, saving, saveActiveWorkbook
+    ]);
+
+    // Warn before unloading tab when manual unsaved edits exist
+    useEffect(() => {
+        const handleBeforeUnload = (e) => {
+            const hasManualUnsaved = tabsRef.current.some(
+                (t) => t.isDirty && !t.isPristineStarter && (!t.autoSaveEnabled || !t.docId)
+            );
+            if (hasManualUnsaved) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        };
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, []);
 
     const handleEnsureSavedForShare = useCallback(async ({ saveToMedia = false } = {}) => {
         const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
@@ -2331,15 +2754,6 @@ function LabSheetsWorkspaceInner() {
         commitCellChanges(patch);
     }, [canEdit, commitPendingEditIfAny, getSelectionBounds, activeSheet?.cells, selectedCell, commitCellChanges]);
 
-    const handleApplyLiveStyle = useCallback((stylePatch) => {
-        const targetCoord = liveEditRef.current?.coord || editingCell;
-        if (!canEdit || !targetCoord) return;
-        const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
-        const curCell = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells?.[targetCoord] || {};
-        commitCellChanges({ [targetCoord]: { ...curCell, ...stylePatch } }, { sheetIdx: sIdx });
-        requestAnimationFrame(() => cellInputRef.current?.focus({ preventScroll: true }));
-    }, [canEdit, editingCell, activeSheetIndex, commitCellChanges]);
-
     const handleApplyLiveBorders = useCallback((preset, opts = {}) => {
         const targetCoord = liveEditRef.current?.coord || editingCell;
         if (!canEdit || !targetCoord) return;
@@ -2353,22 +2767,6 @@ function LabSheetsWorkspaceInner() {
         }
         requestAnimationFrame(() => cellInputRef.current?.focus({ preventScroll: true }));
     }, [canEdit, editingCell, activeSheetIndex, commitCellChanges]);
-
-    const handleInsertNewlineInEdit = useCallback(() => {
-        const el = cellInputRef.current;
-        const curVal = String(liveEditRef.current?.value || '');
-        const start = typeof el?.selectionStart === 'number' ? el.selectionStart : curVal.length;
-        const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
-        const nextVal = `${curVal.slice(0, start)}\n${curVal.slice(end)}`;
-        handleEditDraftChange(nextVal, start + 1);
-        handleApplyLiveStyle({ wrap: 'wrap' });
-        requestAnimationFrame(() => {
-            if (cellInputRef.current) {
-                cellInputRef.current.focus({ preventScroll: true });
-                try { cellInputRef.current.setSelectionRange(start + 1, start + 1); } catch {}
-            }
-        });
-    }, [handleEditDraftChange, handleApplyLiveStyle]);
 
     // Data features: Sort, AutoSum, Deduplicate, Trim Whitespace, Split Text to Columns
     const handleSortColumn = useCallback((dir = 'asc', explicitColIdx = null) => {
@@ -2624,11 +3022,27 @@ function LabSheetsWorkspaceInner() {
             const targetTag = e.target?.tagName?.toLowerCase();
             const isInput = targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select';
 
-            // Cmd/Ctrl + K owns LabIntel AI inside LabSheets
+            // Alt+Q -> Microsoft 365 "Tell Me" Search Commands
+            if (e.altKey && !mod && e.key.toLowerCase() === 'q') {
+                e.preventDefault();
+                setShowCommandPalette((v) => !v);
+                return;
+            }
+
+            // Cmd/Ctrl + K owns OfficeIntel AI inside LabSheets
             if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') {
                 e.preventDefault();
                 e.stopPropagation();
-                if (canEdit) setShowLabIntelBar((v) => !v);
+                if (canEdit) {
+                    setOfficeIntelMode('quick');
+                    setShowOfficeIntel((v) => !v);
+                }
+                return;
+            }
+
+            if (mod && e.shiftKey && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                setShowSaveAsModal(true);
                 return;
             }
 
@@ -3120,8 +3534,8 @@ function LabSheetsWorkspaceInner() {
         return matches;
     }, [findQuery, matchCase, activeSheet?.cells]);
 
-    // Chart data builder
-    const buildChartData = useCallback((rangeStr, seriesCols = []) => {
+    // Chart data builder (supports Switch Row/Column transposition)
+    const buildChartData = useCallback((rangeStr, seriesCols = [], switchRowCol = false) => {
         const clean = String(rangeStr || 'A1:D5').trim().toUpperCase();
         const [startStr, endStr] = clean.includes(':') ? clean.split(':') : [clean, clean];
         const p1 = parseCellCoord(startStr);
@@ -3132,6 +3546,32 @@ function LabSheetsWorkspaceInner() {
         const minC = Math.min(p1.col, p2.col);
         const maxC = Math.max(p1.col, p2.col);
         const cells = activeSheet?.cells || {};
+
+        if (switchRowCol) {
+            const rowSeriesKeys = [];
+            for (let r = minR + 1; r <= maxR; r++) {
+                const lbl = cells[`${colToLetter(minC)}${r}`]?.val;
+                rowSeriesKeys.push(String(lbl || `Row ${r}`));
+            }
+            const chosenSeries = seriesCols?.length ? rowSeriesKeys.filter((k) => seriesCols.includes(k)) : rowSeriesKeys;
+            const categories = [];
+            for (let c = minC + 1; c <= maxC; c++) {
+                const catName = String(cells[`${colToLetter(c)}${minR}`]?.val ?? colToLetter(c));
+                const entry = { name: catName };
+                let anyNum = false;
+                for (let r = minR + 1; r <= maxR; r++) {
+                    const seriesKey = String(cells[`${colToLetter(minC)}${r}`]?.val || `Row ${r}`);
+                    const rawVal = cells[`${colToLetter(c)}${r}`]?.val;
+                    const n = Number(rawVal);
+                    if (!isNaN(n) && rawVal !== '' && rawVal !== undefined) {
+                        entry[seriesKey] = n;
+                        anyNum = true;
+                    }
+                }
+                if (anyNum) categories.push(entry);
+            }
+            return { data: categories, seriesKeys: chosenSeries.length ? chosenSeries : rowSeriesKeys };
+        }
 
         const colKeys = [];
         for (let c = minC + 1; c <= maxC; c++) {
@@ -3177,29 +3617,78 @@ function LabSheetsWorkspaceInner() {
         }
     }, [activeTab?.namedRanges]);
 
-    // Context Builders for LabIntel AI
-    const labIntelContext = useMemo(() => {
+    // Context Builder & Action Applier for OfficeIntel AI
+    const officeIntelContext = useMemo(() => {
         const cells = activeSheet?.cells || {};
-        const headers = [];
-        for (let c = 0; c < Math.min(12, colCount); c++) {
-            const v = cells[`${colToLetter(c)}1`]?.val;
-            if (v !== undefined && v !== '') headers.push({ col: colToLetter(c), label: String(v) });
-        }
+        const structure = analyzeSheetStructure(cells, selectedCell, selectionRange);
         return {
             title: activeTab?.title || 'Workbook',
+            activeSheet: activeSheet?.name || 'Sheet1',
             activeSheetName: activeSheet?.name || 'Sheet1',
-            headers,
-            rowCount,
-            colCount,
+            activeCell: selectedCell,
             selectedCell,
+            selectedRange: selectionRange?.start && selectionRange?.end
+                ? `${selectionRange.start}:${selectionRange.end}`
+                : selectedCell,
             selectionRange,
-            cells
+            selectedRangeValues: structure.selectedRangeValues,
+            headers: structure.headers,
+            columns: structure.columns,
+            sampleRows: structure.sampleRows,
+            usedRange: structure.usedRange,
+            activeColumnDataRange: structure.activeColumnDataRange,
+            structure,
+            rowCount,
+            colCount
         };
     }, [activeSheet, activeTab?.title, colCount, rowCount, selectedCell, selectionRange]);
+
+    const handleApplyOfficeIntelAction = useCallback((action) => {
+        if (!action || !canEdit) return;
+        const cells = activeSheet?.cells || {};
+        const { patch, appliedRange, focusCell } = buildOfficeIntelSheetPatch(action, cells, selectedCell);
+        if (patch && Object.keys(patch).length > 0) {
+            commitCellChanges(patch);
+            if (focusCell) {
+                setSelectedCell(focusCell);
+                setSelectionRange(appliedRange || null);
+            }
+            focusGridContainer();
+        }
+    }, [activeSheet?.cells, canEdit, commitCellChanges, focusGridContainer, selectedCell]);
 
     const unresolvedCommentCount = useMemo(() => {
         return collab.comments.filter((c) => !c.parent_id && !c.resolved).length;
     }, [collab.comments]);
+
+    const excelPaletteCommands = useMemo(() => [
+        { id: 'save', category: 'File', label: 'Save Workbook', shortcut: 'Ctrl+S', keywords: 'cloud save sync', disabled: !canEdit, onRun: () => saveActiveWorkbook() },
+        { id: 'rename', category: 'File', label: 'Rename Workbook', keywords: 'title name file', disabled: !canEdit, onRun: () => setOpenRenameSignal((n) => n + 1) },
+        { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy duplicate folder download', onRun: () => setShowSaveAsModal(true) },
+        { id: 'export-xlsx', category: 'File', label: 'Download as Excel (.xlsx)', keywords: 'export xlsx download', disabled: !canDownload, onRun: () => handleExportXlsx() },
+        { id: 'export-csv', category: 'File', label: 'Download Active Sheet (.csv)', keywords: 'export csv', disabled: !canDownload, onRun: () => handleExportCsv() },
+        { id: 'print', category: 'File', label: 'Print Preview & Page Setup', shortcut: 'Ctrl+P', keywords: 'pdf header footer', onRun: () => setShowPrintPreview(true) },
+        { id: 'freeze-row', category: 'View', label: 'Freeze Row 1 (Header)', keywords: 'freeze panes lock header', onRun: () => updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); next[activeSheetIndex].freezeRows = 1; next[activeSheetIndex].freezeCols = 0; return { sheets: next, freezeRows: 1, freezeCols: 0, isDirty: true }; }) },
+        { id: 'freeze-sel', category: 'View', label: 'Freeze Panes Up To Selection', keywords: 'freeze rows cols', onRun: () => { const p = parseCellCoord(selectedCell); if (!p) return; updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); const fr = Math.max(0, p.row - 1); const fc = Math.max(0, p.col); next[activeSheetIndex].freezeRows = fr; next[activeSheetIndex].freezeCols = fc; return { sheets: next, freezeRows: fr, freezeCols: fc, isDirty: true }; }); } },
+        { id: 'unfreeze', category: 'View', label: 'Unfreeze Panes', keywords: 'freeze reset', onRun: () => updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); next[activeSheetIndex].freezeRows = 0; next[activeSheetIndex].freezeCols = 0; return { sheets: next, freezeRows: 0, freezeCols: 0, isDirty: true }; }) },
+        { id: 'border-all', category: 'Format', label: 'Apply All Borders to Selection', keywords: 'borders outline grid', disabled: !canEdit, onRun: () => handleApplyBorders('all') },
+        { id: 'border-outer', category: 'Format', label: 'Apply Outer Borders to Selection', keywords: 'border box', disabled: !canEdit, onRun: () => handleApplyBorders('outer') },
+        { id: 'border-none', category: 'Format', label: 'Clear All Borders in Selection', keywords: 'remove border clear', disabled: !canEdit, onRun: () => handleApplyBorders('none') },
+        { id: 'merge', category: 'Format', label: 'Merge / Unmerge Cells', keywords: 'combine center', disabled: !canEdit, onRun: () => handleToggleMerge() },
+        { id: 'autofilter', category: 'Data', label: 'Toggle Row 1 AutoFilter', shortcut: 'Ctrl+Shift+L', keywords: 'filter dropdown sort', onRun: () => setAutoFilterActive((v) => !v) },
+        { id: 'sort-az', category: 'Data', label: 'Sort Active Column A to Z', keywords: 'ascending sort', disabled: !canEdit, onRun: () => handleSortColumn('asc') },
+        { id: 'sort-za', category: 'Data', label: 'Sort Active Column Z to A', keywords: 'descending sort', disabled: !canEdit, onRun: () => handleSortColumn('desc') },
+        { id: 'data-form', category: 'Data', label: 'Open Data Entry Form (Record View)', keywords: 'form record operator', disabled: !canEdit, onRun: () => setShowDataEntryForm(true) },
+        { id: 'find', category: 'Edit', label: 'Find & Replace', shortcut: 'Ctrl+F', keywords: 'search replace', onRun: () => setShowFindReplace(true) },
+        { id: 'ribbon', category: 'View', label: ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Grouped Ribbon', keywords: 'toolbar density layout', onRun: () => handleToggleRibbonMode() },
+        { id: 'autosum', category: 'Formula', label: 'AutoSum Active Range', shortcut: 'Alt+=', keywords: 'sum formula total', disabled: !canEdit, onRun: () => handleAutoSum() },
+        { id: 'chart', category: 'Insert', label: 'Open Chart Builder & Inspector', keywords: 'bar line pie chart', onRun: () => setShowChartBuilder((v) => !v) },
+        { id: 'comments', category: 'Review', label: 'Toggle Cell Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'notes review', onRun: () => setShowCommentsDrawer((v) => !v) }
+    ], [
+        canEdit, canDownload, saveActiveWorkbook, handleExportXlsx, handleExportCsv, updateTab,
+        activeSheetIndex, selectedCell, handleApplyBorders, handleToggleMerge, handleSortColumn,
+        ribbonMode, handleToggleRibbonMode, handleAutoSum
+    ]);
 
     // Restricted Share Login CTA screen
     if (authRequiredPrompt && !isAuthenticated) {
@@ -3312,12 +3801,20 @@ function LabSheetsWorkspaceInner() {
                 isDark={isDark}
                 onToggleTheme={() => setTheme(isDark ? 'light' : 'dark')}
                 title={activeTab?.title || 'Untitled Spreadsheet'}
-                onTitleChange={(nextTitle) => updateTab({ title: nextTitle, isDirty: true })}
+                onTitleChange={(nextTitle) => updateTab({ title: nextTitle })}
+                onCommitRename={handleCommitRename}
                 canEdit={canEdit}
                 canDownload={canDownload}
                 permission={activeTab?.permission || 'edit'}
                 shareToken={activeTab?.shareToken}
                 isDriveFile={Boolean(activeTab?.isDriveFile)}
+                mediaDocId={activeTab?.mediaDocId || null}
+                isDirty={Boolean(activeTab?.isDirty)}
+                autoSaveEnabled={Boolean(activeTab?.autoSaveEnabled)}
+                onToggleAutoSave={handleToggleAutoSave}
+                openRenameSignal={openRenameSignal}
+                onOpenSaveAs={() => setShowSaveAsModal(true)}
+                onOpenCommandPalette={() => setShowCommandPalette(true)}
                 saving={saving}
                 syncStatus={collab.syncStatus}
                 isOnline={collab.isOnline}
@@ -3356,7 +3853,10 @@ function LabSheetsWorkspaceInner() {
                 }}
                 onOpenSchoolData={() => setShowSchoolData(true)}
                 onOpenShare={() => setShowShareModal(true)}
-                onToggleLabIntel={() => setShowLabIntelBar((v) => !v)}
+                onToggleOfficeIntel={() => {
+                    setOfficeIntelMode('quick');
+                    setShowOfficeIntel((v) => !v);
+                }}
                 showChartBuilder={showChartBuilder}
                 onToggleChartBuilder={() => setShowChartBuilder((v) => !v)}
                 onSave={saveActiveWorkbook}
@@ -3380,6 +3880,7 @@ function LabSheetsWorkspaceInner() {
                 autoFilterActive={autoFilterActive}
                 isFullscreen={isFullscreen}
                 densityMode={densityMode}
+                ribbonMode={ribbonMode}
                 zoomLevel={activeTab?.zoomLevel || 100}
                 freezeRows={freezeRows}
                 freezeCols={freezeCols}
@@ -3393,7 +3894,9 @@ function LabSheetsWorkspaceInner() {
                 onTriggerLocalUpload={() => localFileInputRef.current?.click()}
                 onOpenMediaFiles={() => setShowWelcomeHub(true)}
                 onOpenGoogleDrive={() => router.push('/documents?tab=drive')}
-                onSave={saveActiveWorkbook}
+                onSave={() => saveActiveWorkbook()}
+                onRename={() => setOpenRenameSignal((n) => n + 1)}
+                onSaveAs={() => setShowSaveAsModal(true)}
                 onMakeCopy={handleMakeCopy}
                 onOpenRevisions={() => setShowRevisions(true)}
                 onOpenPrintPreview={() => setShowPrintPreview(true)}
@@ -3457,6 +3960,7 @@ function LabSheetsWorkspaceInner() {
                 onToggleAutoFilter={() => setAutoFilterActive((v) => !v)}
                 onSetZoom={(z) => updateTab({ zoomLevel: z })}
                 onSetDensityMode={setDensityMode}
+                onToggleRibbonMode={handleToggleRibbonMode}
                 onSetFreeze={(r, c) => updateTab((tab) => {
                     const next = cloneSheetsShallow(tab.sheets);
                     next[activeSheetIndex].freezeRows = r;
@@ -3586,10 +4090,17 @@ function LabSheetsWorkspaceInner() {
                     depGraphRef.current.rebuildWorkbook(sheets);
                     toast.success('Recalculated workbook');
                 }}
-                onToggleLabIntel={() => setShowLabIntelBar((v) => !v)}
-                onToggleLabIntelSidebar={() => setShowLabIntelSidebar((v) => !v)}
+                onToggleOfficeIntel={() => {
+                    setOfficeIntelMode('quick');
+                    setShowOfficeIntel((v) => !v);
+                }}
+                onToggleOfficeIntelSidebar={() => {
+                    setOfficeIntelMode('chat');
+                    setShowOfficeIntel((v) => !v);
+                }}
                 onToggleChartBuilder={() => setShowChartBuilder((v) => !v)}
                 onToggleCommentsDrawer={() => setShowCommentsDrawer((v) => !v)}
+                onOpenCommandPalette={() => setShowCommandPalette(true)}
             />
 
             {/* 4. Symmetrical Minimal Icon-Only Ribbon (Never Overflows Horizontally) */}
@@ -3607,6 +4118,8 @@ function LabSheetsWorkspaceInner() {
                 freezeRows={freezeRows}
                 freezeCols={freezeCols}
                 hasDocId={Boolean(activeTab?.docId)}
+                ribbonMode={ribbonMode}
+                onToggleRibbonMode={handleToggleRibbonMode}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
                 onToggleFormatPainter={() => {
@@ -3750,18 +4263,24 @@ function LabSheetsWorkspaceInner() {
                         liveEditRef.current.value = val;
                         liveEditRef.current.isEditing = true;
                         formulaPointSpanRef.current = null;
+                        formulaDragAnchorRef.current = null;
+                        formulaPointEndRef.current = null;
                         const nextPos = typeof caretPos === 'number' ? caretPos : String(val || '').length;
                         editCaretPosRef.current = nextPos;
+                        formulaArrowPointEnabledRef.current = isExpectingFormulaRef(val, nextPos);
                         setEditCaretPos(nextPos);
                         setFormulaInput(val);
                         if (editingCell === targetCoord) setLiveEditValue(val);
                     }}
                     onFormulaCaretChange={(pos) => {
-                        if (typeof pos === 'number') {
-                            editCaretPosRef.current = pos;
-                            setEditCaretPos(pos);
-                        }
+                        if (typeof pos !== 'number') return;
+                        editCaretPosRef.current = pos;
+                        setEditCaretPos(pos);
+                        const span = formulaPointSpanRef.current;
+                        if (span && pos >= span.start && pos <= span.end) return;
+                        formulaArrowPointEnabledRef.current = isExpectingFormulaRef(liveEditRef.current.value, pos);
                     }}
+                    onFormulaKeyDown={handleFormulaPointArrowKey}
                     onCommitFormula={(dir) => {
                         const originCoord = formulaPointOriginRef.current?.coord || liveEditRef.current.coord || selectedCell;
                         setIsFormulaBarFocused(false);
@@ -3772,7 +4291,10 @@ function LabSheetsWorkspaceInner() {
                     onCancelFormula={handleCancelInlineEdit}
                     onJumpToTarget={handleJumpToTarget}
                     onAutoSum={handleAutoSum}
-                    onToggleLabIntel={() => setShowLabIntelBar((v) => !v)}
+                    onToggleOfficeIntel={() => {
+                        setOfficeIntelMode('quick');
+                        setShowOfficeIntel((v) => !v);
+                    }}
                 />
             )}
 
@@ -3811,20 +4333,6 @@ function LabSheetsWorkspaceInner() {
                     <span>{new Date().toLocaleDateString()}</span>
                 </div>
             )}
-
-            {/* Inline LabIntel AI Formula Assistant Bar (Cmd/Ctrl+K) */}
-            <InlineLabIntelBar
-                isOpen={showLabIntelBar}
-                onClose={() => setShowLabIntelBar(false)}
-                isDark={isDark}
-                activeCell={selectedCell}
-                sheetContext={labIntelContext}
-                onApplyFormula={(formulaStr) => {
-                    if (!canEdit || !formulaStr) return;
-                    commitCellChanges({ [selectedCell]: { formula: String(formulaStr) } });
-                    setShowLabIntelBar(false);
-                }}
-            />
 
             {/* 6. MAIN CANVAS: Virtualized Spreadsheet Grid + Drawers */}
             <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
@@ -3956,13 +4464,7 @@ function LabSheetsWorkspaceInner() {
                             }}
                             onInspectChart={(chart) => {
                                 setEditingChartId(chart.id);
-                                setChartConfig({
-                                    title: chart.title || 'Chart',
-                                    range: chart.range || 'A1:D5',
-                                    type: chart.type || 'bar',
-                                    palette: chart.palette || 'emerald',
-                                    seriesCols: chart.seriesCols || []
-                                });
+                                setChartConfig(buildNormalizedChartConfig(chart));
                                 setShowChartBuilder(true);
                             }}
                         />
@@ -4010,7 +4512,7 @@ function LabSheetsWorkspaceInner() {
                     selectionRange={selectionRange}
                     chartConfig={chartConfig}
                     setChartConfig={setChartConfig}
-                    availableCols={buildChartData(chartConfig.range, []).seriesKeys}
+                    availableCols={buildChartData(chartConfig.range, [], chartConfig.switchRowCol).seriesKeys}
                     activeSheetCharts={activeSheet?.charts || []}
                     statsSummary={selectionStats}
                     editingChartId={editingChartId}
@@ -4020,8 +4522,8 @@ function LabSheetsWorkspaceInner() {
                             next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).map((ch) => {
                                 if (ch.id !== chartId) return ch;
                                 const updated = { ...ch, ...patch };
-                                if (patch.range !== undefined && patch.seriesCols === undefined) {
-                                    const rebuilt = buildChartData(patch.range, []);
+                                if ((patch.range !== undefined || patch.switchRowCol !== undefined) && patch.seriesCols === undefined) {
+                                    const rebuilt = buildChartData(updated.range, [], Boolean(updated.switchRowCol));
                                     updated.seriesCols = rebuilt.seriesKeys;
                                 }
                                 return updated;
@@ -4032,19 +4534,13 @@ function LabSheetsWorkspaceInner() {
                     onClearEditingChart={() => setEditingChartId(null)}
                     onSelectChartForEdit={(chart) => {
                         setEditingChartId(chart.id);
-                        setChartConfig({
-                            title: chart.title || 'Chart',
-                            range: chart.range || 'A1:D5',
-                            type: chart.type || 'bar',
-                            palette: chart.palette || 'emerald',
-                            seriesCols: chart.seriesCols || []
-                        });
+                        setChartConfig(buildNormalizedChartConfig(chart));
                     }}
                     onPickRangeFromSelection={() => {
                         const nextRange = selectionRange?.start && selectionRange?.end
                             ? (selectionRange.start === selectionRange.end ? selectionRange.start : `${selectionRange.start}:${selectionRange.end}`)
                             : 'A1:D5';
-                        const rebuilt = buildChartData(nextRange, []);
+                        const rebuilt = buildChartData(nextRange, [], Boolean(chartConfig.switchRowCol));
                         setChartConfig((prev) => ({ ...prev, range: nextRange, seriesCols: rebuilt.seriesKeys }));
                         if (editingChartId && canEdit) {
                             updateTab((tab) => {
@@ -4057,7 +4553,7 @@ function LabSheetsWorkspaceInner() {
                         }
                     }}
                     onInsertEmbeddedChart={() => {
-                        const built = buildChartData(chartConfig.range, chartConfig.seriesCols);
+                        const built = buildChartData(chartConfig.range, chartConfig.seriesCols, Boolean(chartConfig.switchRowCol));
                         const newId = `ch_${Date.now()}`;
                         const existingCount = (activeSheet?.charts || []).length;
                         updateTab((tab) => {
@@ -4065,11 +4561,8 @@ function LabSheetsWorkspaceInner() {
                             next[activeSheetIndex].charts = [
                                 ...(next[activeSheetIndex].charts || []),
                                 {
+                                    ...buildNormalizedChartConfig(chartConfig),
                                     id: newId,
-                                    title: chartConfig.title || 'Chart',
-                                    type: chartConfig.type || 'bar',
-                                    palette: chartConfig.palette || 'emerald',
-                                    range: chartConfig.range || 'A1:D5',
                                     seriesCols: built.seriesKeys,
                                     x: 340 + (existingCount % 4) * 28,
                                     y: 48 + (existingCount % 4) * 28,
@@ -4108,18 +4601,18 @@ function LabSheetsWorkspaceInner() {
                     onJumpToCell={navigateToSheetAndCell}
                 />
 
-                <LabIntelSidebar
-                    isOpen={showLabIntelSidebar}
-                    onClose={() => setShowLabIntelSidebar(false)}
+                <OfficeIntelSidebar
+                    isOpen={showOfficeIntel}
+                    onClose={() => setShowOfficeIntel(false)}
                     isDark={isDark}
-                    sheetContext={labIntelContext}
-                    onApplyAction={(action) => {
-                        if (!action || !canEdit) return;
-                        if (action.formula && action.cell) {
-                            commitCellChanges({ [action.cell]: { formula: action.formula } });
-                        } else if (action.cells && typeof action.cells === 'object') {
-                            commitCellChanges(action.cells);
-                        }
+                    initialMode={officeIntelMode}
+                    activeCell={selectedCell}
+                    sheetContext={officeIntelContext}
+                    onApplyAction={handleApplyOfficeIntelAction}
+                    onApplyFormula={(formulaStr) => {
+                        if (!canEdit || !formulaStr) return;
+                        commitCellChanges({ [selectedCell]: { formula: String(formulaStr) } });
+                        focusGridContainer();
                     }}
                 />
             </div>
@@ -4452,6 +4945,133 @@ function LabSheetsWorkspaceInner() {
                 onEnsureSaved={handleEnsureSavedForShare}
                 isDark={isDark}
                 onOpenDriveImport={() => router.push('/documents?tab=drive')}
+            />
+
+            <OfficeSaveAsModal
+                isOpen={showSaveAsModal}
+                isDark={isDark}
+                appType="excel"
+                currentTitle={activeTab?.title || 'Untitled Spreadsheet'}
+                hasDocId={Boolean(activeTab?.docId)}
+                isAuthenticated={isAuthenticated}
+                downloadFormats={EXCEL_SAVE_AS_FORMATS}
+                onSaveCloudCopy={async ({ title: copyTitle, openInNewTab, enableAutoSave }) => {
+                    commitPendingEditIfAny();
+                    const content = {
+                        sheets: cloneSheetsShallow(sheets),
+                        activeSheet: activeSheetIndex,
+                        freezeHeader: freezeRows > 0,
+                        freezeCol: freezeCols > 0,
+                        freezeRows,
+                        freezeCols,
+                        condRules: activeTab?.condRules || [],
+                        namedRanges: activeTab?.namedRanges || {},
+                        headerFooter: activeTab?.headerFooter,
+                        printSettings: activeTab?.printSettings
+                    };
+                    const res = await api.post('/office/documents', {
+                        title: copyTitle,
+                        docType: 'excel',
+                        content
+                    });
+                    if (res.data?.success && res.data.data) {
+                        const saved = res.data.data;
+                        if (openInNewTab) {
+                            openWorkbookInTab({
+                                docId: saved.id,
+                                mediaDocId: null,
+                                title: saved.title || copyTitle,
+                                version: Number(saved.version) || 1,
+                                permission: 'edit',
+                                sheets: cloneSheetsShallow(sheets),
+                                condRules: activeTab?.condRules || [],
+                                namedRanges: activeTab?.namedRanges || {},
+                                freezeRows,
+                                freezeCols,
+                                headerFooter: activeTab?.headerFooter,
+                                printSettings: activeTab?.printSettings,
+                                autoSaveEnabled: Boolean(enableAutoSave),
+                                isDirty: false
+                            }, { replaceCurrentIfStarter: false });
+                        } else {
+                            updateTab({
+                                docId: saved.id,
+                                mediaDocId: null,
+                                title: saved.title || copyTitle,
+                                version: Number(saved.version) || 1,
+                                autoSaveEnabled: Boolean(enableAutoSave),
+                                isDirty: false
+                            });
+                        }
+                        toast.success(`Saved copy "${copyTitle}" to Cloud!`);
+                    }
+                }}
+                onSaveToFolder={async ({ title: copyTitle, subfolderName, folderId }) => {
+                    commitPendingEditIfAny();
+                    const content = {
+                        sheets: cloneSheetsShallow(sheets),
+                        activeSheet: activeSheetIndex,
+                        freezeRows,
+                        freezeCols
+                    };
+                    let fileBase64 = null;
+                    try {
+                        const xlsx = await import('xlsx');
+                        const wb = buildXlsxWorkbookFromSheets(sheets, freezeRows, freezeCols);
+                        fileBase64 = xlsx.write(wb, { bookType: 'xlsx', type: 'base64' });
+                    } catch {
+                        fileBase64 = null;
+                    }
+                    await api.post('/office/documents/save-to-media-files', {
+                        docType: 'excel',
+                        title: copyTitle,
+                        content,
+                        fileBase64,
+                        format: 'xlsx',
+                        subfolderName,
+                        folderId,
+                        createCopy: true
+                    });
+                    toast.success(`Saved "${copyTitle}.xlsx" copy to "${subfolderName}"!`);
+                }}
+                onDownloadCopy={({ format }) => {
+                    if (format === 'csv') handleExportCsv();
+                    else handleExportXlsx();
+                }}
+                onClose={() => setShowSaveAsModal(false)}
+            />
+
+            <OfficeAutoSavePromptModal
+                isOpen={showAutoSavePrompt}
+                isDark={isDark}
+                appType="excel"
+                defaultTitle={activeTab?.title || 'Untitled Spreadsheet'}
+                isAuthenticated={isAuthenticated}
+                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
+                    setShowAutoSavePrompt(false);
+                    await saveActiveWorkbook({
+                        titleOverride: nextTitle,
+                        saveToMediaFolder: destination === 'media',
+                        enableAutoSave: true
+                    });
+                }}
+                onKeepManualSave={() => {
+                    setShowAutoSavePrompt(false);
+                    if (activeTab?.id) {
+                        autoSavePromptedTabsRef.current.add(activeTab.id);
+                        updateTab({ autoSaveEnabled: false }, activeTab.id);
+                    }
+                    toast('Manual Save mode active — use Ctrl+S to save');
+                }}
+                onClose={() => setShowAutoSavePrompt(false)}
+            />
+
+            <OfficeCommandPaletteModal
+                isOpen={showCommandPalette}
+                isDark={isDark}
+                appTitle="LabSheets"
+                commands={excelPaletteCommands}
+                onClose={() => setShowCommandPalette(false)}
             />
         </div>
     );

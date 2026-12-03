@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
     ArrowLeft,
@@ -72,7 +72,17 @@ import {
     Keyboard,
     Upload,
     Indent,
-    Outdent
+    Outdent,
+    Paintbrush,
+    Mic,
+    MicOff,
+    Volume2,
+    VolumeX,
+    Droplets,
+    Eye,
+    ShieldCheck,
+    Copy,
+    Pencil
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import DOMPurify from 'dompurify';
@@ -88,6 +98,11 @@ import OfficeAppWelcomeHub from '@/components/OfficeAppWelcomeHub';
 import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
 import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
 import OfficeShareModal from '@/components/OfficeShareModal';
+import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
+import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
+import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
+import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import OfficeCommentsDrawer from '@/components/OfficeCommentsDrawer';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGUAGES } from '@/lib/i18n';
 import { formatTime } from '@/lib/dateUtils';
@@ -98,6 +113,14 @@ import {
     resolvePageHeaderFooterBands,
     escapeRegExp
 } from '@/lib/officePrintShareUtils';
+
+const WORD_SAVE_AS_FORMATS = [
+    { id: 'docx', label: 'Microsoft Word (.docx)' },
+    { id: 'pdf', label: 'Portable Document (.pdf)' },
+    { id: 'md', label: 'Markdown (.md)' },
+    { id: 'html', label: 'Web Page (.html)' },
+    { id: 'txt', label: 'Plain Text (.txt)' }
+];
 
 function sanitizeWordHtml(rawHtml = '') {
     if (typeof window === 'undefined') return String(rawHtml || '');
@@ -335,7 +358,7 @@ export default function WordEditorPage() {
     const fileUrlParam = searchParams.get('fileUrl');
     const shareTokenParam = searchParams.get('shareToken');
     const titleParam = searchParams.get('title');
-    const { user } = useAuthStore();
+    const { user, isAuthenticated } = useAuthStore();
     const { language: appLanguage, paperSize: appPaperSize } = useLanguageStore();
 
     // Document state
@@ -345,6 +368,29 @@ export default function WordEditorPage() {
     const [docLanguage, setDocLanguage] = useState(appLanguage || 'en');
     const [docDir, setDocDir] = useState(appLanguage === 'ur' ? 'rtl' : 'ltr');
     const [isDriveFile, setIsDriveFile] = useState(Boolean(driveFileIdParam));
+    const [isDirty, setIsDirty] = useState(false);
+    const [autoSaveEnabled, setAutoSaveEnabled] = useState(Boolean(docIdParam));
+    const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
+    const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [openRenameSignal, setOpenRenameSignal] = useState(0);
+    const [ribbonMode, setRibbonMode] = useState(() => (
+        typeof window !== 'undefined' && localStorage.getItem('labrec_word_ribbon_mode') === 'classic'
+            ? 'classic'
+            : 'simplified'
+    ));
+    const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+    const [unresolvedCommentCount, setUnresolvedCommentCount] = useState(0);
+    const [commentAnchorDraft, setCommentAnchorDraft] = useState('');
+    const [zoomLevel, setZoomLevel] = useState(100);
+    const [isReadingView, setIsReadingView] = useState(false);
+    const [isReadingAloud, setIsReadingAloud] = useState(false);
+    const [isDictating, setIsDictating] = useState(false);
+    const [formatPainterStyle, setFormatPainterStyle] = useState(null);
+    const [selectionToolbar, setSelectionToolbar] = useState(null);
+    const [pageColor, setPageColor] = useState('#ffffff');
+    const [watermarkText, setWatermarkText] = useState('');
+    const [showPageDesignModal, setShowPageDesignModal] = useState(false);
     const [showWelcomeHub, setShowWelcomeHub] = useState(!docIdParam && !driveFileIdParam && !fileUrlParam && !shareTokenParam);
 
     // Editor references (declared before tab handlers)
@@ -354,6 +400,10 @@ export default function WordEditorPage() {
     const mediaSyncTimerRef = useRef(null);
     const countsTimerRef = useRef(null);
     const savedSelectionRef = useRef(null);
+    const recognitionRef = useRef(null);
+    const autoSavePromptedRef = useRef(false);
+    const isDirtyRef = useRef(false);
+    isDirtyRef.current = isDirty;
 
     const saveSelectionRange = useCallback(() => {
         if (typeof window === 'undefined' || !editorRef.current) return;
@@ -702,11 +752,13 @@ export default function WordEditorPage() {
             fontFamily,
             docLanguage,
             docDir,
+            pageColor,
+            watermarkText,
             headerFooter,
             printSettings,
             suggestions
         };
-    }, [headerText, footerText, showHeaderFooter, margins, orientation, columnCount, lineSpacing, fontSize, fontFamily, docLanguage, docDir, headerFooter, printSettings, suggestions]);
+    }, [headerText, footerText, showHeaderFooter, margins, orientation, columnCount, lineSpacing, fontSize, fontFamily, docLanguage, docDir, pageColor, watermarkText, headerFooter, printSettings, suggestions]);
 
     const applyLoadedContentState = useCallback((content = {}) => {
         if (!content || typeof content !== 'object') return;
@@ -723,6 +775,8 @@ export default function WordEditorPage() {
         if (content.fontFamily) setFontFamily(String(content.fontFamily));
         if (content.docLanguage) setDocLanguage(String(content.docLanguage));
         if (content.docDir === 'rtl' || content.docDir === 'ltr') setDocDir(content.docDir);
+        if (content.pageColor) setPageColor(String(content.pageColor));
+        if (content.watermarkText !== undefined) setWatermarkText(String(content.watermarkText || ''));
         if (Array.isArray(content.suggestions)) setSuggestions(content.suggestions);
 
         if (editorRef.current) {
@@ -806,17 +860,35 @@ export default function WordEditorPage() {
         setCharCount(text.length);
     };
 
-    const ensureDocumentId = useCallback(async (overrideTitle) => {
+    const ensureDocumentId = useCallback(async (overrideTitle, { saveToMediaFolder = false } = {}) => {
         if (docId) return docId;
         const payload = buildWordPayload();
+        const effectiveTitle = String(overrideTitle || title || 'Untitled Document').trim();
         const res = await api.post('/office/documents', {
-            title: overrideTitle || title || 'Untitled Document',
+            title: effectiveTitle,
             docType: 'word',
             content: payload
         });
         const newId = res.data?.data?.id || null;
         if (newId) {
             setDocId(newId);
+            setTitle(effectiveTitle);
+            setAutoSaveEnabled(true);
+            setIsDirty(false);
+            if (saveToMediaFolder) {
+                try {
+                    const mRes = await api.post('/office/documents/save-to-media-files', {
+                        officeDocId: newId,
+                        docType: 'word',
+                        format: 'docx',
+                        title: effectiveTitle,
+                        content: payload
+                    });
+                    if (mRes.data?.data?.mediaDocId) {
+                        setMediaDocId(mRes.data.data.mediaDocId);
+                    }
+                } catch {}
+            }
             if (typeof window !== 'undefined') {
                 const url = new URL(window.location.href);
                 url.searchParams.set('id', newId);
@@ -826,11 +898,29 @@ export default function WordEditorPage() {
         return newId;
     }, [docId, title, buildWordPayload]);
 
-    // Auto-save debounced (auto-creates draft document if needed; decouples heavy .docx regeneration)
+    // Auto-save debounced (respects AutoSave ON/OFF and Pre-AutoSave prompt for unnamed drafts)
     const triggerAutoSave = useCallback((overrideSuggestions = null) => {
         if (isInitialLoading) return;
-        setSaveStatus('saving');
+        setIsDirty(true);
 
+        if (!autoSaveEnabled) {
+            setSaveStatus('dirty');
+            return;
+        }
+
+        if (!docId) {
+            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+            if (!skipPrompt) {
+                if (!autoSavePromptedRef.current) {
+                    autoSavePromptedRef.current = true;
+                    setShowAutoSavePrompt(true);
+                }
+                setSaveStatus('dirty');
+                return;
+            }
+        }
+
+        setSaveStatus('saving');
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
         autoSaveTimerRef.current = setTimeout(async () => {
@@ -855,6 +945,7 @@ export default function WordEditorPage() {
                 } else {
                     await api.put(`/office/documents/${activeDocId}`, {
                         title,
+                        mediaDocId: mediaDocId || undefined,
                         content: payload
                     });
                 }
@@ -875,32 +966,112 @@ export default function WordEditorPage() {
                 }
 
                 setSaveStatus('saved');
+                setIsDirty(false);
                 setLastSavedTime(new Date());
             } catch (err) {
                 console.error('Auto-save failed:', err);
                 setSaveStatus('offline');
             }
         }, 1200);
-    }, [docId, mediaDocId, title, buildWordPayload, isInitialLoading]);
+    }, [docId, mediaDocId, title, buildWordPayload, isInitialLoading, autoSaveEnabled]);
 
-    const handleForceSaveWord = useCallback(async () => {
+    const handleForceSaveWord = useCallback(async ({ overrideTitle = null, saveToMediaFolder = false, enableAutoSaveAfter = null } = {}) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         try {
             setSaveStatus('saving');
-            const activeId = await ensureDocumentId();
+            const effectiveTitle = String(overrideTitle || title || 'Untitled Document').trim();
+            const activeId = await ensureDocumentId(effectiveTitle, { saveToMediaFolder });
             const payload = buildWordPayload();
             if (activeId) {
-                await api.put(`/office/documents/${activeId}`, { title, content: payload });
+                await api.put(`/office/documents/${activeId}`, {
+                    title: effectiveTitle,
+                    mediaDocId: mediaDocId || undefined,
+                    content: payload
+                });
             }
+            if (enableAutoSaveAfter !== null) setAutoSaveEnabled(Boolean(enableAutoSaveAfter));
+            setTitle(effectiveTitle);
+            setIsDirty(false);
             setSaveStatus('saved');
             setLastSavedTime(new Date());
             toast.success('Document saved to Cloud');
+            return activeId;
         } catch (err) {
             console.error('Manual save failed:', err);
             setSaveStatus('offline');
             toast.error('Failed to save document');
+            return null;
         }
-    }, [title, buildWordPayload, ensureDocumentId]);
+    }, [title, mediaDocId, buildWordPayload, ensureDocumentId]);
+
+    const handleCommitRenameWord = useCallback(async (nextTitle) => {
+        const cleanTitle = String(nextTitle || '').trim() || 'Untitled Document';
+        const changed = cleanTitle !== title;
+        setTitle(cleanTitle);
+        setHeaderFooter((prev) => normalizeHeaderFooterConfig(prev, cleanTitle));
+        if (!docId) {
+            if (changed) setIsDirty(true);
+            return;
+        }
+        try {
+            await api.put(`/office/documents/${docId}`, {
+                title: cleanTitle,
+                mediaDocId: mediaDocId || undefined
+            });
+            setSaveStatus('saved');
+            if (changed) toast.success(`Renamed to "${cleanTitle}"`);
+        } catch (err) {
+            console.error('Failed to rename Word document:', err);
+            toast.error('Could not rename cloud document');
+        }
+    }, [docId, mediaDocId, title]);
+
+    const handleToggleAutoSaveWord = useCallback((nextEnabled) => {
+        if (!nextEnabled) {
+            setAutoSaveEnabled(false);
+            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+            toast('AutoSave turned off — press Ctrl+S to save manually');
+            return;
+        }
+        if (!isAuthenticated) {
+            toast.error('Sign in to enable Cloud AutoSave');
+            return;
+        }
+        if (docId) {
+            setAutoSaveEnabled(true);
+            if (isDirty) handleForceSaveWord({ enableAutoSaveAfter: true });
+            toast.success('AutoSave enabled');
+            return;
+        }
+        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
+        if (skipPrompt) {
+            setAutoSaveEnabled(true);
+            handleForceSaveWord({ enableAutoSaveAfter: true });
+        } else {
+            setShowAutoSavePrompt(true);
+        }
+    }, [isAuthenticated, docId, isDirty, handleForceSaveWord]);
+
+    const handleToggleRibbonModeWord = useCallback(() => {
+        setRibbonMode((prev) => {
+            const next = prev === 'classic' ? 'simplified' : 'classic';
+            if (typeof window !== 'undefined') {
+                try { localStorage.setItem('labrec_word_ribbon_mode', next); } catch {}
+            }
+            return next;
+        });
+    }, []);
+
+    useEffect(() => {
+        const onBeforeUnload = (e) => {
+            if (isDirtyRef.current && (!autoSaveEnabled || !docId)) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        };
+        window.addEventListener('beforeunload', onBeforeUnload);
+        return () => window.removeEventListener('beforeunload', onBeforeUnload);
+    }, [autoSaveEnabled, docId]);
 
     const handleEnsureSavedWord = useCallback(async ({ saveToMedia = false } = {}) => {
         const activeId = await ensureDocumentId();
@@ -1074,6 +1245,8 @@ export default function WordEditorPage() {
                     if (d) {
                         setTitle(d.title || 'Untitled Document');
                         setDocId(d.id);
+                        setAutoSaveEnabled(true);
+                        setIsDirty(false);
                         if (d.metadata?.documentId) setMediaDocId(d.metadata.documentId);
                         if (d.current_content) {
                             applyLoadedContentState(d.current_content);
@@ -1210,6 +1383,8 @@ export default function WordEditorPage() {
                     const d = res.data?.data;
                     if (d) {
                         setDocId(d.id);
+                        setAutoSaveEnabled(true);
+                        setIsDirty(false);
                         setMediaDocId(d.metadata?.documentId || null);
                         setTitle(d.title || fileItem.name);
                         applyLoadedContentState(d.current_content || {});
@@ -1424,11 +1599,210 @@ export default function WordEditorPage() {
         toast.success('Page break inserted (Cmd/Ctrl+Enter)');
     }, [restoreSelectionRange, handleEditorInput]);
 
+    // Format Painter (capture & apply inline styles)
+    const handleToggleFormatPainter = useCallback((sticky = false) => {
+        if (formatPainterStyle) {
+            setFormatPainterStyle(null);
+            return;
+        }
+        if (typeof window === 'undefined') return;
+        const sel = window.getSelection();
+        let node = sel?.anchorNode;
+        if (node && node.nodeType === 3) node = node.parentElement;
+        if (!node || !editorRef.current?.contains(node)) {
+            toast('Place cursor inside styled text first, then click Format Painter');
+            return;
+        }
+        const cs = window.getComputedStyle(node);
+        setFormatPainterStyle({
+            bold: Number(cs.fontWeight) >= 600 || cs.fontWeight === 'bold',
+            italic: cs.fontStyle === 'italic',
+            underline: String(cs.textDecorationLine || '').includes('underline'),
+            strike: String(cs.textDecorationLine || '').includes('line-through'),
+            color: cs.color,
+            fontFamily: cs.fontFamily?.split(',')[0]?.replace(/['"]/g, '') || 'Inter',
+            fontSize: cs.fontSize,
+            sticky
+        });
+        toast.success(sticky ? 'Format Painter locked — drag/select text to paint' : 'Format Painter copied style — select text to apply');
+    }, [formatPainterStyle]);
+
+    // Voice Dictation (SpeechRecognition)
+    const handleToggleDictation = useCallback(() => {
+        if (typeof window === 'undefined') return;
+        if (isDictating && recognitionRef.current) {
+            try { recognitionRef.current.stop(); } catch {}
+            recognitionRef.current = null;
+            setIsDictating(false);
+            toast('Dictation stopped');
+            return;
+        }
+        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRec) {
+            toast.error('Voice dictation is not supported in this browser');
+            return;
+        }
+        try {
+            const rec = new SpeechRec();
+            rec.continuous = true;
+            rec.interimResults = false;
+            rec.lang = docLanguage === 'hi' ? 'hi-IN' : docLanguage === 'ur' ? 'ur-PK' : `${docLanguage}-${docLanguage.toUpperCase()}`;
+            rec.onresult = (event) => {
+                let transcript = '';
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    if (event.results[i].isFinal) {
+                        transcript += `${event.results[i][0].transcript} `;
+                    }
+                }
+                const clean = transcript.trim();
+                if (clean && editorRef.current) {
+                    editorRef.current.focus();
+                    document.execCommand('insertText', false, `${clean} `);
+                    handleEditorInput();
+                }
+            };
+            rec.onerror = () => {
+                setIsDictating(false);
+                recognitionRef.current = null;
+            };
+            rec.onend = () => {
+                setIsDictating(false);
+                recognitionRef.current = null;
+            };
+            recognitionRef.current = rec;
+            rec.start();
+            setIsDictating(true);
+            toast.success('Dictation active — speak now');
+        } catch {
+            toast.error('Could not start microphone dictation');
+        }
+    }, [isDictating, docLanguage, handleEditorInput]);
+
+    // Read Aloud (SpeechSynthesis)
+    const handleToggleReadAloud = useCallback(() => {
+        if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+            toast.error('Read Aloud is not supported in this browser');
+            return;
+        }
+        if (isReadingAloud) {
+            window.speechSynthesis.cancel();
+            setIsReadingAloud(false);
+            return;
+        }
+        const selText = window.getSelection()?.toString()?.trim();
+        const text = selText || editorRef.current?.innerText?.trim() || '';
+        if (!text) {
+            toast('Nothing to read aloud yet');
+            return;
+        }
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text.slice(0, 6000));
+        utter.lang = docLanguage || 'en';
+        utter.onend = () => setIsReadingAloud(false);
+        utter.onerror = () => setIsReadingAloud(false);
+        setIsReadingAloud(true);
+        window.speechSynthesis.speak(utter);
+    }, [isReadingAloud, docLanguage]);
+
+    useEffect(() => () => {
+        if (recognitionRef.current) {
+            try { recognitionRef.current.stop(); } catch {}
+        }
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+            try { window.speechSynthesis.cancel(); } catch {}
+        }
+    }, []);
+
+    // Selection Floating Mini-Toolbar + Format Painter applier
+    const updateSelectionOverlay = useCallback(() => {
+        if (typeof window === 'undefined' || !editorRef.current || isReadingView) {
+            setSelectionToolbar(null);
+            return;
+        }
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+            setSelectionToolbar(null);
+            return;
+        }
+        const range = sel.getRangeAt(0);
+        if (!editorRef.current.contains(range.commonAncestorContainer)) {
+            setSelectionToolbar(null);
+            return;
+        }
+        const txt = sel.toString().trim();
+        if (!txt) {
+            setSelectionToolbar(null);
+            return;
+        }
+
+        // If Format Painter is armed, paint style cleanly onto selection
+        if (formatPainterStyle) {
+            const safeSpan = document.createElement('span');
+            safeSpan.style.fontFamily = formatPainterStyle.fontFamily || 'inherit';
+            safeSpan.style.fontSize = formatPainterStyle.fontSize || 'inherit';
+            safeSpan.style.color = formatPainterStyle.color || 'inherit';
+            if (formatPainterStyle.bold) safeSpan.style.fontWeight = '700';
+            if (formatPainterStyle.italic) safeSpan.style.fontStyle = 'italic';
+            const dec = [];
+            if (formatPainterStyle.underline) dec.push('underline');
+            if (formatPainterStyle.strike) dec.push('line-through');
+            if (dec.length) safeSpan.style.textDecoration = dec.join(' ');
+            safeSpan.textContent = sel.toString();
+            range.deleteContents();
+            range.insertNode(safeSpan);
+            handleEditorInput();
+            if (!formatPainterStyle.sticky) setFormatPainterStyle(null);
+            setSelectionToolbar(null);
+            return;
+        }
+
+        const rect = range.getBoundingClientRect();
+        if (rect && rect.width > 0) {
+            setSelectionToolbar({
+                x: Math.max(180, Math.min(window.innerWidth - 180, rect.left + rect.width / 2)),
+                y: rect.top > 72 ? rect.top - 48 : rect.bottom + 8,
+                text: txt
+            });
+        }
+    }, [isReadingView, formatPainterStyle, handleEditorInput]);
+
+    const handleRunProofingCheck = useCallback(() => {
+        const text = editorRef.current?.innerText || '';
+        const unresolvedVars = (text.match(/\{\{[^}]+\}\}/g) || []).length;
+        const imgs = editorRef.current?.querySelectorAll('img') || [];
+        const missingAlt = Array.from(imgs).filter((im) => !im.getAttribute('alt')).length;
+        if (unresolvedVars === 0 && missingAlt === 0) {
+            toast.success(`Proofing complete: ${wordCount} words checked, 0 issues found!`);
+        } else {
+            toast(`Proofing check: ${unresolvedVars} unfilled placeholder(s), ${missingAlt} image(s) missing alt text`, { icon: '⚠️' });
+        }
+    }, [wordCount]);
+
     // Comprehensive Word 2007 Keydown Handler (tables Tab navigation, formatting, dialogs)
     const handleEditorKeyDown = (e) => {
         const isMod = e.metaKey || e.ctrlKey;
         const lower = e.key.toLowerCase();
 
+        if (e.altKey && !isMod && lower === 'q') {
+            e.preventDefault();
+            setShowCommandPalette((v) => !v);
+            return;
+        }
+        if (isMod && e.shiftKey && lower === 's') {
+            e.preventDefault();
+            setShowSaveAsModal(true);
+            return;
+        }
+        if (isMod && e.shiftKey && lower === 'd') {
+            e.preventDefault();
+            handleToggleDictation();
+            return;
+        }
+        if (isMod && e.altKey && lower === 'm') {
+            e.preventDefault();
+            setShowCommentsDrawer(true);
+            return;
+        }
         if (isMod && e.key === 'Enter') {
             e.preventDefault();
             handleInsertPageBreak();
@@ -1522,6 +1896,26 @@ export default function WordEditorPage() {
         const activeTag = document.activeElement?.tagName;
         const inForm = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
 
+        if (e.altKey && !isMod && lower === 'q') {
+            e.preventDefault();
+            setShowCommandPalette((v) => !v);
+            return;
+        }
+        if (isMod && e.shiftKey && lower === 's') {
+            e.preventDefault();
+            setShowSaveAsModal(true);
+            return;
+        }
+        if (isMod && e.shiftKey && lower === 'd') {
+            e.preventDefault();
+            handleToggleDictation();
+            return;
+        }
+        if (isMod && e.altKey && lower === 'm') {
+            e.preventDefault();
+            setShowCommentsDrawer(true);
+            return;
+        }
         if (isMod && lower === 's') {
             e.preventDefault();
             handleForceSaveWord();
@@ -1755,7 +2149,7 @@ export default function WordEditorPage() {
     };
 
     // Export Document (flushes current editor content, printSettings, & headerFooter before exporting)
-    const handleExport = async (format, overridePrintSettings = null) => {
+    const handleExport = useCallback(async (format, overridePrintSettings = null) => {
         try {
             if (format === 'pdf') setExportingPdf(true);
             toast.loading(`Generating ${format.toUpperCase()} export...`, { id: 'export-toast' });
@@ -1795,7 +2189,30 @@ export default function WordEditorPage() {
         } finally {
             setExportingPdf(false);
         }
-    };
+    }, [ensureDocumentId, buildWordPayload, title, printSettings, headerFooter]);
+
+    const wordPaletteCommands = useMemo(() => [
+        { id: 'save', category: 'File', label: 'Save Document', shortcut: 'Ctrl+S', keywords: 'save cloud', onRun: () => handleForceSaveWord() },
+        { id: 'rename', category: 'File', label: 'Rename Document', keywords: 'rename title', onRun: () => setOpenRenameSignal((n) => n + 1) },
+        { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy folder download', onRun: () => setShowSaveAsModal(true) },
+        { id: 'export-pdf', category: 'File', label: 'Export to PDF (.pdf)', keywords: 'pdf download', onRun: () => handleExport('pdf') },
+        { id: 'export-docx', category: 'File', label: 'Export to Word (.docx)', keywords: 'word download', onRun: () => handleExport('docx') },
+        { id: 'print', category: 'File', label: 'Print Preview & Page Setup', shortcut: 'Ctrl+P', keywords: 'print margins header footer', onRun: () => setShowPrintPreview(true) },
+        { id: 'find', category: 'Edit', label: 'Find & Replace', shortcut: 'Ctrl+F', keywords: 'search replace', onRun: () => setShowFindReplace(true) },
+        { id: 'painter', category: 'Home', label: 'Toggle Format Painter', keywords: 'copy style brush', onRun: () => handleToggleFormatPainter(false) },
+        { id: 'dictate', category: 'Home', label: isDictating ? 'Stop Voice Dictation' : 'Start Voice Dictation', shortcut: 'Ctrl+Shift+D', keywords: 'mic voice speech', onRun: () => handleToggleDictation() },
+        { id: 'read-aloud', category: 'View', label: isReadingAloud ? 'Stop Read Aloud' : 'Read Aloud (Immersive Reader)', keywords: 'tts audio listen', onRun: () => handleToggleReadAloud() },
+        { id: 'reading-mode', category: 'View', label: isReadingView ? 'Exit Focus / Reading View' : 'Enter Focus / Reading View', keywords: 'focus mode clean view', onRun: () => setIsReadingView((v) => !v) },
+        { id: 'comments', category: 'Review', label: 'Toggle Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'comment discussion thread', onRun: () => setShowCommentsDrawer((v) => !v) },
+        { id: 'watermark', category: 'Layout', label: 'Page Background Color & Watermark', keywords: 'color tint watermark background', onRun: () => setShowPageDesignModal(true) },
+        { id: 'outline', category: 'View', label: 'Toggle Document Outline', keywords: 'toc headings navigation', onRun: () => { setShowOutline((v) => !v); updateOutline(); } },
+        { id: 'ribbon', category: 'View', label: ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Ribbon', keywords: 'ribbon toolbar layout', onRun: () => handleToggleRibbonModeWord() },
+        { id: 'history', category: 'Review', label: 'Open Version History', keywords: 'revisions restore', onRun: () => setShowHistory(true) }
+    ], [
+        handleForceSaveWord, handleExport, handleToggleFormatPainter, handleToggleDictation,
+        isDictating, handleToggleReadAloud, isReadingAloud, isReadingView, updateOutline,
+        ribbonMode, handleToggleRibbonModeWord
+    ]);
 
     // AI Academic Copilot
     const handleGenerateCopilot = async () => {
@@ -2001,37 +2418,32 @@ export default function WordEditorPage() {
                             onOpenOfficeDoc={handleOpenOfficeDoc}
                         />
                         <div className={`h-4 w-px ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
-                        <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-500 flex items-center justify-center font-bold text-xs" title="LabDocs Word Processor">
+                        <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-500 flex items-center justify-center font-bold text-xs shrink-0" title="LabDocs Word Processor">
                                 <FileText size={15} />
                             </div>
-                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-500/10 border border-blue-500/30 text-blue-600 dark:text-blue-300 hidden md:inline">
+                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-500/10 border border-blue-500/30 text-blue-600 dark:text-blue-300 hidden md:inline shrink-0">
                                 LabDocs
                             </span>
-                            <input
-                                type="text"
-                                value={title}
-                                onChange={(e) => {
-                                    setTitle(e.target.value);
-                                    triggerAutoSave();
-                                }}
-                                onBlur={async () => {
-                                    if (docId) {
-                                        try {
-                                            await api.put(`/office/documents/${docId}`, { title });
-                                            setSaveStatus('saved');
-                                        } catch (e) {
-                                            console.error('Failed to update title on blur:', e);
-                                        }
-                                    }
-                                }}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') e.target.blur();
-                                }}
-                                className={`bg-transparent border border-transparent rounded px-2 py-0.5 text-xs sm:text-sm font-bold focus:outline-none transition ${
-                                    isDark ? 'hover:bg-slate-900 focus:bg-slate-900 focus:border-slate-700 text-white' : 'hover:bg-slate-100 focus:bg-slate-100 focus:border-slate-300 text-slate-900'
-                                }`}
-                                title="Click to rename document"
+                            <OfficeTitleBarControl
+                                isDark={isDark}
+                                title={title}
+                                defaultTitle="Untitled Document"
+                                canEdit
+                                hasDocId={Boolean(docId)}
+                                isDriveFile={isDriveFile}
+                                mediaDocId={mediaDocId}
+                                isDirty={isDirty}
+                                saving={saveStatus === 'saving'}
+                                syncStatus={saveStatus}
+                                isOnline={saveStatus !== 'offline'}
+                                autoSaveEnabled={autoSaveEnabled}
+                                openRenameSignal={openRenameSignal}
+                                onTitleDraftChange={(val) => setTitle(val)}
+                                onCommitRename={handleCommitRenameWord}
+                                onToggleAutoSave={handleToggleAutoSaveWord}
+                                onOpenSaveAs={() => setShowSaveAsModal(true)}
+                                onOpenVersionHistory={() => setShowHistory(true)}
                             />
                             {isDriveFile && (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-[10px] font-semibold whitespace-nowrap">
@@ -2043,37 +2455,39 @@ export default function WordEditorPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                        {/* Auto-save Status Badge */}
-                        <div className="flex items-center gap-1.5 text-xs text-slate-400 mr-1">
-                            {saveStatus === 'saving' && (
-                                <>
-                                    <RefreshCw size={13} className="text-amber-400 animate-spin" />
-                                    <span className="hidden sm:inline">Saving...</span>
-                                </>
-                            )}
-                            {saveStatus === 'saved' && (
-                                <>
-                                    <Cloud size={14} className="text-emerald-500" />
-                                    <span className="hidden sm:inline text-slate-400">{lastSavedTime ? 'Saved' : 'Cloud Ready'}</span>
-                                </>
-                            )}
-                            {saveStatus === 'offline' && (
-                                <>
-                                    <CloudOff size={14} className="text-rose-500" />
-                                    <span className="hidden sm:inline text-rose-500">Offline</span>
-                                </>
-                            )}
-                        </div>
+                        {/* Tell Me Command Search + Save Button */}
+                        <button
+                            type="button"
+                            onClick={() => setShowCommandPalette(true)}
+                            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition ${
+                                isDark ? 'bg-slate-900 border-slate-700 hover:bg-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-600'
+                            }`}
+                            title="Tell Me what you want to do (Alt+Q)"
+                        >
+                            <Search size={12} className="text-blue-500" />
+                            <span className="hidden xl:inline">Tell Me</span>
+                            <span className="text-[10px] font-mono opacity-60">Alt+Q</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleForceSaveWord()}
+                            disabled={saveStatus === 'saving'}
+                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                            title="Save document to Cloud (Ctrl+S)"
+                        >
+                            <Save size={13} />
+                            <span className="hidden sm:inline">{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
+                        </button>
 
                         {/* School Automation Buttons */}
                         <button
                             type="button"
                             onClick={() => setShowCopilotModal(true)}
                             className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition"
-                            title="AI Academic Copilot (Draft lesson plans, question papers, circulars)"
+                            title="OfficeIntel AI Assistant (Draft lesson plans, question papers, circulars)"
                         >
                             <Wand2 size={13} />
-                            <span className="hidden xl:inline">AI Copilot</span>
+                            <span className="hidden xl:inline">OfficeIntel</span>
                         </button>
                         <button
                             type="button"
@@ -2219,6 +2633,26 @@ export default function WordEditorPage() {
                             )}
                         </div>
 
+                        {/* Comments Drawer Button */}
+                        <button
+                            type="button"
+                            onClick={() => setShowCommentsDrawer((v) => !v)}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                                showCommentsDrawer
+                                    ? 'bg-emerald-600 text-white'
+                                    : isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700' : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300'
+                            }`}
+                            title="Threaded Comments (Ctrl+Alt+M)"
+                        >
+                            <MessageSquare size={13} className={showCommentsDrawer ? 'text-white' : 'text-emerald-500'} />
+                            <span className="hidden md:inline">Comments</span>
+                            {unresolvedCommentCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-500 text-white font-bold leading-none">
+                                    {unresolvedCommentCount}
+                                </span>
+                            )}
+                        </button>
+
                         {/* Version History Button */}
                         <button
                             type="button"
@@ -2282,6 +2716,17 @@ export default function WordEditorPage() {
                             }`}>
                                 <button onClick={() => { createFreshWordDoc('Untitled Document', '<h1>Untitled Document</h1><p>Start writing here...</p>'); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Plus size={13} /> New Blank Document
+                                </button>
+                                <button onClick={() => { handleForceSaveWord(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Save size={13} className="text-blue-500" /> Save Document</span>
+                                    <span className="text-[10px] text-slate-400 font-mono">Ctrl+S</span>
+                                </button>
+                                <button onClick={() => { setOpenRenameSignal((n) => n + 1); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <Pencil size={13} /> Rename Document...
+                                </button>
+                                <button onClick={() => { setShowSaveAsModal(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Copy size={13} className="text-emerald-500" /> Save As / Save a Copy...</span>
+                                    <span className="text-[10px] text-slate-400 font-mono">Ctrl+Shift+S</span>
                                 </button>
                                 <button onClick={() => { handleSaveToOfficeMediaFiles(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 text-rose-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-rose-50'}`}>
                                     <Save size={13} /> Save to Office Media Files
@@ -2447,6 +2892,17 @@ export default function WordEditorPage() {
                                 <button onClick={() => { setShowHeaderFooterModal(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <LayoutTemplate size={12} className="text-blue-500" /> Header/Footer All Options...
                                 </button>
+                                <button onClick={() => { setShowPageDesignModal(true); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <Droplets size={12} className="text-sky-500" /> Page Color &amp; Watermark...
+                                </button>
+                                <button onClick={() => { setIsReadingView((v) => !v); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span className="flex items-center gap-2"><Eye size={12} className="text-emerald-500" /> Focus / Reading View</span>
+                                    <span className="text-[10px] text-blue-500 font-semibold">{isReadingView ? 'ON' : 'OFF'}</span>
+                                </button>
+                                <button onClick={() => { handleToggleRibbonModeWord(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
+                                    <span>Ribbon Style</span>
+                                    <span className="text-[10px] text-blue-500 font-semibold uppercase">{ribbonMode}</span>
+                                </button>
                                 <div className={`h-px my-1 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
                                 <div className="px-3 py-1 text-[10px] font-bold uppercase text-slate-400">
                                     {t('language.writingDirection', { ns: 'office', defaultValue: 'Writing Direction' })}
@@ -2539,10 +2995,11 @@ export default function WordEditorPage() {
                 </div>
 
                 {/* Lower Action Formatting Ribbon */}
-                <div className={`px-4 py-2 flex items-center gap-1 overflow-x-auto hide-scrollbar text-xs ${
+                {!isReadingView && (
+                <div className={`px-4 ${ribbonMode === 'classic' ? 'py-2.5' : 'py-1.5'} flex items-center gap-1 overflow-x-auto hide-scrollbar text-xs ${
                     isDark ? 'bg-slate-900/90 text-slate-300' : 'bg-slate-50/90 text-slate-700'
                 }`}>
-                    {/* Undo / Redo */}
+                    {/* Undo / Redo & Format Painter */}
                     <button
                         type="button"
                         onClick={() => execCmd('undo')}
@@ -2558,6 +3015,19 @@ export default function WordEditorPage() {
                         title="Redo (Ctrl+Y)"
                     >
                         <Redo2 size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleToggleFormatPainter(false)}
+                        onDoubleClick={() => handleToggleFormatPainter(true)}
+                        className={`p-1.5 rounded transition ${
+                            formatPainterStyle
+                                ? 'bg-amber-500 text-slate-950 font-bold'
+                                : isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-200'
+                        }`}
+                        title="Format Painter (Click once to copy style; double-click to lock)"
+                    >
+                        <Paintbrush size={14} />
                     </button>
 
                     <div className={`h-4 w-px mx-1 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
@@ -3009,7 +3479,73 @@ export default function WordEditorPage() {
                             3 Col
                         </button>
                     </div>
+
+                    <div className={`h-4 w-px mx-1 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
+
+                    {/* Voice Dictate, Read Aloud, Page Design & Ribbon Switcher */}
+                    <button
+                        type="button"
+                        onClick={handleToggleDictation}
+                        className={`px-2 py-1 rounded flex items-center gap-1 transition shrink-0 ${
+                            isDictating
+                                ? 'bg-rose-600 text-white font-semibold animate-pulse'
+                                : isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-200'
+                        }`}
+                        title="Voice Dictate (Ctrl+Shift+D)"
+                    >
+                        {isDictating ? <MicOff size={13} /> : <Mic size={13} className="text-rose-500" />}
+                        <span className="hidden lg:inline">{isDictating ? 'Listening' : 'Dictate'}</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleToggleReadAloud}
+                        className={`px-2 py-1 rounded flex items-center gap-1 transition shrink-0 ${
+                            isReadingAloud
+                                ? 'bg-indigo-600 text-white font-semibold'
+                                : isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-200'
+                        }`}
+                        title="Immersive Read Aloud"
+                    >
+                        {isReadingAloud ? <VolumeX size={13} /> : <Volume2 size={13} className="text-indigo-500" />}
+                        <span className="hidden lg:inline">{isReadingAloud ? 'Stop' : 'Read Aloud'}</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setShowPageDesignModal(true)}
+                        className={`px-2 py-1 rounded flex items-center gap-1 transition shrink-0 ${
+                            watermarkText || pageColor !== '#ffffff'
+                                ? 'text-sky-500 font-semibold'
+                                : isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-200'
+                        }`}
+                        title="Page Color & Watermark"
+                    >
+                        <Droplets size={13} className="text-sky-500" />
+                        <span className="hidden xl:inline">Watermark</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setIsReadingView(true)}
+                        className={`px-2 py-1 rounded flex items-center gap-1 transition shrink-0 ${isDark ? 'text-slate-200 hover:bg-slate-800' : 'text-slate-700 hover:bg-slate-200'}`}
+                        title="Focus / Reading View"
+                    >
+                        <Eye size={13} className="text-emerald-500" />
+                        <span className="hidden xl:inline">Focus</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleToggleRibbonModeWord}
+                        title={ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Ribbon'}
+                        className={`ml-auto px-2 py-1 rounded border text-[10px] font-semibold flex items-center gap-1 shrink-0 transition ${
+                            ribbonMode === 'classic'
+                                ? 'border-blue-500/40 bg-blue-500/10 text-blue-500'
+                                : isDark ? 'border-slate-800 text-slate-400 hover:bg-slate-800' : 'border-slate-300 text-slate-600 hover:bg-slate-200'
+                        }`}
+                    >
+                        <ChevronDown size={11} className={ribbonMode === 'classic' ? 'rotate-180 transition-transform' : 'transition-transform'} />
+                        <span>{ribbonMode === 'classic' ? 'Classic' : 'Simplified'}</span>
+                    </button>
                 </div>
+                )}
             </header>
 
             {/* Multi-Document Office Tab Bar */}
@@ -3070,20 +3606,106 @@ export default function WordEditorPage() {
                 {/* Document Canvas Workspace */}
                 <main
                     ref={workspaceScrollRef}
-                    onScroll={computePagination}
-                    className={`flex-1 overflow-y-auto p-4 sm:p-8 flex justify-center ${
+                    onScroll={() => {
+                        computePagination();
+                        setSelectionToolbar(null);
+                    }}
+                    className={`flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center relative ${
                         isDark ? 'bg-slate-950/90' : 'bg-slate-200/70'
                     }`}
                 >
+                    {isReadingView && (
+                        <div className={`print:hidden sticky top-2 z-30 mb-4 px-4 py-1.5 rounded-full border shadow-xl flex items-center gap-3 text-xs backdrop-blur-md ${
+                            isDark ? 'bg-slate-900/95 border-slate-700 text-slate-100' : 'bg-white/95 border-slate-300 text-slate-800'
+                        }`}>
+                            <span className="font-bold flex items-center gap-1.5 text-emerald-500">
+                                <Eye size={13} /> Reading View
+                            </span>
+                            <button
+                                type="button"
+                                onClick={handleToggleReadAloud}
+                                className="px-2 py-0.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center gap-1"
+                            >
+                                {isReadingAloud ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                                {isReadingAloud ? 'Stop Reading' : 'Read Aloud'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setIsReadingView(false)}
+                                className="px-2.5 py-0.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+                            >
+                                Exit Reading View
+                            </button>
+                        </div>
+                    )}
+
+                    {/* Floating Selection Mini-Toolbar */}
+                    {selectionToolbar && (
+                        <div
+                            style={{ left: `${selectionToolbar.x}px`, top: `${selectionToolbar.y}px` }}
+                            onMouseDown={(e) => e.preventDefault()}
+                            className={`print:hidden fixed -translate-x-1/2 z-50 px-2 py-1 rounded-xl border shadow-2xl flex items-center gap-0.5 text-xs ${
+                                isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+                            }`}
+                        >
+                            <button type="button" onClick={() => execCmd('bold')} title="Bold" className="p-1.5 rounded hover:bg-blue-500/15"><Bold size={13} /></button>
+                            <button type="button" onClick={() => execCmd('italic')} title="Italic" className="p-1.5 rounded hover:bg-blue-500/15"><Italic size={13} /></button>
+                            <button type="button" onClick={() => execCmd('underline')} title="Underline" className="p-1.5 rounded hover:bg-blue-500/15"><Underline size={13} /></button>
+                            <button type="button" onClick={() => execCmd('hiliteColor', highlightColor)} title="Highlight" className="p-1.5 rounded hover:bg-amber-500/20"><Highlighter size={13} className="text-amber-500" /></button>
+                            <button type="button" onClick={() => execCmd('formatBlock', '<h1>')} title="Heading 1" className="px-1.5 py-1 rounded font-bold hover:bg-blue-500/15">H1</button>
+                            <button type="button" onClick={() => execCmd('formatBlock', '<h2>')} title="Heading 2" className="px-1.5 py-1 rounded font-bold hover:bg-blue-500/15">H2</button>
+                            <button type="button" onClick={() => execCmd('insertUnorderedList')} title="Bullet List" className="p-1.5 rounded hover:bg-blue-500/15"><List size={13} /></button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    saveSelectionRange();
+                                    setLinkText(selectionToolbar.text || '');
+                                    setSelectionToolbar(null);
+                                    setShowHyperlinkModal(true);
+                                }}
+                                title="Insert Link"
+                                className="p-1.5 rounded hover:bg-blue-500/15"
+                            >
+                                <Link2 size={13} className="text-blue-500" />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setCommentAnchorDraft(selectionToolbar.text || '');
+                                    setSelectionToolbar(null);
+                                    setShowCommentsDrawer(true);
+                                }}
+                                title="New Comment on Selection"
+                                className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1 ml-0.5"
+                            >
+                                <MessageSquare size={11} /> Comment
+                            </button>
+                        </div>
+                    )}
+
                     {/* Realistic Paginated Document Container (explicit LTR/RTL document isolation) */}
                     <div
                         dir={docDir}
                         lang={docLanguage}
-                        className={`doc-paper-sheet ${docDir === 'ltr' ? 'office-ltr-isolate' : 'office-rtl-auto'} ${darkPaper && isDark ? 'doc-paper-dark' : ''} w-full bg-white text-slate-900 shadow-2xl rounded-sm flex flex-col focus-within:ring-2 focus-within:ring-blue-500/40 transition duration-200 ${
+                        style={{
+                            zoom: `${zoomLevel}%`,
+                            ...(darkPaper && isDark ? {} : { backgroundColor: pageColor || '#ffffff' })
+                        }}
+                        className={`doc-paper-sheet relative ${docDir === 'ltr' ? 'office-ltr-isolate' : 'office-rtl-auto'} ${darkPaper && isDark ? 'doc-paper-dark' : ''} w-full bg-white text-slate-900 shadow-2xl rounded-sm flex flex-col focus-within:ring-2 focus-within:ring-blue-500/40 transition duration-200 ${
                         orientation === 'portrait' ? 'max-w-[850px] min-h-[1100px]' : 'max-w-[1150px] min-h-[800px]'
                     } ${
                         margins === 'narrow' ? 'p-6 sm:p-8' : margins === 'wide' ? 'p-16 sm:p-24' : 'p-12 sm:p-16'
                     }`}>
+                        {watermarkText && (
+                            <div
+                                aria-hidden="true"
+                                className="pointer-events-none select-none absolute inset-0 flex items-center justify-center overflow-hidden z-0"
+                            >
+                                <span className="text-5xl sm:text-6xl font-black uppercase tracking-[0.25em] -rotate-30 text-slate-900/[0.06] whitespace-nowrap">
+                                    {watermarkText}
+                                </span>
+                            </div>
+                        )}
                         {/* Running Document Header (3-zone synchronized with Header/Footer Modal) */}
                         {showHeaderFooter && headerFooter.enabled && (() => {
                             const activeBands = resolvePageHeaderFooterBands(headerFooter, currentPage, totalPages, {
@@ -3110,15 +3732,21 @@ export default function WordEditorPage() {
                         {/* Editable Content Region */}
                         <div
                             ref={editorRef}
-                            contentEditable
+                            contentEditable={!isReadingView}
                             dir={docDir}
                             lang={docLanguage}
                             suppressContentEditableWarning
                             onInput={handleEditorInput}
-                            onMouseUp={saveSelectionRange}
-                            onKeyUp={saveSelectionRange}
+                            onMouseUp={() => {
+                                saveSelectionRange();
+                                updateSelectionOverlay();
+                            }}
+                            onKeyUp={() => {
+                                saveSelectionRange();
+                                updateSelectionOverlay();
+                            }}
                             onKeyDown={handleEditorKeyDown}
-                            className={`labdocs-prose flex-1 focus:outline-none font-sans max-w-none min-h-[900px] ${darkPaper && isDark ? 'text-slate-100' : 'text-slate-900'}`}
+                            className={`labdocs-prose relative z-[1] flex-1 focus:outline-none font-sans max-w-none min-h-[900px] ${formatPainterStyle ? 'cursor-crosshair' : ''} ${darkPaper && isDark ? 'text-slate-100' : 'text-slate-900'}`}
                             style={{
                                 fontFamily,
                                 fontSize,
@@ -3257,28 +3885,97 @@ export default function WordEditorPage() {
                         </div>
                     </aside>
                 )}
+                <OfficeCommentsDrawer
+                    isOpen={showCommentsDrawer}
+                    isDark={isDark}
+                    docId={docId}
+                    canComment
+                    contextLabel="Document"
+                    defaultAnchorKey="EXCERPT"
+                    initialAnchorDraft={commentAnchorDraft}
+                    onEnsureSavedDoc={() => ensureDocumentId()}
+                    onCountChange={setUnresolvedCommentCount}
+                    onClose={() => setShowCommentsDrawer(false)}
+                />
             </div>
 
-            {/* Bottom Status Bar */}
-            <footer className={`border-t px-4 py-2 flex items-center justify-between text-xs ${
+            {/* MS 365 Online Word Status Bar */}
+            <footer className={`print:hidden border-t px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
                 isDark ? 'border-slate-800 bg-slate-950 text-slate-400' : 'border-slate-200 bg-slate-50 text-slate-600'
             }`}>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 flex-wrap">
+                    <span className="font-semibold">Page {currentPage} of {totalPages}</span>
+                    <span>•</span>
                     <span>{t('docs.wordCount', { ns: 'office', count: wordCount, defaultValue: `${wordCount} words` })}</span>
-                    <span>•</span>
-                    <span>{charCount} characters</span>
-                    <span>•</span>
-                    <span>~{Math.max(1, Math.ceil(wordCount / 200))} min read</span>
+                    <span className="hidden sm:inline">•</span>
+                    <span className="hidden sm:inline">{charCount} chars</span>
+                    <button
+                        type="button"
+                        onClick={handleRunProofingCheck}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-emerald-500/10 text-emerald-500 font-semibold transition"
+                        title="Check document proofing & placeholders"
+                    >
+                        <ShieldCheck size={12} />
+                        <span className="hidden md:inline">Proofing Ready</span>
+                    </button>
                     {columnCount > 1 && (
-                        <>
-                            <span>•</span>
-                            <span className="text-blue-500 font-semibold">{columnCount}-Column Layout</span>
-                        </>
+                        <span className="text-blue-500 font-semibold">{columnCount}-Col</span>
                     )}
                 </div>
                 <div className="flex items-center gap-3">
-                    <span>{printSettings.pageSize || appPaperSize || 'A4'} • {docLanguage.toUpperCase()} ({docDir.toUpperCase()})</span>
-                    {showOutline && <span className="text-blue-500">• Outline Active ({outlineHeadings.length})</span>}
+                    <span className="hidden lg:inline">{printSettings.pageSize || appPaperSize || 'A4'} • {docLanguage.toUpperCase()} ({docDir.toUpperCase()})</span>
+                    <div className={`flex items-center rounded-md border p-0.5 text-[11px] ${isDark ? 'border-slate-800 bg-slate-900' : 'border-slate-300 bg-white'}`}>
+                        <button
+                            type="button"
+                            onClick={() => setIsReadingView(false)}
+                            className={`px-2 py-0.5 rounded transition ${!isReadingView ? 'bg-blue-600 text-white font-semibold' : ''}`}
+                        >
+                            Edit
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setIsReadingView(true)}
+                            className={`px-2 py-0.5 rounded transition ${isReadingView ? 'bg-emerald-600 text-white font-semibold' : ''}`}
+                        >
+                            Read
+                        </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            onClick={() => setZoomLevel((z) => Math.max(50, z - 10))}
+                            className="px-1 rounded hover:bg-slate-500/15 font-mono"
+                            title="Zoom Out"
+                        >
+                            -
+                        </button>
+                        <input
+                            type="range"
+                            min={50}
+                            max={200}
+                            step={5}
+                            value={zoomLevel}
+                            onChange={(e) => setZoomLevel(Number(e.target.value))}
+                            aria-label="Document zoom percentage"
+                            className="w-20 accent-blue-600 cursor-pointer"
+                        />
+                        <button
+                            type="button"
+                            onClick={() => setZoomLevel((z) => Math.min(200, z + 10))}
+                            className="px-1 rounded hover:bg-slate-500/15 font-mono"
+                            title="Zoom In"
+                        >
+                            +
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setZoomLevel(100)}
+                            className="font-mono text-[11px] font-semibold w-10 text-right hover:underline"
+                            title="Reset zoom to 100%"
+                        >
+                            {zoomLevel}%
+                        </button>
+                    </div>
                 </div>
             </footer>
 
@@ -3705,7 +4402,7 @@ export default function WordEditorPage() {
                         <div className={`flex items-center justify-between border-b pb-3 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                             <h4 className="text-sm font-bold flex items-center gap-2">
                                 <Wand2 size={16} className="text-violet-500" />
-                                AI Academic Copilot
+                                OfficeIntel • Docs Copilot
                             </h4>
                             <button onClick={() => setShowCopilotModal(false)} className={isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'}>
                                 <X size={16} />
@@ -4190,6 +4887,168 @@ export default function WordEditorPage() {
                     setShowWelcomeHub(false);
                     router.push('/documents');
                 }}
+            />
+
+            {/* Page Color & Watermark Modal */}
+            {showPageDesignModal && (
+                <div className="fixed inset-0 z-[130] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowPageDesignModal(false)}>
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        className={`w-full max-w-md rounded-2xl border shadow-2xl p-5 space-y-4 text-xs ${
+                            isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                    >
+                        <div className="flex items-center justify-between">
+                            <h3 className="font-bold text-sm flex items-center gap-2">
+                                <Droplets size={15} className="text-sky-500" />
+                                Page Color &amp; Watermark
+                            </h3>
+                            <button type="button" onClick={() => setShowPageDesignModal(false)}><X size={15} /></button>
+                        </div>
+                        <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold uppercase tracking-wider opacity-70 block">Page Paper Color</label>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                {[
+                                    ['#ffffff', 'Classic White'],
+                                    ['#fefce8', 'Warm Cream'],
+                                    ['#eff6ff', 'Soft Ice'],
+                                    ['#f0fdf4', 'Mint Paper'],
+                                    ['#faf5ff', 'Soft Lavender']
+                                ].map(([hex, label]) => (
+                                    <button
+                                        key={hex}
+                                        type="button"
+                                        onClick={() => { setPageColor(hex); triggerAutoSave(); }}
+                                        className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-semibold ${
+                                            pageColor === hex ? 'border-blue-500 ring-2 ring-blue-500/30' : isDark ? 'border-slate-700' : 'border-slate-300'
+                                        }`}
+                                    >
+                                        <span className="w-3.5 h-3.5 rounded-full border border-slate-400" style={{ backgroundColor: hex }} />
+                                        <span>{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold uppercase tracking-wider opacity-70 block">Watermark Text</label>
+                            <input
+                                type="text"
+                                value={watermarkText}
+                                onChange={(e) => { setWatermarkText(e.target.value); triggerAutoSave(); }}
+                                placeholder="e.g. CONFIDENTIAL, DRAFT, LAB RECORD (leave blank to remove)"
+                                className={`w-full px-3 py-2 rounded-lg border text-xs ${
+                                    isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'
+                                }`}
+                            />
+                            <div className="flex gap-1.5 pt-1 flex-wrap">
+                                {['', 'DRAFT', 'CONFIDENTIAL', 'DO NOT COPY', 'SAMPLE RECORD'].map((preset) => (
+                                    <button
+                                        key={preset || 'none'}
+                                        type="button"
+                                        onClick={() => { setWatermarkText(preset); triggerAutoSave(); }}
+                                        className={`px-2 py-0.5 rounded border text-[11px] ${
+                                            watermarkText === preset
+                                                ? 'bg-blue-600 text-white border-blue-600'
+                                                : isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        {preset || 'None'}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="flex justify-end pt-1">
+                            <button
+                                type="button"
+                                onClick={() => setShowPageDesignModal(false)}
+                                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold"
+                            >
+                                Done
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <OfficeSaveAsModal
+                isOpen={showSaveAsModal}
+                isDark={isDark}
+                appType="word"
+                currentTitle={title || 'Untitled Document'}
+                hasDocId={Boolean(docId)}
+                isAuthenticated={isAuthenticated}
+                downloadFormats={WORD_SAVE_AS_FORMATS}
+                onSaveCloudCopy={async ({ title: copyTitle, enableAutoSave }) => {
+                    const payload = buildWordPayload();
+                    const res = await api.post('/office/documents', {
+                        title: copyTitle,
+                        docType: 'word',
+                        content: payload
+                    });
+                    if (res.data?.success && res.data.data?.id) {
+                        const saved = res.data.data;
+                        setDocId(saved.id);
+                        setMediaDocId(null);
+                        setTitle(saved.title || copyTitle);
+                        setAutoSaveEnabled(Boolean(enableAutoSave));
+                        setIsDirty(false);
+                        setSaveStatus('saved');
+                        if (typeof window !== 'undefined') {
+                            const url = new URL(window.location.href);
+                            url.searchParams.set('id', saved.id);
+                            window.history.replaceState(null, '', url.toString());
+                        }
+                        toast.success(`Saved copy "${copyTitle}" to Cloud!`);
+                    }
+                }}
+                onSaveToFolder={async ({ title: copyTitle, subfolderName, folderId }) => {
+                    const payload = buildWordPayload();
+                    await api.post('/office/documents/save-to-media-files', {
+                        docType: 'word',
+                        format: 'docx',
+                        title: copyTitle,
+                        content: payload,
+                        subfolderName,
+                        folderId,
+                        createCopy: true
+                    });
+                    toast.success(`Saved "${copyTitle}.docx" copy to "${subfolderName}"!`);
+                }}
+                onDownloadCopy={({ format }) => {
+                    handleExport(format || 'docx');
+                }}
+                onClose={() => setShowSaveAsModal(false)}
+            />
+
+            <OfficeAutoSavePromptModal
+                isOpen={showAutoSavePrompt}
+                isDark={isDark}
+                appType="word"
+                defaultTitle={title || 'Untitled Document'}
+                isAuthenticated={isAuthenticated}
+                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
+                    setShowAutoSavePrompt(false);
+                    setAutoSaveEnabled(true);
+                    await handleForceSaveWord({
+                        overrideTitle: nextTitle,
+                        saveToMediaFolder: destination === 'media',
+                        enableAutoSaveAfter: true
+                    });
+                }}
+                onKeepManualSave={() => {
+                    setShowAutoSavePrompt(false);
+                    setAutoSaveEnabled(false);
+                    toast('Manual Save mode active — use Ctrl+S to save');
+                }}
+                onClose={() => setShowAutoSavePrompt(false)}
+            />
+
+            <OfficeCommandPaletteModal
+                isOpen={showCommandPalette}
+                isDark={isDark}
+                appTitle="LabDocs"
+                commands={wordPaletteCommands}
+                onClose={() => setShowCommandPalette(false)}
             />
         </div>
     );

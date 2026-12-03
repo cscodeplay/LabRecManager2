@@ -22,12 +22,14 @@ export default function FormulaBar({
     activeAutoFilter,
     onFormulaInputChange,
     onFormulaCaretChange,
+    onFormulaKeyDown,
     onCommitFormula,
     onCancelFormula,
     onJumpToTarget,
     onFocusFormula,
     onBlurFormula,
     onAutoSum,
+    onToggleOfficeIntel,
     onToggleLabIntel,
     nameBoxInputRef,
     formulaInputRef
@@ -267,6 +269,9 @@ export default function FormulaBar({
                     }}
                     onKeyDown={(e) => {
                         if (!canEdit) return;
+                        if (typeof e.currentTarget?.selectionStart === 'number') {
+                            onFormulaCaretChange?.(e.currentTarget.selectionStart);
+                        }
                         if (formulaSuggestions.length > 0) {
                             if (e.key === 'ArrowDown') {
                                 e.preventDefault();
@@ -284,6 +289,9 @@ export default function FormulaBar({
                                 return;
                             }
                         }
+                        if (onFormulaKeyDown?.(e) === true || e.defaultPrevented) {
+                            return;
+                        }
                         if (e.key === 'Enter') {
                             e.preventDefault();
                             onCommitFormula?.('down');
@@ -298,7 +306,7 @@ export default function FormulaBar({
                             e.currentTarget.blur();
                         }
                     }}
-                    placeholder={canEdit ? 'Enter value or =FORMULA(range)  •  Ctrl/Cmd+K for LabIntel AI' : 'Read-only cell value'}
+                    placeholder={canEdit ? 'Enter value or =FORMULA(range)  •  Ctrl/Cmd+K for OfficeIntel AI' : 'Read-only cell value'}
                     aria-label="Formula bar input"
                     className={`w-full px-2.5 py-1 text-xs font-mono rounded-md border focus:outline-none focus:ring-1 focus:ring-emerald-500 ${
                         isDark ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-600' : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
@@ -377,12 +385,12 @@ export default function FormulaBar({
             {canEdit && (
                 <button
                     type="button"
-                    onClick={onToggleLabIntel}
+                    onClick={onToggleOfficeIntel || onToggleLabIntel}
                     className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-500 text-[11px] font-semibold shrink-0 transition"
-                    title="LabIntel AI Formula Assistant (Ctrl/Cmd+K)"
+                    title="OfficeIntel AI Assistant (Ctrl/Cmd+K)"
                 >
                     <Sparkles size={11} />
-                    <span>Ask AI</span>
+                    <span>OfficeIntel</span>
                 </button>
             )}
         </div>
