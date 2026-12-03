@@ -358,4 +358,146 @@ describe('LabSheets Collaboration Permissions & Routes', () => {
         expect(res.body.success).toBe(true);
         expect(res.body.data.version).toBe(5);
     });
+
+    it('GET /:id/revisions lists enriched collaborator metadata and supports namedOnly filter', async () => {
+        const rev1 = {
+            id: '44444444-4444-4444-4444-444444444441',
+            document_id: docId,
+            author_id: mockCurrentUser.id,
+            author_name: 'Dr Rao',
+            author_color: '#059669',
+            version_number: 2,
+            version_name: 'Approved Term Marks',
+            is_named: true,
+            is_auto: false,
+            change_summary: 'Added 4 cells',
+            collaborator_ids: [{ id: mockCurrentUser.id, name: 'Dr Rao', color: '#059669', count: 4 }],
+            diff_meta: { stats: { added: 4, updated: 0, deleted: 0, totalChanged: 4 } },
+            created_at: '2026-12-03T10:00:00Z'
+        };
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([rev1]);
+
+        const res = await request(app).get(`/api/office/documents/${docId}/revisions?namedOnly=true`);
+        expect(res.status).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.data).toHaveLength(1);
+        expect(res.body.data[0].version_name).toBe('Approved Term Marks');
+        expect(res.body.data[0].is_named).toBe(true);
+    });
+
+    it('GET /:id/revisions/:revId returns snapshot, events, and diffFromPrevious', async () => {
+        const revId = '44444444-4444-4444-4444-444444444442';
+        const prevSnap = { sheets: [{ name: 'Sheet1', cells: { A1: { val: 'Sample' } } }] };
+        const curSnap = { sheets: [{ name: 'Sheet1', cells: { A1: { val: 'Sample' }, B1: { val: 99 } } }] };
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([{
+                id: revId,
+                document_id: docId,
+                author_id: mockCurrentUser.id,
+                author_name: 'Dr Rao',
+                author_color: '#059669',
+                version_number: 2,
+                version_name: null,
+                is_named: false,
+                is_auto: true,
+                change_summary: '+1 added (B1)',
+                snapshot: curSnap
+            }])
+            .mockResolvedValueOnce([{ id: 'ev-1', author_name: 'Dr Rao', summary: '+1 added (B1)' }])
+            .mockResolvedValueOnce([{ snapshot: prevSnap }]);
+
+        const res = await request(app).get(`/api/office/documents/${docId}/revisions/${revId}`);
+        expect(res.status).toBe(200);
+        expect(res.body.data.events).toHaveLength(1);
+        expect(res.body.data.diffFromPrevious.stats.added).toBe(1);
+        expect(res.body.data.diffFromPrevious.highlightsBySheet.Sheet1.B1.afterVal).toBe(99);
+    });
+
+    it('POST & PATCH /:id/revisions creates and renames named milestone versions', async () => {
+        const revId = '44444444-4444-4444-4444-444444444443';
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([{ next_ver: 5 }])
+            .mockResolvedValueOnce([{ snapshot: { sheets: [{ name: 'Sheet1', cells: {} }] } }])
+            .mockResolvedValueOnce([{ id: revId, version_number: 5, version_name: 'Lab Milestone', is_named: true }]);
+
+        const createRes = await request(app)
+            .post(`/api/office/documents/${docId}/revisions`)
+            .send({ name: 'Lab Milestone' });
+        expect(createRes.status).toBe(201);
+        expect(createRes.body.data.version_name).toBe('Lab Milestone');
+        expect(mockEmit).toHaveBeenCalledWith('doc:revision-created', expect.objectContaining({ docId, createdNew: true }));
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([{ id: revId, version_number: 5, version_name: 'Final Review', is_named: true }]);
+
+        const patchRes = await request(app)
+            .patch(`/api/office/documents/${docId}/revisions/${revId}`)
+            .send({ name: 'Final Review' });
+        expect(patchRes.status).toBe(200);
+        expect(patchRes.body.data.version_name).toBe('Final Review');
+    });
+
+    it('POST /:id/revisions/:revId/restore saves pre-restore safety backup, bumps version, and broadcasts sheets_replace', async () => {
+        const revId = '44444444-4444-4444-4444-444444444444';
+        const restoredSnapshot = { sheets: [{ name: 'Sheet1', cells: { A1: { val: 'Restored Value' } } }] };
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc]) // docRes
+            .mockResolvedValueOnce([{ id: revId, version_number: 2, version_name: 'Clean Baseline', snapshot: restoredSnapshot }]) // revRes
+            .mockResolvedValueOnce([{ id: 'latest-rev', version_number: 4, is_named: false, created_at: new Date().toISOString() }]) // backup check latest
+            .mockResolvedValueOnce([{ id: 'backup-rev', version_number: 5 }]) // backup INSERT
+            .mockResolvedValueOnce([{ id: 'ev-backup' }]) // backup event INSERT
+            .mockResolvedValueOnce([{ id: docId, title: baseDoc.title, version: 6 }]) // UPDATE office_documents
+            .mockResolvedValueOnce([{ id: 'backup-rev', version_number: 5, is_named: false, created_at: new Date().toISOString() }]) // restore checkpoint check latest
+            .mockResolvedValueOnce([{ id: 'restore-rev', version_number: 6 }]) // restore INSERT
+            .mockResolvedValueOnce([{ id: 'ev-restore' }]); // restore event INSERT
+
+        const res = await request(app).post(`/api/office/documents/${docId}/revisions/${revId}/restore`).send({});
+        expect(res.status).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.data.version).toBe(6);
+        expect(res.body.data.snapshot).toEqual(restoredSnapshot);
+        expect(mockEmit).toHaveBeenCalledWith('sheet:ops-committed', expect.objectContaining({
+            docId,
+            version: 6,
+            ops: [{ type: 'sheets_replace', sheets: restoredSnapshot.sheets }]
+        }));
+        expect(mockEmit).toHaveBeenCalledWith('doc:revision-created', expect.objectContaining({ docId, createdNew: true }));
+    });
+
+    it('POST /:id/revisions/:revId/make-copy branches a historical version into a new workbook & GET /:id/changes lists events', async () => {
+        const revId = '44444444-4444-4444-4444-444444444445';
+        const snap = { sheets: [{ name: 'Sheet1', cells: { A1: { val: 'Branch' } } }] };
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([{ version_number: 3, version_name: 'Q1 Freeze', snapshot: snap }])
+            .mockResolvedValueOnce([{
+                id: '55555555-5555-5555-5555-555555555555',
+                title: 'Copy of Chemistry Titration (Q1 Freeze)',
+                doc_type: 'excel',
+                current_content: snap,
+                version: 1
+            }])
+            .mockResolvedValueOnce([]);
+
+        const copyRes = await request(app).post(`/api/office/documents/${docId}/revisions/${revId}/make-copy`).send({});
+        expect(copyRes.status).toBe(201);
+        expect(copyRes.body.data.title).toBe('Copy of Chemistry Titration (Q1 Freeze)');
+
+        mockQueryRawUnsafe
+            .mockResolvedValueOnce([baseDoc])
+            .mockResolvedValueOnce([{ id: 'ev-1', author_name: 'Dr Rao', action_type: 'cell_patch', cell_range: 'A1:B2' }]);
+
+        const changesRes = await request(app).get(`/api/office/documents/${docId}/changes`);
+        expect(changesRes.status).toBe(200);
+        expect(changesRes.body.data).toHaveLength(1);
+    });
 });

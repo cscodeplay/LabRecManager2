@@ -2,9 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import {
-    X, Search, Trash2, Plus, Database, Clock, Printer,
+    X, Search, Trash2, Plus, Database, Printer,
     Keyboard, BookOpen, ShieldCheck, Layers, Tags, ScissorsLineDashed,
-    Link2, Image as ImageIcon, Upload, RotateCcw,
+    Link2, Image as ImageIcon, Upload,
     Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
     Snowflake, ArrowUpAZ, ArrowDownZA, Filter, Eye, EyeOff, Eraser
 } from 'lucide-react';
@@ -128,12 +128,6 @@ export default function SheetModals({
     onCloseSchoolData,
     schoolDataLoading,
     onLoadSchoolDataset,
-    // Revisions Modal
-    showRevisions,
-    onCloseRevisions,
-    revisions,
-    revisionsLoading,
-    onRestoreRevision,
     // Shortcuts Modal
     showShortcuts,
     onCloseShortcuts,
@@ -1001,44 +995,7 @@ export default function SheetModals({
                 </div>
             )}
 
-            {/* 13. Version Revisions Modal */}
-            {showRevisions && (
-                <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onCloseRevisions()}>
-                    <div className={`${cardCls} max-w-md p-5 space-y-3 text-xs`}>
-                        <div className="flex items-center justify-between font-bold text-sm">
-                            <span className="flex items-center gap-2"><Clock size={15} className="text-indigo-500" /> Version History</span>
-                            <button type="button" onClick={onCloseRevisions}><X size={15} /></button>
-                        </div>
-                        <div className="max-h-72 overflow-y-auto space-y-2">
-                            {revisionsLoading ? (
-                                <div className="py-6 text-center opacity-60">Loading snapshots...</div>
-                            ) : revisions.length === 0 ? (
-                                <div className="py-6 text-center opacity-60">No prior saved versions recorded yet.</div>
-                            ) : (
-                                revisions.map((rev) => (
-                                    <div key={rev.id} className={`p-3 rounded-xl border flex items-center justify-between ${isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}>
-                                        <div>
-                                            <div className="font-semibold">Version {rev.version_number}</div>
-                                            <div className="text-[10px] opacity-60">{rev.created_at ? new Date(rev.created_at).toLocaleString() : ''}</div>
-                                        </div>
-                                        {canEdit && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onRestoreRevision(rev)}
-                                                className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold flex items-center gap-1"
-                                            >
-                                                <RotateCcw size={11} /> Restore
-                                            </button>
-                                        )}
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* 14. Shortcuts & Formulas Catalog Modal */}
+            {/* 13. Shortcuts & Formulas Catalog Modal */}
             {showShortcuts && (
                 <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onCloseShortcuts()}>
                     <div className={`${cardCls} max-w-3xl max-h-[82vh] flex flex-col`}>

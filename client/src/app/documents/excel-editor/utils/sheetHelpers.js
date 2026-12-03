@@ -111,6 +111,137 @@ export const PALETTES = {
     monochrome: ['#0f172a', '#334155', '#64748b', '#94a3b8', '#cbd5e1']
 };
 
+export const CHART_THEMES = {
+    auto: {
+        id: 'auto',
+        label: 'Auto (Follow Sheet)',
+        forceDark: null
+    },
+    light: {
+        id: 'light',
+        label: 'Light Classic',
+        forceDark: false,
+        bg: '#ffffff',
+        headerBg: '#f8fafc',
+        border: '#cbd5e1',
+        titleColor: '#0f172a',
+        axisColor: '#475569',
+        gridColor: '#e2e8f0',
+        dataLabelColor: '#334155',
+        legendColor: '#334155'
+    },
+    dark_slate: {
+        id: 'dark_slate',
+        label: 'Dark Slate (Excel)',
+        forceDark: true,
+        bg: '#111827',
+        headerBg: '#0b1120',
+        border: '#334155',
+        titleColor: '#f8fafc',
+        axisColor: '#cbd5e1',
+        gridColor: '#334155',
+        dataLabelColor: '#f1f5f9',
+        legendColor: '#e2e8f0'
+    },
+    obsidian: {
+        id: 'obsidian',
+        label: 'Obsidian Black',
+        forceDark: true,
+        bg: '#09090b',
+        headerBg: '#18181b',
+        border: '#27272a',
+        titleColor: '#fafafa',
+        axisColor: '#d4d4d8',
+        gridColor: '#27272a',
+        dataLabelColor: '#f4f4f5',
+        legendColor: '#e4e4e7'
+    },
+    midnight_emerald: {
+        id: 'midnight_emerald',
+        label: 'Midnight Contrast',
+        forceDark: true,
+        bg: '#020617',
+        headerBg: '#0f172a',
+        border: '#1e293b',
+        titleColor: '#ecfdf5',
+        axisColor: '#a7f3d0',
+        gridColor: '#1e293b',
+        dataLabelColor: '#ffffff',
+        legendColor: '#d1fae5'
+    }
+};
+
+export const EXCEL_FONT_FAMILIES = [
+    { label: 'Default', value: '', css: 'inherit' },
+    { label: 'Calibri', value: 'Calibri', css: 'Calibri, "Segoe UI", Arial, sans-serif' },
+    { label: 'Arial', value: 'Arial', css: 'Arial, Helvetica, sans-serif' },
+    { label: 'Inter', value: 'Inter', css: 'Inter, system-ui, sans-serif' },
+    { label: 'Segoe UI', value: 'Segoe UI', css: '"Segoe UI", system-ui, sans-serif' },
+    { label: 'Times New Roman', value: 'Times New Roman', css: '"Times New Roman", Georgia, serif' },
+    { label: 'Georgia', value: 'Georgia', css: 'Georgia, serif' },
+    { label: 'Verdana', value: 'Verdana', css: 'Verdana, Geneva, sans-serif' },
+    { label: 'Trebuchet MS', value: 'Trebuchet MS', css: '"Trebuchet MS", sans-serif' },
+    { label: 'Courier New', value: 'Courier New', css: '"Courier New", monospace' },
+    { label: 'Roboto Mono', value: 'Roboto Mono', css: '"Roboto Mono", ui-monospace, monospace' }
+];
+
+export const OFFICE_INTEL_COMMAND_CATALOG = [
+    {
+        category: 'Sheets & Tabs',
+        items: [
+            { title: 'Create New Sheet + Data', prompt: 'Create a new sheet called "Products" and generate 8 electronics items (SKU, Product Name, Category, Unit Price, Stock)', desc: 'Creates a new sheet tab and populates only what you asked' },
+            { title: 'Rename Current Sheet', prompt: 'Rename the active sheet to "Inventory_2026"', desc: 'Updates the active worksheet tab title' },
+            { title: 'Duplicate Sheet', prompt: 'Duplicate the active sheet and name it "Backup Copy"', desc: 'Copies current data, formulas, and styling into a new tab' }
+        ]
+    },
+    {
+        category: 'Data Creation & Series',
+        items: [
+            { title: 'Create Pure Table (No Totals)', prompt: 'Create a customer directory table with 6 sample customers (ID, Name, City, Phone, Plan)', desc: 'Builds structured columns/rows without unsolicited formulas' },
+            { title: 'Fill Sequential Series', prompt: 'Fill dates for the next 7 days starting below the selected cell', desc: 'Generates sequential numbers, dates, months, or weekdays' }
+        ]
+    },
+    {
+        category: 'Formulas & Smart Aggregates',
+        items: [
+            { title: 'Student Marks + Row Total & Col Max/Min', prompt: 'Create a 6-student marks table with Math, Science, English, a Total column per student, and Max, Min, Average rows per subject excluding Totals', desc: 'Smart range bounds keep Total rows/IDs out of Max/Min/Avg' },
+            { title: 'Horizontal Row Total / Avg Only', prompt: 'Add a Total column immediately after the last input data column', desc: 'Places row formulas beside raw metric columns' },
+            { title: 'Vertical Subject Max / Min / Avg', prompt: 'Add Max, Min, and Average summary rows below the data excluding any Total row', desc: 'Places column aggregates vertically below raw data' }
+        ]
+    },
+    {
+        category: 'Formatting, Borders & Layout',
+        items: [
+            { title: 'Format Currency & Headers', prompt: 'Bold row 1 with dark header fill and white text, and format column D as currency', desc: 'Applies fonts, fills, colors, alignment, or number formats' },
+            { title: 'Apply Grid Borders & Auto-Fit', prompt: 'Add all grid borders to the used table range and auto-fit all columns', desc: 'Applies Excel borders cleanly and sizes columns' },
+            { title: 'Merge Title Banner', prompt: 'Merge A1:E1 and center align it', desc: 'Merges cells and applies alignment' }
+        ]
+    },
+    {
+        category: 'Sort, Filter & Clean Data',
+        items: [
+            { title: 'Sort Column', prompt: 'Sort the table descending by Price', desc: 'Sorts data rows cleanly while preserving row 1 headers' },
+            { title: 'Filter Records', prompt: 'Turn on AutoFilter on row 1', desc: 'Toggles or clears column filter dropdowns' },
+            { title: 'Find & Replace / Clean Duplicates', prompt: 'Remove duplicate rows and trim extra whitespace in selected cells', desc: 'Deduplicates rows, trims whitespace, or runs Find & Replace' }
+        ]
+    },
+    {
+        category: 'Rows, Columns & Freeze View',
+        items: [
+            { title: 'Freeze Header Row / Columns', prompt: 'Freeze row 1 and column A', desc: 'Locks sticky headers during scrolling' },
+            { title: 'Insert or Delete Rows/Cols', prompt: 'Insert 2 rows above row 4', desc: 'Shifts formulas safely during structural edits' }
+        ]
+    },
+    {
+        category: 'Rules, Validation & Charts',
+        items: [
+            { title: 'Conditional Highlighting', prompt: 'Highlight cells greater than 85 in green fill with dark green text', desc: 'Adds visual threshold rules to range' },
+            { title: 'Dropdown Data Validation', prompt: 'Add dropdown validation In Stock, Low Stock, Out of Stock for status column', desc: 'Creates structured dropdown pickers' },
+            { title: 'Create 2D / 3D Chart', prompt: 'Create a 3D column chart from A1:D7 with dark slate theme titled Sales Overview', desc: 'Inserts a live 2D or 3D chart on the sheet' }
+        ]
+    }
+];
+
 export const REFERENCE_COLORS = [
     { border: '#2563eb', bg: 'rgba(37, 99, 235, 0.12)', text: '#2563eb' },
     { border: '#9333ea', bg: 'rgba(147, 51, 234, 0.12)', text: '#9333ea' },
@@ -2340,4 +2471,225 @@ export function buildOfficeIntelSheetPatch(aiAction, existingCells = {}, selecte
     }
 
     return { patch, appliedRange, focusCell: appliedRange?.start || null };
+}
+
+/**
+ * Formats an OfficeIntel assistant message + structured actions into clean copyable text.
+ */
+export function formatAssistantMessageForCopy(msg) {
+    if (!msg) return '';
+    const parts = [];
+    if (msg.content) parts.push(String(msg.content).trim());
+    const d = msg.data;
+    if (d && typeof d === 'object') {
+        if (d.formula) parts.push(`Formula (${d.targetCell || 'Active'}): ${d.formula}`);
+        if (d.tableData?.headers) {
+            const rowsText = [
+                d.tableData.headers.join('\t'),
+                ...(Array.isArray(d.tableData.rows) ? d.tableData.rows.map((r) => (Array.isArray(r) ? r.join('\t') : String(r))) : [])
+            ].join('\n');
+            parts.push(`Table:\n${rowsText}`);
+        }
+        const batch = d.batchUpdates || d.updates;
+        if (batch && typeof batch === 'object') {
+            parts.push(Object.entries(batch).map(([k, v]) => `${k}: ${v}`).join('\n'));
+        }
+        const cols = [...(d.columnData ? [d.columnData] : []), ...(Array.isArray(d.columns) ? d.columns : [])];
+        if (cols.length > 0) {
+            parts.push(cols.map((c) => `Col ${c.targetColLetter || 'Next'} (${c.header || ''}): ${(c.formulas || []).join(', ')}`).join('\n'));
+        }
+        if (Array.isArray(d.actions) && d.actions.length > 0) {
+            parts.push(`Actions:\n${d.actions.map((a, idx) => `${idx + 1}. ${a.type || 'action'}${a.sheetName ? ` (${a.sheetName})` : ''}${a.range ? ` [${a.range}]` : ''}`).join('\n')}`);
+        }
+    }
+    return parts.filter(Boolean).join('\n\n');
+}
+
+/**
+ * Normalizes any OfficeIntel payload (legacy single fields + new `actions[]` pipeline)
+ * into an ordered list of executable operations while defaulting `targetSheet` safely.
+ */
+export function normalizeOfficeIntelActionPlan(aiAction) {
+    if (!aiAction || typeof aiAction !== 'object') return [];
+    if (Array.isArray(aiAction.actions) && aiAction.actions.length > 0) {
+        return aiAction.actions.filter((a) => a && typeof a === 'object');
+    }
+
+    const plan = [];
+    if (aiAction.newSheetName || aiAction.createSheet) {
+        plan.push({
+            type: 'create_sheet',
+            sheetName: String(aiAction.newSheetName || aiAction.createSheet || aiAction.targetSheet || '').trim() || undefined
+        });
+    }
+    if (aiAction.tableData || aiAction.columnData || aiAction.columns || aiAction.summaryRows || aiAction.batchUpdates || aiAction.updates || aiAction.cells || aiAction.formula) {
+        plan.push({
+            type: aiAction.tableData ? 'generate_table' : (aiAction.action || 'apply_cells'),
+            targetSheet: aiAction.targetSheet || aiAction.newSheetName || aiAction.createSheet || undefined,
+            tableData: aiAction.tableData,
+            columnData: aiAction.columnData,
+            columns: aiAction.columns,
+            summaryRows: aiAction.summaryRows,
+            batchUpdates: aiAction.batchUpdates,
+            updates: aiAction.updates,
+            cells: aiAction.cells,
+            formula: aiAction.formula,
+            targetCell: aiAction.targetCell,
+            cell: aiAction.cell
+        });
+    }
+    if (aiAction.chartData || aiAction.chart) {
+        plan.push({
+            type: 'create_chart',
+            ...(aiAction.chartData || aiAction.chart)
+        });
+    }
+    return plan;
+}
+
+/**
+ * Smart chart data extractor with automatic or explicit header-row & label-column detection.
+ * Handles single-column ranges (e.g. A1:A6), all-numeric ranges with headers (B1:D5),
+ * classic label+series tables (A1:D5), and Switch Row/Column transposition.
+ */
+export function buildChartDataFromCells(
+    cells = {},
+    rangeStr = 'A1:D5',
+    seriesCols = [],
+    switchRowCol = false,
+    { useFirstRowAsHeaders = 'auto', useFirstColAsLabels = 'auto' } = {}
+) {
+    const clean = String(rangeStr || 'A1:D5').trim().toUpperCase();
+    const pure = clean.includes('!') ? clean.split('!').pop() : clean;
+    const [startStr, endStr] = pure.includes(':') ? pure.split(':') : [pure, pure];
+    const p1 = parseCellCoord(startStr);
+    const p2 = parseCellCoord(endStr);
+    if (!p1 || !p2) return { data: [], seriesKeys: [], hasHeaderRow: false, hasLabelCol: false };
+
+    const minR = Math.min(p1.row, p2.row);
+    const maxR = Math.max(p1.row, p2.row);
+    const minC = Math.min(p1.col, p2.col);
+    const maxC = Math.max(p1.col, p2.col);
+
+    const isNumericCell = (raw) => {
+        if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') return false;
+        const n = Number(String(raw).replace(/[$,%\s,]/g, ''));
+        return !isNaN(n) && String(raw).trim() !== '';
+    };
+    const toNum = (raw) => {
+        if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') return NaN;
+        const cleaned = String(raw).replace(/[$,%\s]/g, '').replace(/,/g, '');
+        return cleaned === '' ? NaN : Number(cleaned);
+    };
+
+    // Determine header row presence
+    let hasHeaderRow = false;
+    if (useFirstRowAsHeaders === true || useFirstRowAsHeaders === 'on') {
+        hasHeaderRow = maxR > minR;
+    } else if (useFirstRowAsHeaders === false || useFirstRowAsHeaders === 'off') {
+        hasHeaderRow = false;
+    } else if (maxR > minR) {
+        const checkColsStart = maxC > minC ? minC + 1 : minC;
+        let nonEmptyHeaderCells = 0;
+        let textHeaderCells = 0;
+        for (let c = checkColsStart; c <= maxC; c++) {
+            const v = cells[`${colToLetter(c)}${minR}`]?.val;
+            if (v !== '' && v !== null && v !== undefined) {
+                nonEmptyHeaderCells++;
+                if (!isNumericCell(v)) textHeaderCells++;
+            }
+        }
+        hasHeaderRow = nonEmptyHeaderCells > 0 && textHeaderCells === nonEmptyHeaderCells;
+    }
+
+    const dataStartR = hasHeaderRow ? minR + 1 : minR;
+
+    // Determine whether minC holds category labels rather than numeric series values
+    let hasLabelCol = false;
+    if (maxC > minC) {
+        if (useFirstColAsLabels === true || useFirstColAsLabels === 'on') {
+            hasLabelCol = true;
+        } else if (useFirstColAsLabels === false || useFirstColAsLabels === 'off') {
+            hasLabelCol = false;
+        } else {
+            let nonEmptyCol1 = 0;
+            let textCol1 = 0;
+            for (let r = dataStartR; r <= maxR; r++) {
+                const v = cells[`${colToLetter(minC)}${r}`]?.val;
+                if (v !== '' && v !== null && v !== undefined) {
+                    nonEmptyCol1++;
+                    if (!isNumericCell(v)) textCol1++;
+                }
+            }
+            hasLabelCol = nonEmptyCol1 > 0 && textCol1 > 0;
+        }
+    }
+
+    const dataStartC = hasLabelCol ? minC + 1 : minC;
+
+    if (switchRowCol) {
+        const rowSeriesKeys = [];
+        for (let r = dataStartR; r <= maxR; r++) {
+            const lbl = hasLabelCol
+                ? cells[`${colToLetter(minC)}${r}`]?.val
+                : `Row ${r}`;
+            rowSeriesKeys.push(String(lbl ?? `Row ${r}`));
+        }
+        const matched = Array.isArray(seriesCols) && seriesCols.length
+            ? rowSeriesKeys.filter((k) => seriesCols.includes(k))
+            : rowSeriesKeys;
+        const chosenSeries = matched.length > 0 ? matched : rowSeriesKeys;
+
+        const categories = [];
+        for (let c = dataStartC; c <= maxC; c++) {
+            const catName = hasHeaderRow
+                ? String(cells[`${colToLetter(c)}${minR}`]?.val ?? `Col ${colToLetter(c)}`)
+                : `Col ${colToLetter(c)}`;
+            const entry = { name: catName };
+            let anyNum = false;
+            for (let r = dataStartR; r <= maxR; r++) {
+                const seriesKey = String(
+                    (hasLabelCol ? cells[`${colToLetter(minC)}${r}`]?.val : null) ?? `Row ${r}`
+                );
+                const n = toNum(cells[`${colToLetter(c)}${r}`]?.val);
+                if (!isNaN(n)) {
+                    entry[seriesKey] = n;
+                    anyNum = true;
+                }
+            }
+            if (anyNum) categories.push(entry);
+        }
+        return { data: categories, seriesKeys: chosenSeries, hasHeaderRow, hasLabelCol };
+    }
+
+    const colKeys = [];
+    for (let c = dataStartC; c <= maxC; c++) {
+        const hdr = hasHeaderRow ? cells[`${colToLetter(c)}${minR}`]?.val : null;
+        colKeys.push(String(hdr !== undefined && hdr !== null && hdr !== '' ? hdr : `Col ${colToLetter(c)}`));
+    }
+    const matched = Array.isArray(seriesCols) && seriesCols.length
+        ? colKeys.filter((k) => seriesCols.includes(k))
+        : colKeys;
+    const chosenSeries = matched.length > 0 ? matched : colKeys;
+
+    const rows = [];
+    for (let r = dataStartR; r <= maxR; r++) {
+        const label = hasLabelCol
+            ? String(cells[`${colToLetter(minC)}${r}`]?.val ?? `Row ${r}`)
+            : `Row ${r - dataStartR + 1}`;
+        const entry = { name: label };
+        let anyNum = false;
+        for (let c = dataStartC; c <= maxC; c++) {
+            const hdr = hasHeaderRow ? cells[`${colToLetter(c)}${minR}`]?.val : null;
+            const keyName = String(hdr !== undefined && hdr !== null && hdr !== '' ? hdr : `Col ${colToLetter(c)}`);
+            const n = toNum(cells[`${colToLetter(c)}${r}`]?.val);
+            if (!isNaN(n)) {
+                entry[keyName] = n;
+                anyNum = true;
+            }
+        }
+        if (anyNum) rows.push(entry);
+    }
+
+    return { data: rows, seriesKeys: chosenSeries, hasHeaderRow, hasLabelCol };
 }

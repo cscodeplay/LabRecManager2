@@ -28,6 +28,7 @@ import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
 import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import OfficeVersionHistoryModal from '@/components/OfficeVersionHistoryModal';
 import OfficeIntelSidebar from './components/OfficeIntelSidebar';
 
 import { useSpreadsheetCollab } from './hooks/useSpreadsheetCollab';
@@ -71,8 +72,10 @@ import {
     parseTypedCellInput,
     buildXlsxWorkbookFromSheets,
     analyzeSheetStructure,
-    buildOfficeIntelSheetPatch
+    buildOfficeIntelSheetPatch,
+    buildChartDataFromCells
 } from './utils/sheetHelpers';
+import { executeOfficeIntelPlan } from './utils/officeIntelExecutor';
 
 const TAB_STORAGE_KEY = 'labsheets_open_workbooks_v2';
 const EXCEL_SAVE_AS_FORMATS = [
@@ -235,6 +238,7 @@ function LabSheetsWorkspaceInner() {
     const [fillPreviewMap, setFillPreviewMap] = useState({});
     const [fillDragLastVal, setFillDragLastVal] = useState('');
     const [editingChartId, setEditingChartId] = useState(null);
+    const [isNewChartDraft, setIsNewChartDraft] = useState(false);
 
     const [showGridlines, setShowGridlines] = useState(true);
     const [showFormulaBar, setShowFormulaBar] = useState(true);
@@ -266,8 +270,8 @@ function LabSheetsWorkspaceInner() {
     const [showSchoolData, setShowSchoolData] = useState(false);
     const [schoolDataLoading, setSchoolDataLoading] = useState(false);
     const [showRevisions, setShowRevisions] = useState(false);
-    const [revisions, setRevisions] = useState([]);
-    const [revisionsLoading, setRevisionsLoading] = useState(false);
+    const [revisionsInitialCreateNamed, setRevisionsInitialCreateNamed] = useState(false);
+    const [revisionRefreshTick, setRevisionRefreshTick] = useState(0);
     const [showShortcuts, setShowShortcuts] = useState(false);
     const [showPrintPreview, setShowPrintPreview] = useState(false);
     const [renameModal, setRenameModal] = useState(null);
@@ -294,8 +298,8 @@ function LabSheetsWorkspaceInner() {
     const [matchCase, setMatchCase] = useState(false);
     const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-    // Chart config (Excel-parity fields)
-    const buildNormalizedChartConfig = (chart = {}) => ({
+    // Chart config (Excel-parity + 3D/dark-mode + inline style fields)
+    const buildNormalizedChartConfig = useCallback((chart = {}) => ({
         title: chart.title || 'Lab Metrics Comparison',
         titleAlign: chart.titleAlign || 'left',
         range: chart.range || 'A1:D5',
@@ -305,6 +309,7 @@ function LabSheetsWorkspaceInner() {
         lineCurve: chart.lineCurve || 'monotone',
         showMarkers: chart.showMarkers !== undefined ? Boolean(chart.showMarkers) : true,
         palette: chart.palette || 'emerald',
+        chartTheme: chart.chartTheme || 'auto',
         seriesCols: Array.isArray(chart.seriesCols) ? chart.seriesCols : [],
         legendPosition: chart.legendPosition || (chart.showLegend === false ? 'none' : 'bottom'),
         showLegend: chart.showLegend !== undefined ? Boolean(chart.showLegend) : (chart.legendPosition !== 'none'),
@@ -315,8 +320,14 @@ function LabSheetsWorkspaceInner() {
         yAxisTitle: chart.yAxisTitle || '',
         yAxisMin: chart.yAxisMin ?? '',
         yAxisMax: chart.yAxisMax ?? '',
-        switchRowCol: Boolean(chart.switchRowCol)
-    });
+        yAxisFormat: chart.yAxisFormat || 'auto',
+        switchRowCol: Boolean(chart.switchRowCol),
+        useFirstRowAsHeaders: chart.useFirstRowAsHeaders !== undefined ? chart.useFirstRowAsHeaders : 'auto',
+        useFirstColAsLabels: chart.useFirstColAsLabels !== undefined ? chart.useFirstColAsLabels : 'auto',
+        titleStyle: chart.titleStyle && typeof chart.titleStyle === 'object' ? chart.titleStyle : {},
+        xAxisTitleStyle: chart.xAxisTitleStyle && typeof chart.xAxisTitleStyle === 'object' ? chart.xAxisTitleStyle : {},
+        yAxisTitleStyle: chart.yAxisTitleStyle && typeof chart.yAxisTitleStyle === 'object' ? chart.yAxisTitleStyle : {}
+    }), []);
 
     const [chartConfig, setChartConfig] = useState(() => buildNormalizedChartConfig());
 
@@ -615,7 +626,8 @@ function LabSheetsWorkspaceInner() {
         },
         onRemoteOps: applyRemoteOpsToTab,
         onRemoteSync: applyRemoteFullSync,
-        onNavigateToTarget: navigateToSheetAndCell
+        onNavigateToTarget: navigateToSheetAndCell,
+        onRevisionCreated: () => setRevisionRefreshTick((n) => n + 1)
     });
 
     // =========================================================================
@@ -3534,70 +3546,102 @@ function LabSheetsWorkspaceInner() {
         return matches;
     }, [findQuery, matchCase, activeSheet?.cells]);
 
-    // Chart data builder (supports Switch Row/Column transposition)
-    const buildChartData = useCallback((rangeStr, seriesCols = [], switchRowCol = false) => {
-        const clean = String(rangeStr || 'A1:D5').trim().toUpperCase();
-        const [startStr, endStr] = clean.includes(':') ? clean.split(':') : [clean, clean];
-        const p1 = parseCellCoord(startStr);
-        const p2 = parseCellCoord(endStr);
-        if (!p1 || !p2) return { data: [], seriesKeys: [] };
-        const minR = Math.min(p1.row, p2.row);
-        const maxR = Math.max(p1.row, p2.row);
-        const minC = Math.min(p1.col, p2.col);
-        const maxC = Math.max(p1.col, p2.col);
-        const cells = activeSheet?.cells || {};
+    // Chart data builder (smart header + label column detection, plus Switch Row/Column transposition)
+    const buildChartData = useCallback((rangeStr, seriesCols = [], switchRowCol = false, options = {}) => (
+        buildChartDataFromCells(activeSheet?.cells || {}, rangeStr, seriesCols, switchRowCol, options)
+    ), [activeSheet?.cells]);
 
-        if (switchRowCol) {
-            const rowSeriesKeys = [];
-            for (let r = minR + 1; r <= maxR; r++) {
-                const lbl = cells[`${colToLetter(minC)}${r}`]?.val;
-                rowSeriesKeys.push(String(lbl || `Row ${r}`));
-            }
-            const chosenSeries = seriesCols?.length ? rowSeriesKeys.filter((k) => seriesCols.includes(k)) : rowSeriesKeys;
-            const categories = [];
-            for (let c = minC + 1; c <= maxC; c++) {
-                const catName = String(cells[`${colToLetter(c)}${minR}`]?.val ?? colToLetter(c));
-                const entry = { name: catName };
-                let anyNum = false;
-                for (let r = minR + 1; r <= maxR; r++) {
-                    const seriesKey = String(cells[`${colToLetter(minC)}${r}`]?.val || `Row ${r}`);
-                    const rawVal = cells[`${colToLetter(c)}${r}`]?.val;
-                    const n = Number(rawVal);
-                    if (!isNaN(n) && rawVal !== '' && rawVal !== undefined) {
-                        entry[seriesKey] = n;
-                        anyNum = true;
-                    }
+    const activeEditingChart = useMemo(
+        () => (activeSheet?.charts || []).find((c) => c.id === editingChartId) || null,
+        [activeSheet?.charts, editingChartId]
+    );
+
+    const effectiveChartConfig = useMemo(
+        () => (activeEditingChart ? buildNormalizedChartConfig(activeEditingChart) : chartConfig),
+        [activeEditingChart, buildNormalizedChartConfig, chartConfig]
+    );
+
+    const handleUpdateChartById = useCallback((chartId, patch) => {
+        if (!canEdit || !chartId || !patch) return;
+        updateTab((tab) => {
+            const next = cloneSheetsShallow(tab.sheets);
+            next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).map((ch) => {
+                if (ch.id !== chartId) return ch;
+                const updated = { ...ch, ...patch };
+                if (
+                    (patch.range !== undefined || patch.switchRowCol !== undefined || patch.useFirstRowAsHeaders !== undefined || patch.useFirstColAsLabels !== undefined) &&
+                    patch.seriesCols === undefined
+                ) {
+                    const rebuilt = buildChartDataFromCells(
+                        next[activeSheetIndex].cells || {},
+                        updated.range,
+                        [],
+                        Boolean(updated.switchRowCol),
+                        {
+                            useFirstRowAsHeaders: updated.useFirstRowAsHeaders ?? 'auto',
+                            useFirstColAsLabels: updated.useFirstColAsLabels ?? 'auto'
+                        }
+                    );
+                    updated.seriesCols = rebuilt.seriesKeys;
                 }
-                if (anyNum) categories.push(entry);
-            }
-            return { data: categories, seriesKeys: chosenSeries.length ? chosenSeries : rowSeriesKeys };
-        }
+                return updated;
+            });
+            return { sheets: next, isDirty: true };
+        });
+    }, [activeSheetIndex, canEdit, updateTab]);
 
-        const colKeys = [];
-        for (let c = minC + 1; c <= maxC; c++) {
-            const hdr = cells[`${colToLetter(c)}${minR}`]?.val;
-            colKeys.push(String(hdr || colToLetter(c)));
-        }
-        const chosenSeries = seriesCols?.length ? colKeys.filter((k) => seriesCols.includes(k)) : colKeys;
+    const handleCreateChartFromSelection = useCallback(() => {
+        if (!canEdit) return;
+        const range = selectionRange.start === selectionRange.end ? 'A1:D5' : `${selectionRange.start}:${selectionRange.end}`;
+        const built = buildChartData(range, [], Boolean(chartConfig.switchRowCol), {
+            useFirstRowAsHeaders: chartConfig.useFirstRowAsHeaders ?? 'auto',
+            useFirstColAsLabels: chartConfig.useFirstColAsLabels ?? 'auto'
+        });
+        const newId = `ch_${Date.now()}`;
+        const existingCount = (activeSheet?.charts || []).length;
+        const baseCfg = buildNormalizedChartConfig({ ...chartConfig, range, seriesCols: built.seriesKeys });
+        const nextChart = {
+            ...baseCfg,
+            id: newId,
+            title: chartConfig.title === 'Lab Metrics Comparison' ? 'Sheet Chart' : (chartConfig.title || 'Sheet Chart'),
+            x: 340 + (existingCount % 4) * 24,
+            y: 56 + (existingCount % 4) * 24,
+            width: 440,
+            height: 290
+        };
+        updateTab((tab) => {
+            const next = cloneSheetsShallow(tab.sheets);
+            next[activeSheetIndex].charts = [
+                ...(next[activeSheetIndex].charts || []),
+                nextChart
+            ];
+            return { sheets: next, isDirty: true };
+        });
+        setIsNewChartDraft(false);
+        setEditingChartId(newId);
+        setChartConfig(buildNormalizedChartConfig(nextChart));
+        setShowChartBuilder(true);
+        toast.success('Inserted embedded chart on active sheet');
+    }, [activeSheet?.charts, activeSheetIndex, buildChartData, buildNormalizedChartConfig, canEdit, chartConfig, selectionRange.end, selectionRange.start, updateTab]);
 
-        const rows = [];
-        for (let r = minR + 1; r <= maxR; r++) {
-            const label = String(cells[`${colToLetter(minC)}${r}`]?.val ?? `Row ${r}`);
-            const entry = { name: label };
-            let anyNum = false;
-            for (let c = minC + 1; c <= maxC; c++) {
-                const keyName = String(cells[`${colToLetter(c)}${minR}`]?.val || colToLetter(c));
-                const rawVal = cells[`${colToLetter(c)}${r}`]?.val;
-                const n = Number(rawVal);
-                if (!isNaN(n) && rawVal !== '' && rawVal !== undefined) {
-                    entry[keyName] = n;
-                    anyNum = true;
-                }
-            }
-            if (anyNum) rows.push(entry);
+    const handleToggleChartBuilder = useCallback(() => {
+        if (showChartBuilder) {
+            setShowChartBuilder(false);
+            return;
         }
-        return { data: rows, seriesKeys: chosenSeries.length ? chosenSeries : colKeys };
-    }, [activeSheet?.cells]);
+        setIsNewChartDraft(false);
+        const existing = activeSheet?.charts || [];
+        if (existing.length > 0 && (!editingChartId || !existing.some((c) => c.id === editingChartId))) {
+            const latest = existing[existing.length - 1];
+            setEditingChartId(latest.id);
+            setChartConfig(buildNormalizedChartConfig(latest));
+        } else if (!editingChartId && selectionRange?.start && selectionRange?.end && selectionRange.start !== selectionRange.end) {
+            const selRange = `${selectionRange.start}:${selectionRange.end}`;
+            const rebuilt = buildChartData(selRange, [], false);
+            setChartConfig((prev) => ({ ...prev, range: selRange, seriesCols: rebuilt.seriesKeys }));
+        }
+        setShowChartBuilder(true);
+    }, [activeSheet?.charts, buildChartData, buildNormalizedChartConfig, editingChartId, selectionRange?.end, selectionRange?.start, showChartBuilder]);
 
     // Jump to cell, range, or named range
     const handleJumpToTarget = useCallback((inputStr) => {
@@ -3623,6 +3667,7 @@ function LabSheetsWorkspaceInner() {
         const structure = analyzeSheetStructure(cells, selectedCell, selectionRange);
         return {
             title: activeTab?.title || 'Workbook',
+            sheetNames: (sheets || []).map((s) => s.name),
             activeSheet: activeSheet?.name || 'Sheet1',
             activeSheetName: activeSheet?.name || 'Sheet1',
             activeCell: selectedCell,
@@ -3638,24 +3683,106 @@ function LabSheetsWorkspaceInner() {
             usedRange: structure.usedRange,
             activeColumnDataRange: structure.activeColumnDataRange,
             structure,
+            freezeRows,
+            freezeCols,
+            autoFilterActive,
+            existingCharts: (activeSheet?.charts || []).map((c) => ({
+                id: c.id,
+                title: c.title,
+                type: c.type,
+                range: c.range
+            })),
             rowCount,
             colCount
         };
-    }, [activeSheet, activeTab?.title, colCount, rowCount, selectedCell, selectionRange]);
+    }, [activeSheet, activeTab?.title, autoFilterActive, colCount, freezeCols, freezeRows, rowCount, selectedCell, selectionRange, sheets]);
 
-    const handleApplyOfficeIntelAction = useCallback((action) => {
-        if (!action || !canEdit) return;
-        const cells = activeSheet?.cells || {};
-        const { patch, appliedRange, focusCell } = buildOfficeIntelSheetPatch(action, cells, selectedCell);
-        if (patch && Object.keys(patch).length > 0) {
-            commitCellChanges(patch);
-            if (focusCell) {
-                setSelectedCell(focusCell);
-                setSelectionRange(appliedRange || null);
+    const handleApplyOfficeIntelAction = useCallback((aiPayload) => {
+        if (!aiPayload || !canEdit) return false;
+        const curTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        if (!curTab) return false;
+        const curSheetIdx = Math.min(curTab.activeSheetIndex || 0, (curTab.sheets?.length || 1) - 1);
+
+        const outcome = executeOfficeIntelPlan({
+            aiPayload,
+            tab: curTab,
+            activeSheetIndex: curSheetIdx,
+            selectedCell,
+            selectionRange,
+            rowCount,
+            colCount,
+            colFilters,
+            buildChartConfigFn: buildNormalizedChartConfig
+        });
+
+        if (!outcome?.changed) {
+            const cells = activeSheet?.cells || {};
+            const { patch, appliedRange, focusCell } = buildOfficeIntelSheetPatch(aiPayload, cells, selectedCell);
+            if (patch && Object.keys(patch).length > 0) {
+                commitCellChanges(patch);
+                if (focusCell) {
+                    setSelectedCell(focusCell);
+                    setSelectionRange(appliedRange || null);
+                }
+                focusGridContainer();
+                return true;
             }
-            focusGridContainer();
+            return false;
         }
-    }, [activeSheet?.cells, canEdit, commitCellChanges, focusGridContainer, selectedCell]);
+
+        const tabPatch = {
+            sheets: outcome.workingSheets,
+            activeSheetIndex: outcome.activeSheetIndex,
+            undoStack: [...(curTab.undoStack || []).slice(-39), outcome.undoSnapshot],
+            redoStack: [],
+            isDirty: true,
+            isPristineStarter: false
+        };
+        if (outcome.title !== undefined && outcome.title !== curTab.title) tabPatch.title = outcome.title;
+        if (outcome.namedRanges !== undefined) tabPatch.namedRanges = outcome.namedRanges;
+        if (outcome.condRules !== undefined) tabPatch.condRules = outcome.condRules;
+        if (outcome.freezeRows !== undefined) tabPatch.freezeRows = outcome.freezeRows;
+        if (outcome.freezeCols !== undefined) tabPatch.freezeCols = outcome.freezeCols;
+
+        updateTab(tabPatch, curTab.id);
+
+        if (outcome.colFilters !== undefined) setColFilters(outcome.colFilters);
+        if (outcome.autoFilterActive !== null && outcome.autoFilterActive !== undefined) {
+            setAutoFilterActive(Boolean(outcome.autoFilterActive));
+        }
+
+        if (outcome.focusCell) {
+            setSelectedCell(outcome.focusCell);
+            setSelectionRange(outcome.selectionRange || { start: outcome.focusCell, end: outcome.focusCell });
+        }
+        if (outcome.createdChartId) {
+            const targetSheet = outcome.workingSheets[outcome.activeSheetIndex];
+            const created = (targetSheet?.charts || []).find((c) => c.id === outcome.createdChartId);
+            setEditingChartId(outcome.createdChartId);
+            setIsNewChartDraft(false);
+            if (created) setChartConfig(buildNormalizedChartConfig(created));
+        }
+
+        if (curTab.docId) {
+            collab.queueOps(curTab.docId, [{ type: 'sheets_replace', sheets: outcome.workingSheets }]);
+        }
+
+        focusGridContainer();
+        return true;
+    }, [
+        activeSheet?.cells,
+        buildNormalizedChartConfig,
+        canEdit,
+        colCount,
+        colFilters,
+        collab,
+        commitCellChanges,
+        focusGridContainer,
+        rowCount,
+        selectedCell,
+        selectionRange,
+        updateTab
+    ]);
 
     const unresolvedCommentCount = useMemo(() => {
         return collab.comments.filter((c) => !c.parent_id && !c.resolved).length;
@@ -3682,12 +3809,12 @@ function LabSheetsWorkspaceInner() {
         { id: 'find', category: 'Edit', label: 'Find & Replace', shortcut: 'Ctrl+F', keywords: 'search replace', onRun: () => setShowFindReplace(true) },
         { id: 'ribbon', category: 'View', label: ribbonMode === 'classic' ? 'Switch to Simplified Ribbon' : 'Switch to Classic Grouped Ribbon', keywords: 'toolbar density layout', onRun: () => handleToggleRibbonMode() },
         { id: 'autosum', category: 'Formula', label: 'AutoSum Active Range', shortcut: 'Alt+=', keywords: 'sum formula total', disabled: !canEdit, onRun: () => handleAutoSum() },
-        { id: 'chart', category: 'Insert', label: 'Open Chart Builder & Inspector', keywords: 'bar line pie chart', onRun: () => setShowChartBuilder((v) => !v) },
+        { id: 'chart', category: 'Insert', label: 'Open Chart Builder & Inspector', keywords: 'bar line pie chart', onRun: () => handleToggleChartBuilder() },
         { id: 'comments', category: 'Review', label: 'Toggle Cell Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'notes review', onRun: () => setShowCommentsDrawer((v) => !v) }
     ], [
         canEdit, canDownload, saveActiveWorkbook, handleExportXlsx, handleExportCsv, updateTab,
         activeSheetIndex, selectedCell, handleApplyBorders, handleToggleMerge, handleSortColumn,
-        ribbonMode, handleToggleRibbonMode, handleAutoSum
+        ribbonMode, handleToggleRibbonMode, handleAutoSum, handleToggleChartBuilder
     ]);
 
     // Restricted Share Login CTA screen
@@ -3840,16 +3967,9 @@ function LabSheetsWorkspaceInner() {
                 onToggleComments={() => setShowCommentsDrawer((v) => !v)}
                 hasDocId={Boolean(activeTab?.docId)}
                 isAuthenticated={isAuthenticated}
-                onOpenRevisions={async () => {
+                onOpenRevisions={() => {
+                    setRevisionsInitialCreateNamed(false);
                     setShowRevisions(true);
-                    if (!activeTab?.docId) return;
-                    setRevisionsLoading(true);
-                    try {
-                        const res = await api.get(`/office/documents/${activeTab.docId}/revisions`, { headers: collab.getCollabHeaders() });
-                        setRevisions(res.data?.data || []);
-                    } finally {
-                        setRevisionsLoading(false);
-                    }
                 }}
                 onOpenSchoolData={() => setShowSchoolData(true)}
                 onOpenShare={() => setShowShareModal(true)}
@@ -3858,7 +3978,7 @@ function LabSheetsWorkspaceInner() {
                     setShowOfficeIntel((v) => !v);
                 }}
                 showChartBuilder={showChartBuilder}
-                onToggleChartBuilder={() => setShowChartBuilder((v) => !v)}
+                onToggleChartBuilder={handleToggleChartBuilder}
                 onSave={saveActiveWorkbook}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
@@ -3898,7 +4018,14 @@ function LabSheetsWorkspaceInner() {
                 onRename={() => setOpenRenameSignal((n) => n + 1)}
                 onSaveAs={() => setShowSaveAsModal(true)}
                 onMakeCopy={handleMakeCopy}
-                onOpenRevisions={() => setShowRevisions(true)}
+                onOpenRevisions={() => {
+                    setRevisionsInitialCreateNamed(false);
+                    setShowRevisions(true);
+                }}
+                onSaveNamedVersion={() => {
+                    setRevisionsInitialCreateNamed(true);
+                    setShowRevisions(true);
+                }}
                 onOpenPrintPreview={() => setShowPrintPreview(true)}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
@@ -3997,41 +4124,7 @@ function LabSheetsWorkspaceInner() {
                 })}
                 onOpenImageModal={() => setImageModal({ isOpen: true, coord: selectedCell })}
                 onAddCommentAtCell={() => setShowCommentsDrawer(true)}
-                onCreateChartFromSelection={() => {
-                    const range = selectionRange.start === selectionRange.end ? 'A1:D5' : `${selectionRange.start}:${selectionRange.end}`;
-                    const built = buildChartData(range, []);
-                    const newId = `ch_${Date.now()}`;
-                    const nextChart = {
-                        id: newId,
-                        title: chartConfig.title || 'Sheet Chart',
-                        type: chartConfig.type || 'bar',
-                        palette: chartConfig.palette || 'emerald',
-                        range,
-                        seriesCols: built.seriesKeys,
-                        x: 360,
-                        y: 56,
-                        width: 420,
-                        height: 280
-                    };
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        next[activeSheetIndex].charts = [
-                            ...(next[activeSheetIndex].charts || []),
-                            nextChart
-                        ];
-                        return { sheets: next, isDirty: true };
-                    });
-                    setEditingChartId(newId);
-                    setChartConfig({
-                        title: nextChart.title,
-                        range: nextChart.range,
-                        type: nextChart.type,
-                        palette: nextChart.palette,
-                        seriesCols: nextChart.seriesCols
-                    });
-                    setShowChartBuilder(true);
-                    toast.success('Inserted embedded chart on active sheet');
-                }}
+                onCreateChartFromSelection={handleCreateChartFromSelection}
                 onInsertStamp={(kind) => {
                     const val = kind === 'date' ? new Date().toISOString().slice(0, 10) : new Date().toTimeString().slice(0, 5);
                     commitCellChanges({ [selectedCell]: { val } });
@@ -4098,7 +4191,7 @@ function LabSheetsWorkspaceInner() {
                     setOfficeIntelMode('chat');
                     setShowOfficeIntel((v) => !v);
                 }}
-                onToggleChartBuilder={() => setShowChartBuilder((v) => !v)}
+                onToggleChartBuilder={handleToggleChartBuilder}
                 onToggleCommentsDrawer={() => setShowCommentsDrawer((v) => !v)}
                 onOpenCommandPalette={() => setShowCommandPalette(true)}
             />
@@ -4173,40 +4266,7 @@ function LabSheetsWorkspaceInner() {
                 onToggleAutoFilter={() => setAutoFilterActive((v) => !v)}
                 onSortColumn={handleSortColumn}
                 onAutoSum={handleAutoSum}
-                onCreateChartFromSelection={() => {
-                    const range = selectionRange.start === selectionRange.end ? 'A1:D5' : `${selectionRange.start}:${selectionRange.end}`;
-                    const built = buildChartData(range, []);
-                    const newId = `ch_${Date.now()}`;
-                    const nextChart = {
-                        id: newId,
-                        title: chartConfig.title || 'Sheet Chart',
-                        type: chartConfig.type || 'bar',
-                        palette: chartConfig.palette || 'emerald',
-                        range,
-                        seriesCols: built.seriesKeys,
-                        x: 360,
-                        y: 56,
-                        width: 420,
-                        height: 280
-                    };
-                    updateTab((tab) => {
-                        const next = cloneSheetsShallow(tab.sheets);
-                        next[activeSheetIndex].charts = [
-                            ...(next[activeSheetIndex].charts || []),
-                            nextChart
-                        ];
-                        return { sheets: next, isDirty: true };
-                    });
-                    setEditingChartId(newId);
-                    setChartConfig({
-                        title: nextChart.title,
-                        range: nextChart.range,
-                        type: nextChart.type,
-                        palette: nextChart.palette,
-                        seriesCols: nextChart.seriesCols
-                    });
-                    setShowChartBuilder(true);
-                }}
+                onCreateChartFromSelection={handleCreateChartFromSelection}
                 onOpenHyperlinkModal={() => setHyperlinkModal({
                     isOpen: true,
                     coord: selectedCell,
@@ -4455,7 +4515,10 @@ function LabSheetsWorkspaceInner() {
                                 return { sheets: next, isDirty: true };
                             })}
                             onDeleteChart={(chartId) => {
-                                if (editingChartId === chartId) setEditingChartId(null);
+                                if (editingChartId === chartId) {
+                                    setEditingChartId(null);
+                                    setIsNewChartDraft(true);
+                                }
                                 updateTab((tab) => {
                                     const next = cloneSheetsShallow(tab.sheets);
                                     next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).filter((ch) => ch.id !== chartId);
@@ -4463,10 +4526,12 @@ function LabSheetsWorkspaceInner() {
                                 });
                             }}
                             onInspectChart={(chart) => {
+                                setIsNewChartDraft(false);
                                 setEditingChartId(chart.id);
                                 setChartConfig(buildNormalizedChartConfig(chart));
                                 setShowChartBuilder(true);
                             }}
+                            onUpdateChart={handleUpdateChartById}
                         />
                     }
                 />
@@ -4510,29 +4575,36 @@ function LabSheetsWorkspaceInner() {
                     isDark={isDark}
                     canEdit={canEdit}
                     selectionRange={selectionRange}
-                    chartConfig={chartConfig}
+                    chartConfig={effectiveChartConfig}
                     setChartConfig={setChartConfig}
-                    availableCols={buildChartData(chartConfig.range, [], chartConfig.switchRowCol).seriesKeys}
+                    availableCols={buildChartData(
+                        effectiveChartConfig.range,
+                        [],
+                        effectiveChartConfig.switchRowCol,
+                        {
+                            useFirstRowAsHeaders: effectiveChartConfig.useFirstRowAsHeaders ?? 'auto',
+                            useFirstColAsLabels: effectiveChartConfig.useFirstColAsLabels ?? 'auto'
+                        }
+                    ).seriesKeys}
                     activeSheetCharts={activeSheet?.charts || []}
                     statsSummary={selectionStats}
-                    editingChartId={editingChartId}
-                    onUpdateEditingChart={(chartId, patch) => {
-                        updateTab((tab) => {
-                            const next = cloneSheetsShallow(tab.sheets);
-                            next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).map((ch) => {
-                                if (ch.id !== chartId) return ch;
-                                const updated = { ...ch, ...patch };
-                                if ((patch.range !== undefined || patch.switchRowCol !== undefined) && patch.seriesCols === undefined) {
-                                    const rebuilt = buildChartData(updated.range, [], Boolean(updated.switchRowCol));
-                                    updated.seriesCols = rebuilt.seriesKeys;
-                                }
-                                return updated;
-                            });
-                            return { sheets: next, isDirty: true };
-                        });
+                    editingChartId={activeEditingChart ? activeEditingChart.id : null}
+                    onUpdateEditingChart={handleUpdateChartById}
+                    onClearEditingChart={() => {
+                        setIsNewChartDraft(true);
+                        setEditingChartId(null);
+                        if (selectionRange?.start && selectionRange?.end && selectionRange.start !== selectionRange.end) {
+                            const nextRange = `${selectionRange.start}:${selectionRange.end}`;
+                            const rebuilt = buildChartData(nextRange, [], false);
+                            setChartConfig((prev) => buildNormalizedChartConfig({
+                                ...prev,
+                                range: nextRange,
+                                seriesCols: rebuilt.seriesKeys
+                            }));
+                        }
                     }}
-                    onClearEditingChart={() => setEditingChartId(null)}
                     onSelectChartForEdit={(chart) => {
+                        setIsNewChartDraft(false);
                         setEditingChartId(chart.id);
                         setChartConfig(buildNormalizedChartConfig(chart));
                     }}
@@ -4540,43 +4612,54 @@ function LabSheetsWorkspaceInner() {
                         const nextRange = selectionRange?.start && selectionRange?.end
                             ? (selectionRange.start === selectionRange.end ? selectionRange.start : `${selectionRange.start}:${selectionRange.end}`)
                             : 'A1:D5';
-                        const rebuilt = buildChartData(nextRange, [], Boolean(chartConfig.switchRowCol));
+                        const rebuilt = buildChartData(nextRange, [], Boolean(effectiveChartConfig.switchRowCol), {
+                            useFirstRowAsHeaders: effectiveChartConfig.useFirstRowAsHeaders ?? 'auto',
+                            useFirstColAsLabels: effectiveChartConfig.useFirstColAsLabels ?? 'auto'
+                        });
                         setChartConfig((prev) => ({ ...prev, range: nextRange, seriesCols: rebuilt.seriesKeys }));
-                        if (editingChartId && canEdit) {
-                            updateTab((tab) => {
-                                const next = cloneSheetsShallow(tab.sheets);
-                                next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).map((ch) => (
-                                    ch.id === editingChartId ? { ...ch, range: nextRange, seriesCols: rebuilt.seriesKeys } : ch
-                                ));
-                                return { sheets: next, isDirty: true };
-                            });
+                        if (activeEditingChart && canEdit) {
+                            handleUpdateChartById(activeEditingChart.id, { range: nextRange, seriesCols: rebuilt.seriesKeys });
                         }
                     }}
                     onInsertEmbeddedChart={() => {
-                        const built = buildChartData(chartConfig.range, chartConfig.seriesCols, Boolean(chartConfig.switchRowCol));
+                        const built = buildChartData(
+                            effectiveChartConfig.range,
+                            effectiveChartConfig.seriesCols,
+                            Boolean(effectiveChartConfig.switchRowCol),
+                            {
+                                useFirstRowAsHeaders: effectiveChartConfig.useFirstRowAsHeaders ?? 'auto',
+                                useFirstColAsLabels: effectiveChartConfig.useFirstColAsLabels ?? 'auto'
+                            }
+                        );
                         const newId = `ch_${Date.now()}`;
                         const existingCount = (activeSheet?.charts || []).length;
+                        const inserted = {
+                            ...buildNormalizedChartConfig(effectiveChartConfig),
+                            id: newId,
+                            seriesCols: built.seriesKeys,
+                            x: 340 + (existingCount % 4) * 28,
+                            y: 48 + (existingCount % 4) * 28,
+                            width: 440,
+                            height: 290
+                        };
                         updateTab((tab) => {
                             const next = cloneSheetsShallow(tab.sheets);
                             next[activeSheetIndex].charts = [
                                 ...(next[activeSheetIndex].charts || []),
-                                {
-                                    ...buildNormalizedChartConfig(chartConfig),
-                                    id: newId,
-                                    seriesCols: built.seriesKeys,
-                                    x: 340 + (existingCount % 4) * 28,
-                                    y: 48 + (existingCount % 4) * 28,
-                                    width: 420,
-                                    height: 280
-                                }
+                                inserted
                             ];
                             return { sheets: next, isDirty: true };
                         });
+                        setIsNewChartDraft(false);
                         setEditingChartId(newId);
-                        toast.success(editingChartId ? 'Saved chart copy on active sheet' : 'Inserted floating chart on active sheet');
+                        setChartConfig(buildNormalizedChartConfig(inserted));
+                        toast.success(activeEditingChart ? 'Saved chart copy on active sheet' : 'Inserted floating chart on active sheet');
                     }}
                     onDeleteEmbeddedChart={(id) => {
-                        if (editingChartId === id) setEditingChartId(null);
+                        if (editingChartId === id) {
+                            setEditingChartId(null);
+                            setIsNewChartDraft(true);
+                        }
                         updateTab((tab) => {
                             const next = cloneSheetsShallow(tab.sheets);
                             next[activeSheetIndex].charts = (next[activeSheetIndex].charts || []).filter((ch) => ch.id !== id);
@@ -4614,6 +4697,7 @@ function LabSheetsWorkspaceInner() {
                         commitCellChanges({ [selectedCell]: { formula: String(formulaStr) } });
                         focusGridContainer();
                     }}
+                    onUndo={handleUndo}
                 />
             </div>
 
@@ -4899,22 +4983,58 @@ function LabSheetsWorkspaceInner() {
                         setSchoolDataLoading(false);
                     }
                 }}
-                showRevisions={showRevisions}
-                onCloseRevisions={() => setShowRevisions(false)}
-                revisions={revisions}
-                revisionsLoading={revisionsLoading}
-                onRestoreRevision={(rev) => {
-                    const content = typeof rev.content === 'string' ? JSON.parse(rev.content || '{}') : (rev.content || {});
-                    if (Array.isArray(content.sheets) && content.sheets.length > 0) {
-                        updateTab({ sheets: content.sheets, isDirty: true });
-                        setShowRevisions(false);
-                        toast.success(`Restored Version ${rev.version_number}`);
-                    }
-                }}
                 showShortcuts={showShortcuts}
                 onCloseShortcuts={() => setShowShortcuts(false)}
                 showPrintPreview={showPrintPreview}
                 onClosePrintPreview={() => setShowPrintPreview(false)}
+            />
+
+            <OfficeVersionHistoryModal
+                isOpen={showRevisions}
+                onClose={() => {
+                    setShowRevisions(false);
+                    setRevisionsInitialCreateNamed(false);
+                }}
+                isDark={isDark}
+                canEdit={canEdit}
+                isAuthenticated={isAuthenticated}
+                docId={activeTab?.docId || null}
+                docTitle={activeTab?.title || 'Untitled Workbook'}
+                shareHeaders={collab.getCollabHeaders()}
+                liveSheets={sheets}
+                initialCreateNamed={revisionsInitialCreateNamed}
+                refreshSignal={revisionRefreshTick}
+                onRestoreSuccess={(restored) => {
+                    const content = restored?.snapshot || restored || {};
+                    if (Array.isArray(content.sheets) && content.sheets.length > 0) {
+                        commitPendingEditIfAny();
+                        const nextTabPatch = {
+                            sheets: content.sheets,
+                            activeSheetIndex: 0,
+                            version: Number(restored?.version) || (activeTab?.version || 1) + 1,
+                            isDirty: false
+                        };
+                        if (content.condRules) nextTabPatch.condRules = content.condRules;
+                        if (content.namedRanges) nextTabPatch.namedRanges = content.namedRanges;
+                        updateTab(nextTabPatch);
+                        depGraphRef.current.rebuildWorkbook(content.sheets);
+                    }
+                }}
+                onMakeCopySuccess={(newDoc) => {
+                    if (!newDoc?.id) return;
+                    const content = typeof newDoc.current_content === 'string'
+                        ? JSON.parse(newDoc.current_content || '{}')
+                        : (newDoc.current_content || {});
+                    openWorkbookInTab({
+                        docId: newDoc.id,
+                        title: newDoc.title || 'Workbook Copy',
+                        version: Number(newDoc.version) || 1,
+                        permission: 'edit',
+                        sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
+                        condRules: content.condRules || [],
+                        namedRanges: content.namedRanges || {}
+                    }, { replaceCurrentIfStarter: false });
+                }}
             />
 
             <OfficeAppWelcomeHub

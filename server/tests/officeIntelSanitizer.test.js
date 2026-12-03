@@ -1,4 +1,5 @@
 const {
+    analyzePromptIntent,
     sanitizeOfficeIntelSpreadsheetResponse,
     sanitizeAggregateFormulaWithStructure,
     analyzeTableDataStructure
@@ -145,5 +146,68 @@ describe('officeIntelSanitizer', () => {
     test('preserves valid direct single-row or explicit formula untouched when no summary contamination exists', () => {
         const out = sanitizeAggregateFormulaWithStructure('=AVERAGE(C2:C5)', marksStructure, { targetCoord: 'C7' });
         expect(out).toBe('=AVERAGE(C2:C5)');
+    });
+
+    test('strips unsolicited Total/Max/Min columns and rows when prompt asks strictly for data/products', () => {
+        const intent = analyzePromptIntent('Create a new sheet called Products and generate 5 electronics products (SKU, Name, Price, Stock)');
+        expect(intent.wantsDataOnly).toBe(true);
+        expect(intent.requestedAggregates).toBe(false);
+
+        const res = sanitizeOfficeIntelSpreadsheetResponse({
+            actions: [
+                { type: 'create_sheet', sheetName: 'Products' },
+                {
+                    type: 'generate_table',
+                    targetSheet: 'Products',
+                    tableData: {
+                        startCell: 'A1',
+                        headers: ['SKU', 'Name', 'Price', 'Stock', 'Total Value'],
+                        rows: [
+                            ['P1', 'Keyboard', 40, 10, '=C2*D2'],
+                            ['P2', 'Mouse', 25, 20, '=C3*D3'],
+                            ['Total', '', '=SUM(C2:C3)', '=SUM(D2:D3)', '=SUM(E2:E3)']
+                        ]
+                    }
+                }
+            ],
+            tableData: {
+                startCell: 'A1',
+                headers: ['SKU', 'Name', 'Price', 'Stock', 'Total'],
+                rows: [
+                    ['P1', 'Keyboard', 40, 10, '=C2*D2'],
+                    ['P2', 'Mouse', 25, 20, '=C3*D3'],
+                    ['Max', '', '=MAX(C2:C3)', '=MAX(D2:D3)', '']
+                ]
+            },
+            summaryRows: [{ label: 'Total', row: 4, cells: { C: '=SUM(C2:C3)' } }]
+        }, { structure: { isEmpty: true } }, 'Create a new sheet called Products and generate 5 electronics products');
+
+        expect(res.tableData.headers).toEqual(['SKU', 'Name', 'Price', 'Stock']);
+        expect(res.tableData.rows).toHaveLength(2);
+        expect(res.summaryRows).toBeUndefined();
+        expect(res.actions[1].tableData.headers).toEqual(['SKU', 'Name', 'Price', 'Stock']);
+        expect(res.actions[1].tableData.rows).toHaveLength(2);
+        expect(Array.isArray(res.suggestedActions)).toBe(true);
+        expect(res.suggestedActions.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('preserves aggregates when explicitly requested and always returns suggestedActions', () => {
+        const res = sanitizeOfficeIntelSpreadsheetResponse({
+            action: 'generate_table',
+            tableData: {
+                startCell: 'A1',
+                headers: ['Student', 'Math', 'Science', 'Total'],
+                rows: [
+                    ['Aarav', 85, 90, '=SUM(B2:C2)'],
+                    ['Diya', 92, 95, '=SUM(B3:C3)'],
+                    ['Max', '=MAX(B2:B4)', '=MAX(C2:C4)', '']
+                ]
+            }
+        }, { structure: { isEmpty: true } }, 'Create student marks table with Total per student and Max of each subject');
+
+        expect(res.tableData.headers).toEqual(['Student', 'Math', 'Science', 'Total']);
+        expect(res.tableData.rows).toHaveLength(3);
+        expect(res.tableData.rows[2][1]).toBe('=MAX(B2:B3)');
+        expect(res.suggestedActions.length).toBeGreaterThanOrEqual(2);
     });
 });

@@ -41,6 +41,64 @@ async function ensureOfficeCollabSchema() {
                 CREATE INDEX IF NOT EXISTS "idx_office_comments_doc_sheet"
                 ON "office_document_comments"("document_id", "sheet_name", "cell_key");
             `).catch(() => null);
+            await prisma.$executeRawUnsafe(`
+                CREATE TABLE IF NOT EXISTS "office_document_revisions" (
+                    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+                    "document_id" UUID NOT NULL,
+                    "author_id" UUID,
+                    "version_number" INTEGER NOT NULL DEFAULT 1,
+                    "version_name" VARCHAR(180),
+                    "is_named" BOOLEAN NOT NULL DEFAULT FALSE,
+                    "is_auto" BOOLEAN NOT NULL DEFAULT TRUE,
+                    "author_name" VARCHAR(200),
+                    "author_color" VARCHAR(32),
+                    "collaborator_ids" JSONB NOT NULL DEFAULT '[]',
+                    "diff_meta" JSONB NOT NULL DEFAULT '{}',
+                    "snapshot" JSONB NOT NULL DEFAULT '{}',
+                    "change_summary" TEXT,
+                    "created_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT "office_document_revisions_pkey" PRIMARY KEY ("id"),
+                    CONSTRAINT "fk_office_revisions_doc"
+                        FOREIGN KEY ("document_id") REFERENCES "office_documents"("id") ON DELETE CASCADE
+                );
+            `).catch(() => null);
+            await prisma.$executeRawUnsafe(`
+                ALTER TABLE "office_document_revisions"
+                    ADD COLUMN IF NOT EXISTS "version_name" VARCHAR(180),
+                    ADD COLUMN IF NOT EXISTS "is_named" BOOLEAN NOT NULL DEFAULT FALSE,
+                    ADD COLUMN IF NOT EXISTS "is_auto" BOOLEAN NOT NULL DEFAULT TRUE,
+                    ADD COLUMN IF NOT EXISTS "author_name" VARCHAR(200),
+                    ADD COLUMN IF NOT EXISTS "author_color" VARCHAR(32),
+                    ADD COLUMN IF NOT EXISTS "collaborator_ids" JSONB NOT NULL DEFAULT '[]',
+                    ADD COLUMN IF NOT EXISTS "diff_meta" JSONB NOT NULL DEFAULT '{}';
+            `).catch(() => null);
+            await prisma.$executeRawUnsafe(`
+                CREATE TABLE IF NOT EXISTS "office_document_change_events" (
+                    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+                    "document_id" UUID NOT NULL,
+                    "revision_id" UUID,
+                    "author_id" UUID,
+                    "author_name" VARCHAR(200),
+                    "author_color" VARCHAR(32),
+                    "sheet_name" VARCHAR(120),
+                    "action_type" VARCHAR(64) NOT NULL DEFAULT 'edit',
+                    "cell_range" VARCHAR(64),
+                    "cells_changed" JSONB NOT NULL DEFAULT '[]',
+                    "summary" TEXT,
+                    "created_at" TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    CONSTRAINT "office_document_change_events_pkey" PRIMARY KEY ("id"),
+                    CONSTRAINT "fk_office_change_events_doc"
+                        FOREIGN KEY ("document_id") REFERENCES "office_documents"("id") ON DELETE CASCADE
+                );
+            `).catch(() => null);
+            await prisma.$executeRawUnsafe(`
+                CREATE INDEX IF NOT EXISTS "idx_office_change_events_doc"
+                ON "office_document_change_events"("document_id", "created_at" DESC);
+            `).catch(() => null);
+            await prisma.$executeRawUnsafe(`
+                CREATE INDEX IF NOT EXISTS "idx_office_change_events_rev"
+                ON "office_document_change_events"("revision_id");
+            `).catch(() => null);
         })();
     }
     return schemaEnsuredPromise;

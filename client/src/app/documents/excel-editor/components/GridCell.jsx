@@ -191,6 +191,7 @@ const GridCell = React.memo(function GridCell({
                 backgroundColor: resolvedBaseBg,
                 backgroundImage: selectionOverlayGradient,
                 color: effectiveColor,
+                fontFamily: cellData?.fontFamily || undefined,
                 fontSize: cellData?.fontSize ? `${cellData.fontSize}px` : undefined,
                 fontWeight: cellData?.bold ? '700' : undefined,
                 fontStyle: cellData?.italic ? 'italic' : undefined,
@@ -259,9 +260,10 @@ const GridCell = React.memo(function GridCell({
                             )
                         )}px`,
                         minHeight: `${heightPx}px`,
-                        height: `${Math.max(heightPx, Math.min(160, String(editDraftValue || '').split('\n').length * 18 + 10))}px`
+                        height: `${Math.max(heightPx, Math.min(160, String(editDraftValue || '').split('\n').length * 18 + 10))}px`,
+                        fontFamily: cellData?.fontFamily || undefined
                     }}
-                    className={`absolute left-0 top-0 px-1.5 py-1 text-xs font-mono leading-[1.35] resize-none overflow-y-auto focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
+                    className={`absolute left-0 top-0 px-1.5 py-1 text-xs ${cellData?.fontFamily ? '' : 'font-mono'} leading-[1.35] resize-none overflow-y-auto focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
                         isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
                     }`}
                 />

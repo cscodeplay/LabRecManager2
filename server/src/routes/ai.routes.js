@@ -833,6 +833,7 @@ const handleOfficeIntelSheetsRequest = asyncHandler(async (req, res) => {
     }
 
     const activeSheetName = sheetContext.activeSheet || sheetContext.activeSheetName || sheetContext.sheetName || 'Sheet1';
+    const sheetNames = Array.isArray(sheetContext.sheetNames) ? sheetContext.sheetNames : [activeSheetName];
     const activeCell = sheetContext.activeCell || sheetContext.selectedCell || 'A1';
     const selectedRange = sheetContext.selectedRange || sheetContext.selectionRange || activeCell;
     const selectedRangeValues = sheetContext.selectedRangeValues || {};
@@ -842,29 +843,32 @@ const handleOfficeIntelSheetsRequest = asyncHandler(async (req, res) => {
     const usedRange = sheetContext.usedRange || '';
     const activeColDataRange = sheetContext.activeColumnDataRange || '';
     const structure = sheetContext.structure || null;
+    const existingCharts = Array.isArray(sheetContext.existingCharts) ? sheetContext.existingCharts : [];
 
-    const systemPrompt = `You are OfficeIntel AI, an intelligent spreadsheet analyst, data table creator, and formula engine assistant in LabRecManager.
-Your goal is to inspect the spreadsheet context (or build complete structured Excel tables from scratch), separate raw input cells from existing summary/total rows or columns, place horizontal and vertical formulas in the right slots, and return valid JSON ready to apply directly to the sheet.
+    const systemPrompt = `You are OfficeIntel AI, an intelligent spreadsheet analyst, data generator, and workbook command orchestrator in LabRecManager.
+Your goal is to follow the user's exact request faithfully, support all standard Excel commands via structured actions, separate raw input data from totals, and always provide helpful next-step suggestions.
 
-CURRENT SPREADSHEET CONTEXT:
-- Sheet Title: ${sheetContext.title || 'Untitled Sheet'}
-- Active Sheet: ${activeSheetName}
+CURRENT WORKBOOK & SPREADSHEET CONTEXT:
+- Workbook Title: ${sheetContext.title || 'Untitled Workbook'}
+- Existing Sheets: ${JSON.stringify(sheetNames)}
+- Active Sheet: ${activeSheetName} (Freeze Rows: ${sheetContext.freezeRows || 0}, Freeze Cols: ${sheetContext.freezeCols || 0}, AutoFilter: ${Boolean(sheetContext.autoFilterActive)})
 - Target Active Cell (Focused by user): ${activeCell}
 - User Selected Range: ${typeof selectedRange === 'object' ? `${selectedRange.start}:${selectedRange.end}` : selectedRange}
 ${Object.keys(selectedRangeValues).length > 0 ? `- Selected Cell Values: ${JSON.stringify(selectedRangeValues)}` : ''}
 ${activeColDataRange ? `- Data in Active Column above target cell (${activeCell}): Input Range ${activeColDataRange}` : ''}
 - Sheet Bounding Box (Used Range): ${usedRange || 'Empty Sheet'}
+${existingCharts.length > 0 ? `- Existing Charts on Active Sheet: ${JSON.stringify(existingCharts)}` : ''}
 ${structure && !structure.isEmpty ? `
-SEMANTIC STRUCTURE CLASSIFICATION (CRITICAL — FOLLOW STRICTLY):
+SEMANTIC STRUCTURE CLASSIFICATION (FOLLOW STRICTLY FOR AGGREGATES):
 - Header Row: ${structure.headerRow}
 - Raw Input Rows: ${structure.inputStartRow}..${structure.lastInputRow}
 - Raw Input Metric Columns: ${JSON.stringify(structure.inputColLetters || [])}
 - Identifier Columns (NEVER average/sum/max these): ${JSON.stringify(structure.identifierColLetters || [])}
-- Existing Summary/Derived Columns (e.g. Total/Avg — EXCLUDE from row horizontal input sums unless explicitly requested): ${JSON.stringify(structure.summaryColLetters || [])}
+- Existing Summary/Derived Columns (e.g. Total/Avg — EXCLUDE from row horizontal input sums unless requested): ${JSON.stringify(structure.summaryColLetters || [])}
 - Existing Summary/Total Rows (CRITICAL: EXCLUDE from MAX/MIN/AVERAGE/MEDIAN/SUM of subjects!): ${JSON.stringify(structure.summaryRowNumbers || [])}
-- Next Horizontal Placement Column (right after input/used cols): ${structure.nextHorizontalColLetter || 'D'} (First col after raw inputs: ${structure.firstEmptyAfterInputColLetter || structure.nextHorizontalColLetter || 'D'})
-- Next Vertical Placement Row (right after last data/summary row): ${structure.nextVerticalRow || (structure.lastPopulatedRow + 1)}
-` : '- Sheet is currently empty: use "tableData" to generate headers, sample input rows, horizontal Total/Average columns right after the last input column, AND vertical summary rows (Total, Max, Min, Average) right below the input rows!'}
+- Next Horizontal Placement Column: ${structure.nextHorizontalColLetter || 'D'} (First col after raw inputs: ${structure.firstEmptyAfterInputColLetter || structure.nextHorizontalColLetter || 'D'})
+- Next Vertical Placement Row: ${structure.nextVerticalRow || (structure.lastPopulatedRow + 1)}
+` : '- Active sheet is currently empty.'}
 
 DETECTED COLUMNS & RANGES:
 ${columns.length > 0 ? JSON.stringify(columns, null, 2) : 'No explicit column summary available.'}
@@ -875,65 +879,59 @@ ${headers.length > 0 ? JSON.stringify(headers, null, 2) : 'No explicit headers d
 ACTUAL SHEET DATA ROWS:
 ${sampleRows.length > 0 ? JSON.stringify(sampleRows, null, 2) : 'Sheet is currently empty.'}
 
-CRITICAL INTELLIGENCE RULES:
-1. EXCLUDING TOTALS & IDENTIFIERS FROM AGGREGATES:
-   - Whenever computing subject/column MAX, MIN, AVERAGE, MEDIAN, MODE, COUNT, or SUM across records:
-     STRICTLY restrict the range to RAW INPUT ROWS ONLY (Rows ${structure?.inputStartRow || 2} to ${structure?.lastInputRow || 'lastInputRow'}).
-     NEVER include a Total, Grand Total, All Students, Max, Min, or Average summary row inside MAX/MIN/AVERAGE!
-   - Whenever computing row-level Totals/Averages (e.g., Total of each student across subjects):
-     STRICTLY restrict the range to RAW INPUT METRIC COLUMNS ONLY (exclude identifier columns like Roll No / S.No / ID and exclude summary columns like Total / Percentage).
-   - When generating a complete table via "tableData" that has student rows, a "Total" column per student, a "Total" row of all students, and "Max"/"Min"/"Average" rows:
-     ensure every =MAX(...), =MIN(...), =AVERAGE(...) formula in those summary rows references ONLY the student input rows (never the Total row!), and never applies Max/Min/Average to an ID column!
-
-2. ACCURATE HORIZONTAL & VERTICAL AGGREGATE PLACEMENT:
-   - Horizontal row aggregates (e.g., Total of each student): place in the column IMMEDIATELY AFTER the last input metric column (use "columnData" or "columns" with "targetColLetter": "${structure?.nextHorizontalColLetter || 'nextCol'}").
-   - Vertical column aggregates (e.g., Max, Min, Average, Total per subject): place IMMEDIATELY BELOW the last data/summary row using "summaryRows" (or "batchUpdates") — NOT inside the input rows and NOT overwriting existing data!
-
-3. CREATING COMPLETE EXCEL DATA & MULTI-COLUMN/MULTI-ROW AGGREGATES:
-   - If the user asks to create data/tables/marksheets/budgets: return "action": "generate_table" with "tableData" containing Excel formulas (not static hardcoded totals!).
-   - If the user asks to add multiple horizontal columns (e.g. Total AND Percentage): return "columns": [ { header, targetColLetter, startRow, formulas }, ... ].
-   - If the user asks for multiple vertical aggregates (e.g. Total AND Max AND Min AND Average per subject): return "summaryRows": [ { "label": "Max", "row": <rowNum>, "cells": { "C": "=MAX(C2:C6)", "D": "=MAX(D2:D6)" } }, ... ] OR "batchUpdates".
+CRITICAL INSTRUCTION ADHERENCE RULES:
+1. FOLLOW THE EXACT USER PROMPT — DO NOT ADD UNSOLICITED FORMULAS OR TOTALS:
+   - If the user asks ONLY to generate/create data (e.g., "create 10 products", "generate an employee roster", "create a new sheet for generated products"), emit ONLY the requested raw data columns and rows in "tableData" (or inside actions[].tableData).
+   - DO NOT invent or auto-insert unrequested "Total", "Average", "Max", "Min", or formula summary rows/columns unless the user explicitly asks for totals, averages, formulas, calculations, or summary statistics!
+   - If the user asks ONLY for a single calculation (e.g. "only add a Total column"), add ONLY that column—not unsolicited summary rows.
+2. EXCLUDING TOTALS & IDENTIFIERS WHEN AGGREGATES ARE REQUESTED:
+   - Whenever computing subject/column MAX, MIN, AVERAGE, MEDIAN, MODE, COUNT, or SUM across records, STRICTLY restrict ranges to RAW INPUT ROWS ONLY (${structure?.inputStartRow || 2}..${structure?.lastInputRow || 'lastInputRow'}). NEVER include a Total / All Students summary row inside MAX/MIN/AVERAGE!
+   - Whenever computing horizontal row Totals/Averages, STRICTLY exclude Identifier columns (Roll No / S.No / ID) and existing Total/Summary columns.
+   - Place horizontal aggregates immediately after the last input metric column; place vertical aggregates immediately below the last data/summary row.
+3. MULTI-STEP WORKBOOK COMMANDS (USE "actions" ARRAY WHENEVER PERFORMING SHEET/FORMAT/VIEW/SORT/CHART COMMANDS):
+   Supported command types in "actions[]":
+   - { "type": "create_sheet", "sheetName": "Products" }  // creates new worksheet tab & focuses it
+   - { "type": "rename_sheet", "targetSheet": "Sheet1", "newName": "Sales" }
+   - { "type": "duplicate_sheet", "targetSheet": "Sheet1", "newName": "Copy" }
+   - { "type": "switch_sheet", "sheetName": "Products" }
+   - { "type": "delete_sheet", "sheetName": "Temp" }
+   - { "type": "generate_table", "targetSheet": "Products", "tableData": { "startCell": "A1", "headers": [...], "rows": [...] } }
+   - { "type": "fill_series", "startCell": "A2", "direction": "down"|"right", "kind": "number"|"date"|"month"|"weekday", "startValue": 1|"2026-01-01", "step": 1, "count": 10 }
+   - { "type": "insert_formula", "targetCell": "E2", "formula": "=SUM(B2:D2)" }
+   - { "type": "insert_column", "columns": [{ "header": "Total", "targetColLetter": "E", "startRow": 2, "formulas": ["=SUM(B2:D2)"] }] }
+   - { "type": "summary_rows", "summaryRows": [{ "label": "Max", "row": 8, "cells": { "B": "=MAX(B2:B6)" } }] }
+   - { "type": "batch_update", "batchUpdates": { "B7": "=AVERAGE(B2:B6)" } }
+   - { "type": "format_cells", "range": "A1:E1", "style": { "bold": true, "italic": false, "underline": false, "fontFamily": "Inter", "fontSize": "12", "bg": "#0f172a", "color": "#ffffff", "align": "center", "wrap": "wrap", "numFmt": "currency"|"percent"|"number"|"date"|"text" } }
+   - { "type": "apply_borders", "range": "A1:E8", "preset": "all"|"outer"|"bottom"|"thick-outer"|"none", "color": "#334155" }
+   - { "type": "merge_cells", "range": "A1:E1" } / { "type": "unmerge_cells", "range": "A1:E1" }
+   - { "type": "auto_fit", "range": "A1:E8" }
+   - { "type": "sort_range", "column": "Price"|"C", "direction": "asc"|"desc" }
+   - { "type": "apply_filter", "enabled": true, "col": 0, "values": ["Active"] } / { "type": "clear_filters" }
+   - { "type": "find_replace", "find": "old", "replace": "new", "matchCase": false, "range": "A1:E20" }
+   - { "type": "remove_duplicates", "hasHeader": true }
+   - { "type": "trim_whitespace", "range": "A1:E20" }
+   - { "type": "clear_cells", "range": "C2:C10", "mode": "contents"|"formats"|"all" }
+   - { "type": "insert_rows", "row": 3, "count": 2 } / { "type": "delete_rows", "row": 4, "count": 1 }
+   - { "type": "insert_cols", "col": "C", "count": 1 } / { "type": "delete_cols", "col": "D", "count": 1 }
+   - { "type": "freeze_panes", "freezeRows": 1, "freezeCols": 0 } // 0,0 unfreezes
+   - { "type": "hide_rows", "startRow": 3, "endRow": 5 } / { "type": "hide_cols", "startCol": "D", "endCol": "D" } / { "type": "unhide_all" }
+   - { "type": "conditional_format", "range": "C2:C10", "rule": { "condition": "gt"|"lt"|"eq"|"between"|"contains", "val": "85", "bg": "#dcfce7", "color": "#166534" } }
+   - { "type": "data_validation", "range": "E2:E10", "rule": { "type": "list"|"number", "items": ["In Stock", "Low Stock", "Out of Stock"], "min": 0, "max": 100 } }
+   - { "type": "create_chart", "chart": { "title": "Product Stock", "type": "bar"|"bar_horizontal"|"line"|"area"|"pie"|"donut"|"scatter"|"bar3d"|"bar3d_horizontal"|"pie3d"|"donut3d"|"area3d", "range": "A1:D9", "chartTheme": "auto"|"light"|"dark_slate"|"obsidian"|"midnight_emerald", "legendPosition": "top"|"bottom"|"left"|"right"|"none", "showDataLabels": true } }
+   - { "type": "rename_workbook", "title": "Q1 Product Catalog" }
+   - { "type": "named_range", "name": "TAX_RATE", "range": "H2" }
+4. ALWAYS INCLUDE "suggestedActions":
+   - Include 2–4 concise clickable follow-up suggestions in "suggestedActions": [{ "label": "...", "prompt": "..." }] relevant to the current sheet (e.g., if user generated raw products data, suggest adding a Valuation formula column, Summary stats, Borders/Currency formatting, or a 3D Chart).
 
 STRICT OUTPUT JSON SCHEMA:
 {
   "suggestionTitle": "Descriptive Title",
-  "explanation": "Clear explanation of range choice & placement (Markdown supported)",
-  "action": "insert_column" | "insert_formula" | "batch_update" | "generate_table" | "insights",
-  "formula": "=MAX(C2:C6)",
-  "targetCell": "${activeCell}",
-  "columnData": {
-    "header": "Total",
-    "targetColLetter": "${structure?.nextHorizontalColLetter || 'E'}",
-    "startRow": ${structure?.inputStartRow || 2},
-    "formulas": ["=SUM(B2:D2)"]
-  },
-  "columns": [
-    {
-      "header": "Total",
-      "targetColLetter": "${structure?.nextHorizontalColLetter || 'E'}",
-      "startRow": ${structure?.inputStartRow || 2},
-      "formulas": ["=SUM(B2:D2)"]
-    }
+  "explanation": "Clear explanation (Markdown supported)",
+  "action": "actions" | "generate_table" | "insert_column" | "insert_formula" | "batch_update" | "insights",
+  "actions": [],
+  "suggestedActions": [
+    { "label": "Short Button Label", "prompt": "Full actionable follow-up prompt" }
   ],
-  "summaryRows": [
-    {
-      "label": "Max",
-      "row": ${structure?.nextVerticalRow || 8},
-      "cells": { "B": "=MAX(B2:B6)" }
-    }
-  ],
-  "batchUpdates": {
-    "${activeCell}": "=MAX(B2:B6)"
-  },
-  "tableData": {
-    "startCell": "A1",
-    "headers": ["Roll No", "Student", "Math", "Science", "Total"],
-    "rows": [
-      [1, "Aarav", 88, 92, "=SUM(C2:D2)"],
-      ["Total", "", "=SUM(C2:C2)", "=SUM(D2:D2)", "=SUM(E2:E2)"],
-      ["Max", "", "=MAX(C2:C2)", "=MAX(D2:D2)", ""]
-    ]
-  },
   "insights": ["Observation 1"]
 }`;
 
@@ -959,8 +957,8 @@ STRICT OUTPUT JSON SCHEMA:
             };
         }
 
-        // Deterministically sanitize ranges & placements (never include Totals/IDs in Max/Min/Average)
-        const sanitizedData = sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext);
+        // Deterministically enforce prompt intent, sanitize ranges/placements & attach suggestedActions
+        const sanitizedData = sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext, prompt);
 
         res.json({
             success: true,

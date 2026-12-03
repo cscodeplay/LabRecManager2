@@ -31,7 +31,8 @@ export function useSpreadsheetCollab({
     onVersionUpdate,
     onRemoteOps,
     onRemoteSync,
-    onNavigateToTarget
+    onNavigateToTarget,
+    onRevisionCreated
 }) {
     const user = useAuthStore((s) => s.user);
     const [participants, setParticipants] = useState([]);
@@ -384,6 +385,11 @@ export function useSpreadsheetCollab({
         socket.on('sheet:comment-deleted', (payload) => {
             if (!payload || payload.docId !== docId || !payload.commentId) return;
             setComments((prev) => prev.filter((c) => c.id !== payload.commentId && c.parent_id !== payload.commentId));
+        });
+
+        socket.on('doc:revision-created', (payload) => {
+            if (!payload || payload.docId !== docId) return;
+            onRevisionCreated?.(payload);
         });
 
         return () => {

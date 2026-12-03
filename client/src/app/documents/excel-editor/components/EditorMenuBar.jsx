@@ -51,6 +51,7 @@ export default function EditorMenuBar({
     onSaveAs,
     onMakeCopy,
     onOpenRevisions,
+    onSaveNamedVersion,
     onOpenPrintPreview,
     onExportXlsx,
     onExportCsv,
@@ -187,6 +188,7 @@ export default function EditorMenuBar({
                 { id: 'save-as', label: 'Save As / Save a Copy...', shortcut: 'Ctrl+Shift+S', icon: Copy, onClick: onSaveAs },
                 { id: 'make-copy', label: 'Make a Copy (New Tab)', icon: Copy, onClick: onMakeCopy },
                 { id: 'revisions', label: 'Version History...', icon: Clock, disabled: !hasDocId || !isAuthenticated, onClick: onOpenRevisions },
+                { id: 'save-named-version', label: 'Name Current Version...', icon: Tags, disabled: !hasDocId || !isAuthenticated || !canEdit, onClick: onSaveNamedVersion },
                 { type: 'sep' },
                 { id: 'share', label: 'Share & Permissions...', icon: Share2, disabled: !isAuthenticated, onClick: onOpenShare },
                 {

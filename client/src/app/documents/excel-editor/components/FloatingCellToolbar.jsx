@@ -5,6 +5,7 @@ import {
     Bold, Italic, Underline, Strikethrough, AlignLeft, AlignCenter, AlignRight,
     WrapText, Check, X, Anchor, CornerDownLeft, Link2, Grid, Eraser, PaintBucket, Type
 } from 'lucide-react';
+import { EXCEL_FONT_FAMILIES } from '../utils/sheetHelpers';
 
 const QUICK_TEXT_COLORS = ['#0f172a', '#dc2626', '#2563eb', '#059669', '#d97706', '#7c3aed', '#ffffff'];
 const QUICK_BG_COLORS = ['#ffffff', '#fef3c7', '#dcfce7', '#e0f2fe', '#fce7f3', '#f1f5f9'];
@@ -102,6 +103,21 @@ export default function FloatingCellToolbar({
             <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-mono text-[10px] font-bold mr-0.5 select-none">
                 {editingCell}
             </span>
+
+            <select
+                title="Font Family"
+                aria-label="Font Family"
+                value={cellData?.fontFamily || ''}
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => onApplyLiveStyle({ fontFamily: e.target.value || undefined })}
+                className={`h-6 max-w-[92px] px-1 rounded border text-[10px] font-medium outline-none cursor-pointer ${
+                    isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-300 text-slate-800'
+                }`}
+            >
+                {EXCEL_FONT_FAMILIES.map((f) => (
+                    <option key={f.label} value={f.value}>{f.label}</option>
+                ))}
+            </select>
 
             <button type="button" title="Bold (Ctrl+B)" onMouseDown={keepFocus(() => onApplyLiveStyle({ bold: !cellData?.bold }))} className={btnCls(Boolean(cellData?.bold))}>
                 <Bold size={13} />

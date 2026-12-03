@@ -7,8 +7,9 @@ import {
     AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
     WrapText, Combine, Hash, Snowflake, Filter, ArrowUpAZ, ArrowDownZA,
     Sigma, BarChart2, Link2, Image as ImageIcon, MessageSquare, Layers,
-    ShieldCheck, MoreHorizontal, ChevronDown, Eye, Sparkles
+    ShieldCheck, MoreHorizontal, ChevronDown, Eye, Sparkles, Type
 } from 'lucide-react';
+import { EXCEL_FONT_FAMILIES } from '../utils/sheetHelpers';
 
 const TEXT_SWATCHES = [
     '#0f172a', '#334155', '#64748b', '#dc2626', '#ea580c',
@@ -203,6 +204,8 @@ export default function MinimalIconRibbon({
     };
 
     const fontSize = String(activeCellData?.fontSize || '12');
+    const fontFamily = String(activeCellData?.fontFamily || '');
+    const fontFamilyLabel = EXCEL_FONT_FAMILIES.find((f) => f.value === fontFamily)?.label || fontFamily || 'Font';
     const isMerged = Boolean(activeCellData?.colSpan > 1 || activeCellData?.rowSpan > 1);
 
     const renderRulesGroup = (
@@ -448,8 +451,54 @@ export default function MinimalIconRibbon({
 
             <div role="separator" aria-orientation="vertical" className={sepCls} />
 
-            {/* 2. Font Size + BIUS */}
-            <div role="group" aria-label="Font style and size" className="flex items-center gap-0.5 shrink-0">
+            {/* 2. Font Family, Size + BIUS */}
+            <div role="group" aria-label="Font family, size and style" className="flex items-center gap-0.5 shrink-0">
+                <div className="relative">
+                    <button
+                        ref={(el) => { triggerRefs.current.fontFamily = el; }}
+                        type="button"
+                        aria-label={`Font family ${fontFamilyLabel}`}
+                        aria-expanded={openPop === 'fontFamily'}
+                        aria-disabled={!canEdit}
+                        title="Font Family"
+                        onClick={() => canEdit && setOpenPop(openPop === 'fontFamily' ? null : 'fontFamily')}
+                        className={`${btnBase} px-1.5 max-w-[96px] text-[11px] font-medium ${!canEdit ? 'opacity-40 cursor-not-allowed' : ''}`}
+                    >
+                        <Type size={11} className="shrink-0 opacity-70" />
+                        <span className="truncate">{fontFamilyLabel}</span>
+                        <ChevronDown size={10} className="shrink-0" />
+                    </button>
+                    <ToolbarPopover
+                        isOpen={openPop === 'fontFamily'}
+                        onClose={closePop}
+                        triggerRef={{ current: triggerRefs.current.fontFamily }}
+                        isDark={isDark}
+                        widthClass="w-44"
+                    >
+                        <div className="max-h-56 overflow-y-auto space-y-0.5 text-xs">
+                            {EXCEL_FONT_FAMILIES.map((f) => (
+                                <button
+                                    key={f.label}
+                                    type="button"
+                                    style={{ fontFamily: f.css }}
+                                    onClick={() => {
+                                        onApplyCellStyle({ fontFamily: f.value || undefined });
+                                        closePop();
+                                    }}
+                                    className={`w-full px-2.5 py-1.5 rounded-md text-left flex items-center justify-between ${
+                                        fontFamily === f.value
+                                            ? 'bg-emerald-600 text-white'
+                                            : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                    }`}
+                                >
+                                    <span className="truncate">{f.label}</span>
+                                    {fontFamily === f.value && <span className="text-[10px] font-bold">✓</span>}
+                                </button>
+                            ))}
+                        </div>
+                    </ToolbarPopover>
+                </div>
+
                 <div className="relative">
                     <button
                         ref={(el) => { triggerRefs.current.fontSize = el; }}

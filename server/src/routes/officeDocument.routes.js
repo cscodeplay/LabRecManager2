@@ -12,6 +12,157 @@ const {
     resolveOfficeDocPermission
 } = require('../utils/officePermissions');
 const { applySheetPatches } = require('../utils/sheetDeltaPatch');
+const {
+    resolveAuthorInfo,
+    normalizeContent,
+    computeWorkbookDiff,
+    shouldCreateNewRevisionSnapshot,
+    mergeRevisionDiffMeta
+} = require('../utils/officeVersionDiff');
+
+/**
+ * Records or coalesces an automatic collaborative revision checkpoint plus granular
+ * per-collaborator change event without throwing if called inside lightweight mocks.
+ */
+async function recordDocumentRevisionCheckpoint(db, {
+    docId,
+    prevContent,
+    nextContent,
+    authorInfo,
+    actionType = 'edit',
+    forceNew = false,
+    versionName = null,
+    isNamed = false,
+    isAuto = true,
+    changeSummary = null
+}) {
+    try {
+        const diff = computeWorkbookDiff(prevContent, nextContent, authorInfo);
+        if (!diff.hasChanges && !forceNew) return null;
+
+        const latestRows = await Promise.resolve(db.$queryRawUnsafe(`
+            SELECT "id", "author_id", "author_name", "author_color", "version_number",
+                   "is_named", "collaborator_ids", "diff_meta", "change_summary", "created_at"
+            FROM "office_document_revisions"
+            WHERE "document_id" = $1::uuid
+            ORDER BY "version_number" DESC
+            LIMIT 1
+        `, docId)).catch(() => null);
+
+        if (!Array.isArray(latestRows)) {
+            return null;
+        }
+
+        const latestRev = latestRows[0] || null;
+        const decision = shouldCreateNewRevisionSnapshot(latestRev, authorInfo, diff, {
+            forceNew: forceNew || isNamed
+        });
+
+        const baseMeta = {
+            summary: changeSummary || diff.summary,
+            sheetsAffected: diff.sheetsAffected,
+            stats: diff.stats,
+            authors: diff.authors,
+            sampleChanges: diff.changedCells.slice(0, 80)
+        };
+
+        let revision = null;
+        let createdNew = false;
+
+        if (decision.createNew) {
+            createdNew = true;
+            const nextVer = (Number(latestRev?.version_number) || 0) + 1;
+            const cleanName = versionName ? String(versionName).trim().slice(0, 180) : null;
+            const revRows = await Promise.resolve(db.$queryRawUnsafe(`
+                INSERT INTO "office_document_revisions" (
+                    "id", "document_id", "author_id", "version_number", "version_name",
+                    "is_named", "is_auto", "author_name", "author_color",
+                    "collaborator_ids", "diff_meta", "snapshot", "change_summary", "created_at"
+                ) VALUES (
+                    gen_random_uuid(), $1::uuid, $2::uuid, $3, $4,
+                    $5, $6, $7, $8,
+                    $9::jsonb, $10::jsonb, $11::jsonb, $12, NOW()
+                )
+                RETURNING "id", "document_id", "author_id", "version_number", "version_name",
+                          "is_named", "is_auto", "author_name", "author_color",
+                          "collaborator_ids", "diff_meta", "change_summary", "created_at"
+            `,
+                docId,
+                authorInfo?.authorId || null,
+                nextVer,
+                cleanName,
+                Boolean(isNamed || cleanName),
+                Boolean(isAuto),
+                authorInfo?.authorName || 'Collaborator',
+                authorInfo?.authorColor || '#2563eb',
+                JSON.stringify(diff.authors || []),
+                JSON.stringify(baseMeta),
+                JSON.stringify(nextContent || {}),
+                changeSummary || diff.summary || `Version ${nextVer}`
+            )).catch(() => null);
+            revision = Array.isArray(revRows) ? revRows[0] : null;
+        } else if (latestRev) {
+            const merged = mergeRevisionDiffMeta(
+                latestRev.diff_meta,
+                latestRev.collaborator_ids,
+                authorInfo,
+                diff
+            );
+            const updRows = await Promise.resolve(db.$queryRawUnsafe(`
+                UPDATE "office_document_revisions" SET
+                    "snapshot" = $1::jsonb,
+                    "collaborator_ids" = $2::jsonb,
+                    "diff_meta" = $3::jsonb,
+                    "change_summary" = $4
+                WHERE "id" = $5::uuid
+                RETURNING "id", "document_id", "author_id", "version_number", "version_name",
+                          "is_named", "is_auto", "author_name", "author_color",
+                          "collaborator_ids", "diff_meta", "change_summary", "created_at"
+            `,
+                JSON.stringify(nextContent || {}),
+                JSON.stringify(merged.collaboratorIds),
+                JSON.stringify(merged.diffMeta),
+                changeSummary || merged.diffMeta.summary || latestRev.change_summary,
+                latestRev.id
+            )).catch(() => null);
+            revision = Array.isArray(updRows) ? updRows[0] : latestRev;
+        }
+
+        let event = null;
+        if (revision?.id && diff.hasChanges) {
+            const evRows = await Promise.resolve(db.$queryRawUnsafe(`
+                INSERT INTO "office_document_change_events" (
+                    "id", "document_id", "revision_id", "author_id", "author_name",
+                    "author_color", "sheet_name", "action_type", "cell_range",
+                    "cells_changed", "summary", "created_at"
+                ) VALUES (
+                    gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4,
+                    $5, $6, $7, $8,
+                    $9::jsonb, $10, NOW()
+                )
+                RETURNING "id", "document_id", "revision_id", "author_id", "author_name",
+                          "author_color", "sheet_name", "action_type", "cell_range", "summary", "created_at"
+            `,
+                docId,
+                revision.id,
+                authorInfo?.authorId || null,
+                authorInfo?.authorName || 'Collaborator',
+                authorInfo?.authorColor || '#2563eb',
+                diff.sheetsAffected[0] || 'Sheet1',
+                actionType,
+                diff.cellRange,
+                JSON.stringify((diff.changedCells || []).slice(0, 60)),
+                changeSummary || diff.summary
+            )).catch(() => null);
+            event = Array.isArray(evRows) ? evRows[0] : null;
+        }
+
+        return revision ? { revision, createdNew, event, diff } : null;
+    } catch (err) {
+        console.warn('[OfficeRevisions] Auto-checkpoint error:', err.message);
+        return null;
+    }
+}
 const mammoth = require('mammoth');
 const XLSX = require('xlsx');
 const ExcelJS = require('exceljs');
@@ -2105,13 +2256,26 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
         JSON.stringify(metadata || {})
     );
 
+    const creatorInfo = resolveAuthorInfo(req);
     await prisma.$queryRawUnsafe(`
         INSERT INTO "office_document_revisions" (
-            "id", "document_id", "author_id", "version_number", "snapshot", "change_summary", "created_at"
+            "id", "document_id", "author_id", "version_number", "version_name",
+            "is_named", "is_auto", "author_name", "author_color",
+            "collaborator_ids", "diff_meta", "snapshot", "change_summary", "created_at"
         ) VALUES (
-            gen_random_uuid(), $1::uuid, $2::uuid, 1, $3::jsonb, 'Initial Creation', NOW()
+            gen_random_uuid(), $1::uuid, $2::uuid, 1, 'Initial Version',
+            FALSE, FALSE, $3, $4,
+            $5::jsonb, $6::jsonb, $7::jsonb, 'Initial Creation', NOW()
         )
-    `, created[0].id, userId, JSON.stringify(initialContent));
+    `,
+        created[0].id,
+        userId,
+        creatorInfo.authorName,
+        creatorInfo.authorColor,
+        JSON.stringify([{ id: creatorInfo.authorId, name: creatorInfo.authorName, color: creatorInfo.authorColor, count: 1 }]),
+        JSON.stringify({ summary: 'Initial Creation', stats: { added: 1, updated: 0, deleted: 0, formulas: 0, totalChanged: 1 }, authors: [{ id: creatorInfo.authorId, name: creatorInfo.authorName, color: creatorInfo.authorColor, count: 1 }] }),
+        JSON.stringify(initialContent)
+    );
 
     res.status(201).json({ success: true, data: { ...created[0], version: Number(created[0].version) || 1 } });
 }));
@@ -2170,6 +2334,29 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
                 data: { name: `${cleanTitle}.${ext}`, updatedAt: new Date() }
             }).catch(() => {});
         }
+    }
+
+    const authorInfo = resolveAuthorInfo(req);
+    const revOutcome = await recordDocumentRevisionCheckpoint(prisma, {
+        docId,
+        prevContent: existing[0].current_content,
+        nextContent: updated[0]?.current_content ?? content ?? existing[0].current_content,
+        authorInfo,
+        actionType: cleanTitle && !content ? 'rename' : 'save',
+        changeSummary: req.body?.changeSummary || (cleanTitle && !content ? `Renamed workbook to "${cleanTitle}"` : null),
+        forceNew: Boolean(req.body?.createRevision),
+        versionName: req.body?.versionName || null,
+        isNamed: Boolean(req.body?.versionName),
+        isAuto: !req.body?.versionName
+    });
+    const io = req.app.get('io');
+    if (io && revOutcome?.revision) {
+        io.to(`sheet-${docId}`).emit('doc:revision-created', {
+            docId,
+            revision: revOutcome.revision,
+            createdNew: revOutcome.createdNew,
+            event: revOutcome.event
+        });
     }
 
     res.json({ success: true, data: { ...updated[0], version: Number(updated[0].version) || 1 } });
@@ -2241,6 +2428,8 @@ router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
 
         return {
             status: 200,
+            prevContent: doc.current_content,
+            nextContent: patchOutcome.content,
             appliedOps: patchOutcome.appliedOps,
             body: {
                 success: true,
@@ -2258,6 +2447,17 @@ router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
         return res.status(result.status).json(result.body);
     }
 
+    const authorInfo = resolveAuthorInfo(req);
+    const revOutcome = (result.appliedOps?.length > 0 || title)
+        ? await recordDocumentRevisionCheckpoint(prisma, {
+            docId,
+            prevContent: result.prevContent,
+            nextContent: result.nextContent,
+            authorInfo,
+            actionType: result.appliedOps?.some((o) => String(o.type || '').startsWith('sheet_')) ? 'structure' : 'cell_patch'
+        })
+        : null;
+
     const io = req.app.get('io');
     if (io && (result.appliedOps?.length > 0 || title)) {
         io.to(`sheet-${docId}`).emit('sheet:ops-committed', {
@@ -2266,9 +2466,17 @@ router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
             version: result.body.data.version,
             title: result.body.data.title,
             ops: result.appliedOps,
-            authorId: req.user?.id || null,
-            authorName: req.user ? `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email : 'Collaborator'
+            authorId: authorInfo.authorId,
+            authorName: authorInfo.authorName
         });
+        if (revOutcome?.revision) {
+            io.to(`sheet-${docId}`).emit('doc:revision-created', {
+                docId,
+                revision: revOutcome.revision,
+                createdNew: revOutcome.createdNew,
+                event: revOutcome.event
+            });
+        }
     }
 
     res.json(result.body);
@@ -2695,10 +2903,12 @@ router.post('/:id/export', optionalAuth, asyncHandler(async (req, res) => {
 
 /**
  * @route   GET /api/office/documents/:id/revisions
- * @desc    Get version history
+ * @desc    List collaborative version history checkpoints with collaborator metadata & filters
  */
 router.get('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
     const docId = req.params.id;
+    await ensureOfficeCollabSchema();
+
     const docs = await prisma.$queryRawUnsafe(`
         SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
     `, docId);
@@ -2706,27 +2916,125 @@ router.get('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
         return res.status(404).json({ success: false, message: 'Document not found' });
     }
     if (!(await resolveOfficeDocPermission(docs[0], req.user, req))) {
-        return res.status(403).json({ success: false, message: 'You do not have permission to view revisions' });
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'You do not have permission to view revisions' });
     }
 
-    const revisions = await prisma.$queryRawUnsafe(`
-        SELECT "id", "document_id", "version_number", "change_summary", "created_at"
-        FROM "office_document_revisions"
-        WHERE "document_id" = $1::uuid
-        ORDER BY "version_number" DESC
-    `, docId);
+    const whereClauses = ['r."document_id" = $1::uuid'];
+    const params = [docId];
+    let pIdx = 2;
 
-    res.json({ success: true, data: revisions });
+    if (req.query.namedOnly === 'true') {
+        whereClauses.push('r."is_named" = TRUE');
+    }
+    if (req.query.authorId) {
+        const cleanAuthor = String(req.query.authorId).trim();
+        whereClauses.push(`(r."author_id"::text = $${pIdx} OR r."collaborator_ids"::text LIKE $${pIdx + 1})`);
+        params.push(cleanAuthor, `%${cleanAuthor}%`);
+        pIdx += 2;
+    }
+
+    const limitVal = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
+    params.push(limitVal);
+
+    const revisions = await prisma.$queryRawUnsafe(`
+        SELECT r."id", r."document_id", r."author_id",
+               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."email", 'Collaborator') AS "author_name",
+               r."author_color", r."version_number", r."version_name", r."is_named", r."is_auto",
+               r."change_summary", r."collaborator_ids", r."diff_meta", r."created_at"
+        FROM "office_document_revisions" r
+        LEFT JOIN "users" u ON r."author_id" = u."id"
+        WHERE ${whereClauses.join(' AND ')}
+        ORDER BY r."version_number" DESC
+        LIMIT $${pIdx}
+    `, ...params);
+
+    res.json({ success: true, data: revisions || [] });
+}));
+
+/**
+ * @route   GET /api/office/documents/:id/revisions/:revId
+ * @desc    Inspect a specific version snapshot along with cell-level diff and collaborator change events
+ */
+router.get('/:id/revisions/:revId', optionalAuth, asyncHandler(async (req, res) => {
+    const { id: docId, revId } = req.params;
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if (!(await resolveOfficeDocPermission(docs[0], req.user, req))) {
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'You do not have permission to view this version' });
+    }
+
+    const revRows = await prisma.$queryRawUnsafe(`
+        SELECT r."id", r."document_id", r."author_id",
+               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."email", 'Collaborator') AS "author_name",
+               r."author_color", r."version_number", r."version_name", r."is_named", r."is_auto",
+               r."change_summary", r."collaborator_ids", r."diff_meta", r."snapshot", r."created_at"
+        FROM "office_document_revisions" r
+        LEFT JOIN "users" u ON r."author_id" = u."id"
+        WHERE r."id" = $1::uuid AND r."document_id" = $2::uuid
+        LIMIT 1
+    `, revId, docId);
+
+    if (!revRows || revRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'Revision snapshot not found' });
+    }
+
+    const target = revRows[0];
+    const events = await prisma.$queryRawUnsafe(`
+        SELECT "id", "document_id", "revision_id", "author_id", "author_name", "author_color",
+               "sheet_name", "action_type", "cell_range", "cells_changed", "summary", "created_at"
+        FROM "office_document_change_events"
+        WHERE "revision_id" = $1::uuid AND "document_id" = $2::uuid
+        ORDER BY "created_at" ASC
+        LIMIT 100
+    `, revId, docId).catch(() => []);
+
+    let diffFromPrevious = null;
+    if (req.query.comparePrev !== 'false' && Number(target.version_number) > 1) {
+        const prevRows = await prisma.$queryRawUnsafe(`
+            SELECT "snapshot" FROM "office_document_revisions"
+            WHERE "document_id" = $1::uuid AND "version_number" < $2
+            ORDER BY "version_number" DESC
+            LIMIT 1
+        `, docId, Number(target.version_number)).catch(() => []);
+
+        if (Array.isArray(prevRows) && prevRows.length > 0) {
+            diffFromPrevious = computeWorkbookDiff(prevRows[0].snapshot, target.snapshot, {
+                authorId: target.author_id,
+                authorName: target.author_name,
+                authorColor: target.author_color
+            });
+        }
+    }
+
+    res.json({
+        success: true,
+        data: {
+            ...target,
+            snapshot: normalizeContent(target.snapshot),
+            events: Array.isArray(events) ? events : [],
+            diffFromPrevious
+        }
+    });
 }));
 
 /**
  * @route   POST /api/office/documents/:id/revisions
- * @desc    Create a named revision milestone
+ * @desc    Save a named milestone version snapshot
  */
 router.post('/:id/revisions', authenticate, asyncHandler(async (req, res) => {
     const docId = req.params.id;
-    const { summary } = req.body;
-    const userId = req.user.id;
+    const rawName = req.body?.name ?? req.body?.version_name ?? req.body?.versionName ?? null;
+    const summary = req.body?.summary ?? null;
+    const cleanName = rawName ? String(rawName).trim().slice(0, 180) : null;
+    const isNamed = Boolean(cleanName || req.body?.is_named !== false);
+
+    await ensureOfficeCollabSchema();
 
     const docRes = await prisma.$queryRawUnsafe(`
         SELECT "id", "school_id", "created_by", "current_content" FROM "office_documents" WHERE "id" = $1::uuid
@@ -2744,28 +3052,124 @@ router.post('/:id/revisions', authenticate, asyncHandler(async (req, res) => {
         FROM "office_document_revisions"
         WHERE "document_id" = $1::uuid
     `, docId);
+    const nextVer = Number(countRes[0]?.next_ver) || 1;
+    const authorInfo = resolveAuthorInfo(req);
 
-    const nextVer = countRes[0]?.next_ver || 1;
+    const prevRevRows = await prisma.$queryRawUnsafe(`
+        SELECT "snapshot" FROM "office_document_revisions"
+        WHERE "document_id" = $1::uuid
+        ORDER BY "version_number" DESC
+        LIMIT 1
+    `, docId).catch(() => []);
+    const prevSnap = Array.isArray(prevRevRows) && prevRevRows[0] ? prevRevRows[0].snapshot : {};
+    const diff = computeWorkbookDiff(prevSnap, docRes[0].current_content, authorInfo);
+    const diffMeta = {
+        summary: summary || cleanName || diff.summary || `Version ${nextVer}`,
+        sheetsAffected: diff.sheetsAffected,
+        stats: diff.stats,
+        authors: diff.authors,
+        sampleChanges: diff.changedCells.slice(0, 80)
+    };
 
     const rev = await prisma.$queryRawUnsafe(`
         INSERT INTO "office_document_revisions" (
-            "id", "document_id", "author_id", "version_number", "snapshot", "change_summary", "created_at"
+            "id", "document_id", "author_id", "version_number", "version_name",
+            "is_named", "is_auto", "author_name", "author_color",
+            "collaborator_ids", "diff_meta", "snapshot", "change_summary", "created_at"
         ) VALUES (
-            gen_random_uuid(), $1::uuid, $2::uuid, $3, $4::jsonb, $5, NOW()
-        ) RETURNING "id", "version_number", "change_summary", "created_at"
-    `, docId, userId, nextVer, JSON.stringify(docRes[0].current_content), summary || `Version ${nextVer}`);
+            gen_random_uuid(), $1::uuid, $2::uuid, $3, $4,
+            $5, FALSE, $6, $7,
+            $8::jsonb, $9::jsonb, $10::jsonb, $11, NOW()
+        )
+        RETURNING "id", "document_id", "author_id", "version_number", "version_name",
+                  "is_named", "is_auto", "author_name", "author_color",
+                  "collaborator_ids", "diff_meta", "change_summary", "created_at"
+    `,
+        docId,
+        authorInfo.authorId,
+        nextVer,
+        cleanName,
+        isNamed,
+        authorInfo.authorName,
+        authorInfo.authorColor,
+        JSON.stringify(diff.authors || [{ id: authorInfo.authorId, name: authorInfo.authorName, color: authorInfo.authorColor, count: 1 }]),
+        JSON.stringify(diffMeta),
+        JSON.stringify(docRes[0].current_content),
+        summary || cleanName || `Version ${nextVer}`
+    );
+
+    const io = req.app.get('io');
+    if (io && rev[0]) {
+        io.to(`sheet-${docId}`).emit('doc:revision-created', {
+            docId,
+            revision: rev[0],
+            createdNew: true
+        });
+    }
 
     res.status(201).json({ success: true, data: rev[0] });
 }));
 
 /**
+ * @route   PATCH /api/office/documents/:id/revisions/:revId
+ * @desc    Name, rename, or unname an existing version snapshot
+ */
+router.patch('/:id/revisions/:revId', authenticate, asyncHandler(async (req, res) => {
+    const { id: docId, revId } = req.params;
+    await ensureOfficeCollabSchema();
+
+    const docRes = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId);
+    if (docRes.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if ((await resolveOfficeDocPermission(docRes[0], req.user, req)) !== 'edit') {
+        return res.status(403).json({ success: false, message: 'You do not have permission to rename versions' });
+    }
+
+    const rawName = req.body?.name ?? req.body?.version_name ?? req.body?.versionName ?? '';
+    const cleanName = String(rawName).trim().slice(0, 180) || null;
+    const summary = req.body?.summary ? String(req.body.summary).trim() : null;
+
+    const updated = await prisma.$queryRawUnsafe(`
+        UPDATE "office_document_revisions" SET
+            "version_name" = $1,
+            "is_named" = $2,
+            "change_summary" = COALESCE($3, "change_summary")
+        WHERE "id" = $4::uuid AND "document_id" = $5::uuid
+        RETURNING "id", "document_id", "author_id", "version_number", "version_name",
+                  "is_named", "is_auto", "author_name", "author_color",
+                  "collaborator_ids", "diff_meta", "change_summary", "created_at"
+    `, cleanName, Boolean(cleanName), summary, revId, docId);
+
+    if (!updated || updated.length === 0) {
+        return res.status(404).json({ success: false, message: 'Revision not found' });
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+        io.to(`sheet-${docId}`).emit('doc:revision-created', {
+            docId,
+            revision: updated[0],
+            createdNew: false
+        });
+    }
+
+    res.json({ success: true, data: updated[0] });
+}));
+
+/**
  * @route   POST /api/office/documents/:id/revisions/:revId/restore
- * @desc    Restore a past revision snapshot
+ * @desc    Restore a past revision snapshot cleanly with safety backup & real-time broadcast
  */
 router.post('/:id/revisions/:revId/restore', authenticate, asyncHandler(async (req, res) => {
     const { id, revId } = req.params;
+    await ensureOfficeCollabSchema();
+
     const docRes = await prisma.$queryRawUnsafe(`
-        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+        SELECT "id", "school_id", "created_by", "title", "current_content", COALESCE("version", 1) AS "version"
+        FROM "office_documents" WHERE "id" = $1::uuid
     `, id);
     if (docRes.length === 0) {
         return res.status(404).json({ success: false, message: 'Document not found' });
@@ -2775,7 +3179,7 @@ router.post('/:id/revisions/:revId/restore', authenticate, asyncHandler(async (r
     }
 
     const revRes = await prisma.$queryRawUnsafe(`
-        SELECT "snapshot" FROM "office_document_revisions"
+        SELECT "id", "version_number", "version_name", "snapshot" FROM "office_document_revisions"
         WHERE "id" = $1::uuid AND "document_id" = $2::uuid
     `, revId, id);
 
@@ -2783,14 +3187,199 @@ router.post('/:id/revisions/:revId/restore', authenticate, asyncHandler(async (r
         return res.status(404).json({ success: false, message: 'Revision snapshot not found' });
     }
 
-    const snapshot = revRes[0].snapshot;
-    await prisma.$queryRawUnsafe(`
+    const targetRev = revRes[0];
+    const snapshot = normalizeContent(targetRev.snapshot);
+    const authorInfo = resolveAuthorInfo(req);
+
+    // Record pre-restore safety backup if live document differs from target snapshot
+    await recordDocumentRevisionCheckpoint(prisma, {
+        docId: id,
+        prevContent: {},
+        nextContent: docRes[0].current_content,
+        authorInfo,
+        actionType: 'pre_restore_backup',
+        forceNew: JSON.stringify(normalizeContent(docRes[0].current_content)) !== JSON.stringify(snapshot),
+        isAuto: true,
+        isNamed: false,
+        changeSummary: `Safety backup before restoring Version ${targetRev.version_number}`
+    });
+
+    const updatedDoc = await prisma.$queryRawUnsafe(`
         UPDATE "office_documents"
-        SET "current_content" = $1::jsonb, "updated_at" = NOW()
+        SET "current_content" = $1::jsonb,
+            "version" = COALESCE("version", 1) + 1,
+            "updated_at" = NOW()
         WHERE "id" = $2::uuid
+        RETURNING "id", "title", "version", "updated_at"
     `, JSON.stringify(snapshot), id);
 
-    res.json({ success: true, message: 'Document restored to selected revision', data: snapshot });
+    const nextDocVersion = Number(updatedDoc[0]?.version) || (Number(docRes[0].version) + 1);
+
+    const restoreRev = await recordDocumentRevisionCheckpoint(prisma, {
+        docId: id,
+        prevContent: docRes[0].current_content,
+        nextContent: snapshot,
+        authorInfo,
+        actionType: 'restore',
+        forceNew: true,
+        isAuto: false,
+        isNamed: false,
+        changeSummary: `Restored to ${targetRev.version_name || `Version ${targetRev.version_number}`}`
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+        if (Array.isArray(snapshot?.sheets)) {
+            io.to(`sheet-${id}`).emit('sheet:ops-committed', {
+                docId: id,
+                version: nextDocVersion,
+                title: updatedDoc[0]?.title || docRes[0].title,
+                ops: [{ type: 'sheets_replace', sheets: snapshot.sheets }],
+                authorId: authorInfo.authorId,
+                authorName: authorInfo.authorName
+            });
+        }
+        if (restoreRev?.revision) {
+            io.to(`sheet-${id}`).emit('doc:revision-created', {
+                docId: id,
+                revision: restoreRev.revision,
+                createdNew: true
+            });
+        }
+    }
+
+    res.json({
+        success: true,
+        message: 'Document restored to selected revision',
+        data: {
+            snapshot,
+            version: nextDocVersion,
+            title: updatedDoc[0]?.title || docRes[0].title,
+            restoredFromVersion: targetRev.version_number
+        }
+    });
+}));
+
+/**
+ * @route   POST /api/office/documents/:id/revisions/:revId/make-copy
+ * @desc    Create a brand-new workbook from a historical version snapshot
+ */
+router.post('/:id/revisions/:revId/make-copy', authenticate, asyncHandler(async (req, res) => {
+    const { id: docId, revId } = req.params;
+    await ensureOfficeCollabSchema();
+
+    const docRes = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "metadata"
+        FROM "office_documents" WHERE "id" = $1::uuid AND "is_archived" = FALSE
+    `, docId);
+    if (docRes.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    const perm = await resolveOfficeDocPermission(docRes[0], req.user, req);
+    if (!perm) {
+        return res.status(403).json({ success: false, message: 'You do not have permission to copy this document version' });
+    }
+
+    const revRes = await prisma.$queryRawUnsafe(`
+        SELECT "version_number", "version_name", "snapshot" FROM "office_document_revisions"
+        WHERE "id" = $1::uuid AND "document_id" = $2::uuid
+    `, revId, docId);
+    if (!revRes || revRes.length === 0) {
+        return res.status(404).json({ success: false, message: 'Revision snapshot not found' });
+    }
+
+    const rev = revRes[0];
+    const snapshot = normalizeContent(rev.snapshot);
+    const label = rev.version_name || `Version ${rev.version_number}`;
+    const copyTitle = req.body?.title
+        ? String(req.body.title).trim().slice(0, 480)
+        : `Copy of ${docRes[0].title} (${label})`;
+    const schoolId = req.user.schoolId || docRes[0].school_id || null;
+    const authorInfo = resolveAuthorInfo(req);
+
+    const createdCopy = await prisma.$queryRawUnsafe(`
+        INSERT INTO "office_documents" (
+            "id", "school_id", "created_by", "title", "doc_type", "current_content",
+            "metadata", "version", "created_at", "updated_at"
+        ) VALUES (
+            gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, 1, NOW(), NOW()
+        )
+        RETURNING "id", "title", "doc_type", "current_content", "metadata", "version", "created_at", "updated_at"
+    `,
+        schoolId,
+        req.user.id,
+        copyTitle,
+        docRes[0].doc_type || 'excel',
+        JSON.stringify(snapshot),
+        JSON.stringify(docRes[0].metadata || {})
+    );
+
+    if (createdCopy[0]?.id) {
+        await prisma.$queryRawUnsafe(`
+            INSERT INTO "office_document_revisions" (
+                "id", "document_id", "author_id", "version_number", "version_name",
+                "is_named", "is_auto", "author_name", "author_color", "snapshot", "change_summary", "created_at"
+            ) VALUES (
+                gen_random_uuid(), $1::uuid, $2::uuid, 1, 'Initial Copy',
+                FALSE, FALSE, $3, $4, $5::jsonb, $6, NOW()
+            )
+        `,
+            createdCopy[0].id,
+            req.user.id,
+            authorInfo.authorName,
+            authorInfo.authorColor,
+            JSON.stringify(snapshot),
+            `Branched from ${docRes[0].title} (${label})`
+        ).catch(() => null);
+    }
+
+    res.status(201).json({ success: true, data: createdCopy[0] });
+}));
+
+/**
+ * @route   GET /api/office/documents/:id/changes
+ * @desc    List granular per-collaborator cell/sheet change events
+ */
+router.get('/:id/changes', optionalAuth, asyncHandler(async (req, res) => {
+    const docId = req.params.id;
+    await ensureOfficeCollabSchema();
+
+    const docs = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by" FROM "office_documents" WHERE "id" = $1::uuid
+    `, docId);
+    if (docs.length === 0) {
+        return res.status(404).json({ success: false, message: 'Document not found' });
+    }
+    if (!(await resolveOfficeDocPermission(docs[0], req.user, req))) {
+        return res.status(req.user ? 403 : 401).json({ success: false, message: 'You do not have permission to view edit history' });
+    }
+
+    const whereParts = ['"document_id" = $1::uuid'];
+    const params = [docId];
+    let pIdx = 2;
+    if (req.query.revisionId) {
+        whereParts.push(`"revision_id" = $${pIdx}::uuid`);
+        params.push(String(req.query.revisionId));
+        pIdx++;
+    }
+    if (req.query.authorId) {
+        whereParts.push(`"author_id" = $${pIdx}::uuid`);
+        params.push(String(req.query.authorId));
+        pIdx++;
+    }
+    const limitVal = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 100));
+    params.push(limitVal);
+
+    const events = await prisma.$queryRawUnsafe(`
+        SELECT "id", "document_id", "revision_id", "author_id", "author_name", "author_color",
+               "sheet_name", "action_type", "cell_range", "cells_changed", "summary", "created_at"
+        FROM "office_document_change_events"
+        WHERE ${whereParts.join(' AND ')}
+        ORDER BY "created_at" DESC
+        LIMIT $${pIdx}
+    `, ...params).catch(() => []);
+
+    res.json({ success: true, data: Array.isArray(events) ? events : [] });
 }));
 
 /**

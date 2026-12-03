@@ -32,8 +32,13 @@ const {
     analyzeSheetStructure,
     sanitizeFormulaAgainstStructure,
     buildOfficeIntelSheetPatch,
-    extractFormulaReferences
+    extractFormulaReferences,
+    OFFICE_INTEL_COMMAND_CATALOG,
+    formatAssistantMessageForCopy,
+    normalizeOfficeIntelActionPlan,
+    buildChartDataFromCells
 } = await import('../src/app/documents/excel-editor/utils/sheetHelpers.js');
+const { executeOfficeIntelPlan } = await import('../src/app/documents/excel-editor/utils/officeIntelExecutor.js');
 
 test('excelFormulaEngine: ignores blank cells in MIN/MAX/AVERAGE/COUNT and whole col/row ranges', () => {
     const cells = {
@@ -125,4 +130,95 @@ test('sheetHelpers: analyzeSheetStructure separates raw inputs from Total row & 
     assert.equal(patch.D6.formula, '=MAX(D2:D4)');
     assert.deepEqual(appliedRange, { start: 'A6', end: 'D6' });
     assert.equal(focusCell, 'A6');
+});
+
+test('sheetHelpers: buildChartDataFromCells preserves headers and first numeric columns accurately', () => {
+    const cells = {
+        A1: { val: 'Device' }, B1: { val: 'Q1' }, C1: { val: 'Q2' }, D1: { val: 'Q3' },
+        A2: { val: 'Monitor' }, B2: { val: 120 }, C2: { val: 140 }, D2: { val: 165 },
+        A3: { val: 'Switch' }, B3: { val: 45 }, C3: { val: 60 }, D3: { val: 75 }
+    };
+
+    // Classic A1:D3 with category labels + row 1 headers
+    const classic = buildChartDataFromCells(cells, 'A1:D3');
+    assert.equal(classic.hasHeaderRow, true);
+    assert.equal(classic.hasLabelCol, true);
+    assert.deepEqual(classic.seriesKeys, ['Q1', 'Q2', 'Q3']);
+    assert.equal(classic.data[0].name, 'Monitor');
+    assert.equal(classic.data[0].Q1, 120);
+
+    // Numeric-only B1:D3 MUST keep column B ('Q1') as a series instead of swallowing it as X-axis categories
+    const numericWithHeaders = buildChartDataFromCells(cells, 'B1:D3');
+    assert.equal(numericWithHeaders.hasHeaderRow, true);
+    assert.equal(numericWithHeaders.hasLabelCol, false);
+    assert.deepEqual(numericWithHeaders.seriesKeys, ['Q1', 'Q2', 'Q3']);
+    assert.equal(numericWithHeaders.data[0].Q1, 120);
+    assert.equal(numericWithHeaders.data[0].Q3, 165);
+
+    // Single column range B1:B3 plots cleanly
+    const singleCol = buildChartDataFromCells(cells, 'B1:B3');
+    assert.equal(singleCol.hasHeaderRow, true);
+    assert.deepEqual(singleCol.seriesKeys, ['Q1']);
+    assert.equal(singleCol.data.length, 2);
+
+    // Explicit header off treats row 1 numbers in B2:D3 without header row
+    const noHeader = buildChartDataFromCells(cells, 'B2:D3', [], false, { useFirstRowAsHeaders: false, useFirstColAsLabels: false });
+    assert.equal(noHeader.hasHeaderRow, false);
+    assert.equal(noHeader.data.length, 2);
+});
+
+test('officeIntelExecutor: executes multi-step create_sheet, generate_table, sort, format, freeze, and 3D chart commands', () => {
+    assert.ok(OFFICE_INTEL_COMMAND_CATALOG.length >= 4);
+    const copied = formatAssistantMessageForCopy({
+        content: 'Created Products sheet',
+        data: { formula: '=SUM(C2:C3)', targetCell: 'C4', actions: [{ type: 'create_sheet', sheetName: 'Products' }] }
+    });
+    assert.ok(copied.includes('Created Products sheet'));
+    assert.ok(copied.includes('=SUM(C2:C3)'));
+
+    const plan = normalizeOfficeIntelActionPlan({
+        actions: [
+            { type: 'create_sheet', sheetName: 'Products' },
+            {
+                type: 'generate_table',
+                tableData: {
+                    startCell: 'A1',
+                    headers: ['SKU', 'Product', 'Price'],
+                    rows: [
+                        ['P1', 'Webcam', 55],
+                        ['P2', 'Workstation', 1200],
+                        ['P3', 'Mouse', 25]
+                    ]
+                }
+            },
+            { type: 'format_cells', range: 'A1:C1', style: { bold: true, fontFamily: 'Georgia, serif' } },
+            { type: 'sort_range', range: 'A1:C4', col: 'C', dir: 'desc', hasHeader: true },
+            { type: 'freeze_panes', freezeRows: 1, freezeCols: 0 },
+            { type: 'create_chart', chartType: 'bar3d', title: 'Product Pricing 3D', chartTheme: 'dark_slate', range: 'B1:C4' }
+        ]
+    });
+    assert.equal(plan.length, 6);
+
+    const outcome = executeOfficeIntelPlan({
+        aiPayload: { actions: plan },
+        tab: { id: 'tab_1', title: 'Book1', sheets: [{ name: 'Sheet1', cells: {}, charts: [] }], namedRanges: {}, condRules: [], undoStack: [] },
+        activeSheetIndex: 0,
+        selectedCell: 'A1',
+        selectionRange: { start: 'A1', end: 'A1' }
+    });
+
+    assert.equal(outcome.changed, true);
+    assert.equal(outcome.undoSnapshot.length, 1);
+    assert.equal(outcome.workingSheets.length, 2);
+    assert.equal(outcome.activeSheetIndex, 1);
+    const prodSheet = outcome.workingSheets[1];
+    assert.equal(prodSheet.name, 'Products');
+    assert.equal(prodSheet.cells.A1.fontFamily, 'Georgia, serif');
+    // Descending sort by Price puts Workstation (1200) at row 2
+    assert.equal(prodSheet.cells.B2.val, 'Workstation');
+    assert.equal(prodSheet.cells.C2.val, 1200);
+    assert.equal(outcome.freezeRows, 1);
+    assert.equal(prodSheet.charts.length, 1);
+    assert.equal(prodSheet.charts[0].type, 'bar3d');
+    assert.equal(prodSheet.charts[0].chartTheme, 'dark_slate');
 });

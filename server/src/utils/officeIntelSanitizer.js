@@ -239,19 +239,114 @@ function sanitizeAggregateFormulaWithStructure(formulaStr, structure, { targetCo
     });
 }
 
-function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}) {
+const DATA_ONLY_EXCLUSION_RE = /\b(?:only\s+(?:the\s+)?data|only\s+(?:a\s+)?table|just\s+(?:the\s+)?(?:data|table|list|rows)|without\s+(?:any\s+)?(?:totals?|formulas?|aggregates?|summary)|no\s+(?:totals?|formulas?|aggregates?|summary)|raw\s+data)\b/i;
+const AGGREGATE_INTENT_RE = /\b(total|totals|sum|average|avg|mean|max|maximum|min|minimum|count|median|mode|stdev|std\s*dev|percentage|pct|formula|formulas|calculate|compute|aggregate|aggregates|summary|statistics|stats|subtotal|grand\s*total|profit|tax|discount|margin|net|ratio|slope|intercept|grade|rank|molarity|dilution|ph)\b/i;
+const TABLE_CREATION_INTENT_RE = /\b(create|generate|make|build|populate|add|list|fill|prepare)\b/i;
+
+function analyzePromptIntent(prompt = '') {
+    const raw = String(prompt || '').trim();
+    const explicitDataOnly = DATA_ONLY_EXCLUSION_RE.test(raw);
+    const requestedAggregates = !explicitDataOnly && AGGREGATE_INTENT_RE.test(raw);
+    const createsData = TABLE_CREATION_INTENT_RE.test(raw);
+    const wantsDataOnly = explicitDataOnly || (createsData && !requestedAggregates);
+    const mentionsNewSheet = /\b(new\s+(?:sheet|tab|worksheet)|separate\s+sheet|another\s+sheet|create\s+(?:a\s+)?sheet)\b/i.test(raw);
+    const sheetNameMatch = raw.match(/\b(?:called|named|titled)\s+["']?([A-Za-z0-9 _-]{1,40})["']?/i);
+
+    return {
+        explicitDataOnly,
+        requestedAggregates,
+        wantsDataOnly,
+        mentionsNewSheet,
+        requestedSheetName: sheetNameMatch ? sheetNameMatch[1].trim() : null
+    };
+}
+
+function stripUnsolicitedAggregatesFromTable(tableData) {
+    if (!tableData || !Array.isArray(tableData.headers) || !Array.isArray(tableData.rows)) return tableData;
+    const headers = [...tableData.headers];
+    let rows = tableData.rows.map((r) => (Array.isArray(r) ? [...r] : r));
+
+    // 1. Strip summary rows at tail (e.g. Total, Max, Min, Average) or formula-only summary rows
+    rows = rows.filter((r) => {
+        if (!Array.isArray(r)) return true;
+        const c0 = String(r[0] ?? '').trim();
+        const c1 = String(r[1] ?? '').trim();
+        const labelMatch = (c0 && isNaN(Number(c0)) && SUMMARY_LABEL_RE.test(c0)) ||
+            (c1 && isNaN(Number(c1)) && SUMMARY_LABEL_RE.test(c1));
+        const verticalAggCount = r.filter((v) => typeof v === 'string' && VERTICAL_AGG_PREFIX_RE.test(v.trim())).length;
+        return !(labelMatch && (verticalAggCount > 0 || r.some((v) => typeof v === 'string' && v.trim().startsWith('=')))) && verticalAggCount < 2;
+    });
+
+    // 2. Strip trailing formula-backed summary columns (e.g. Total, Average) when pure data was requested
+    const keepColIndices = headers.map((h, idx) => {
+        const headerStr = String(h ?? '').trim();
+        const isSummaryColHeader = SUMMARY_LABEL_RE.test(headerStr);
+        if (!isSummaryColHeader) return true;
+        const hasFormulaInCol = rows.some((r) => Array.isArray(r) && typeof r[idx] === 'string' && r[idx].trim().startsWith('='));
+        return !hasFormulaInCol;
+    });
+
+    return {
+        ...tableData,
+        headers: headers.filter((_, idx) => keepColIndices[idx]),
+        rows: rows.map((r) => (Array.isArray(r) ? r.filter((_, idx) => keepColIndices[idx]) : r))
+    };
+}
+
+function buildSuggestedNextActions(parsedData, sheetContext = {}, intent = {}) {
+    const raw = Array.isArray(parsedData?.suggestedActions) ? parsedData.suggestedActions : [];
+    const cleaned = raw
+        .filter((item) => item && typeof item === 'object' && item.label && item.prompt)
+        .map((item) => ({
+            label: String(item.label).trim().slice(0, 48),
+            prompt: String(item.prompt).trim()
+        }))
+        .slice(0, 4);
+    if (cleaned.length >= 2) return cleaned;
+
+    const suggestions = [...cleaned];
+    const pushUnique = (label, promptText) => {
+        if (suggestions.length >= 4) return;
+        if (!suggestions.some((s) => s.label.toLowerCase() === label.toLowerCase())) {
+            suggestions.push({ label, prompt: promptText });
+        }
+    };
+
+    const hasTableCreated = Boolean(parsedData?.tableData || parsedData?.actions?.some((a) => a?.type === 'generate_table'));
+    const hasChartCreated = Boolean(parsedData?.chartData || parsedData?.actions?.some((a) => a?.type === 'create_chart'));
+
+    if (intent.wantsDataOnly && hasTableCreated) {
+        pushUnique('Add Total Column', 'Add a horizontal Total column right after the last numeric input column');
+        pushUnique('Add Max / Min / Avg', 'Add Max, Min, and Average summary rows below the table excluding any Total row');
+        pushUnique('Format Header & Borders', 'Bold row 1 with emerald header fill, add all grid borders, and auto-fit column widths');
+        pushUnique('Create 3D Bar Chart', 'Create a 3D column chart for the active table range');
+    } else {
+        if (!hasChartCreated) {
+            pushUnique('Insert 3D Chart', 'Create a 3D column chart for this dataset with dark slate theme');
+        }
+        pushUnique('Format & Add Borders', 'Bold row 1 headers, add all borders across used range, and auto-fit columns');
+        pushUnique('Freeze Header Row', 'Freeze row 1 so headers stay visible while scrolling');
+        pushUnique('Sort Descending', 'Sort the table descending by the main numeric column');
+    }
+
+    return suggestions;
+}
+
+function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}, userPrompt = '') {
     if (!parsedData || typeof parsedData !== 'object') return parsedData;
     const next = { ...parsedData };
+    const intent = analyzePromptIntent(userPrompt);
     let structure = buildEffectiveStructure(sheetContext);
 
-    // 1. Sanitize tableData internally against its own generated structure
-    if (next.tableData && Array.isArray(next.tableData.headers) && Array.isArray(next.tableData.rows)) {
-        const startP = parseCellCoord(next.tableData.startCell || 'A1') || { col: 0, row: 1 };
-        const tableStruct = analyzeTableDataStructure(next.tableData);
+    const sanitizeTableObj = (tableObj) => {
+        if (!tableObj || !Array.isArray(tableObj.headers) || !Array.isArray(tableObj.rows)) return tableObj;
+        let working = intent.wantsDataOnly ? stripUnsolicitedAggregatesFromTable(tableObj) : tableObj;
+        const startP = parseCellCoord(working.startCell || 'A1') || { col: 0, row: 1 };
+        const tableStruct = analyzeTableDataStructure(working);
         if (tableStruct) {
-            next.tableData = {
-                ...next.tableData,
-                rows: next.tableData.rows.map((rowArr, rIdx) => {
+            working = {
+                ...working,
+                rows: working.rows.map((rowArr, rIdx) => {
                     if (!Array.isArray(rowArr)) return rowArr;
                     const absRow = startP.row + 1 + rIdx;
                     return rowArr.map((cellVal, cIdx) => {
@@ -262,6 +357,21 @@ function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}) {
                 })
             };
             if (structure.isEmpty) structure = tableStruct;
+        }
+        return working;
+    };
+
+    // 1. Sanitize tableData internally against its own generated structure (and strip unsolicited aggregates if data-only)
+    if (next.tableData) {
+        next.tableData = sanitizeTableObj(next.tableData);
+    }
+
+    if (intent.wantsDataOnly) {
+        delete next.columnData;
+        delete next.columns;
+        delete next.summaryRows;
+        if (typeof next.formula === 'string' && VERTICAL_AGG_PREFIX_RE.test(next.formula.trim())) {
+            delete next.formula;
         }
     }
 
@@ -343,10 +453,37 @@ function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}) {
         });
     }
 
+    // 6. Sanitize multi-step actions[] pipeline
+    if (Array.isArray(next.actions)) {
+        next.actions = next.actions
+            .filter((act) => {
+                if (!act || typeof act !== 'object') return false;
+                if (intent.wantsDataOnly && ['insert_column', 'summary_rows', 'insert_formula'].includes(act.type)) {
+                    return false;
+                }
+                return true;
+            })
+            .map((act) => {
+                const copy = { ...act };
+                if (copy.tableData) copy.tableData = sanitizeTableObj(copy.tableData);
+                if (copy.columnData) copy.columnData = sanitizeColSpec(copy.columnData, 0);
+                if (Array.isArray(copy.columns)) copy.columns = copy.columns.map((c, idx) => sanitizeColSpec(c, idx));
+                if (typeof copy.formula === 'string') {
+                    copy.formula = sanitizeAggregateFormulaWithStructure(copy.formula, structure, {
+                        targetCoord: copy.targetCell || sheetContext?.activeCell || 'A1'
+                    });
+                }
+                return copy;
+            });
+    }
+
+    next.suggestedActions = buildSuggestedNextActions(next, sheetContext, intent);
+
     return next;
 }
 
 module.exports = {
+    analyzePromptIntent,
     analyzeTableDataStructure,
     buildEffectiveStructure,
     sanitizeAggregateFormulaWithStructure,

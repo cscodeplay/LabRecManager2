@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
-import { BarChart2, X, Plus, Trash2, Sparkles, Check, Crosshair, SlidersHorizontal, ArrowLeftRight } from 'lucide-react';
-import { PALETTES } from '../utils/sheetHelpers';
+import { BarChart2, X, Plus, Trash2, Sparkles, Crosshair, SlidersHorizontal, ArrowLeftRight, Moon, Sun } from 'lucide-react';
+import { PALETTES, CHART_THEMES } from '../utils/sheetHelpers';
 
 /**
  * Right-side Excel-parity Chart Builder, Customize Elements, & Statistical Inspector Drawer.
@@ -54,9 +54,10 @@ export default function ChartInspectorDrawer({
 
     const legendPos = chartConfig.legendPosition || (chartConfig.showLegend === false ? 'none' : 'bottom');
     const chartType = chartConfig.type || 'bar';
-    const isPieOrDonut = chartType === 'pie' || chartType === 'donut';
-    const isLineOrArea = chartType === 'line' || chartType === 'area';
-    const isBarOrArea = chartType === 'bar' || chartType === 'area';
+    const baseChartType = chartType.replace(/3d$/, '');
+    const isPieOrDonut = baseChartType === 'pie' || baseChartType === 'donut';
+    const isLineOrArea = baseChartType === 'line' || baseChartType === 'area';
+    const isBarOrArea = baseChartType === 'bar' || baseChartType === 'bar_horizontal' || baseChartType === 'area' || chartType === 'bar3d_horizontal';
 
     return (
         <aside
@@ -103,7 +104,7 @@ export default function ChartInspectorDrawer({
                             </span>
                             {editingChartId && (
                                 <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/15 text-emerald-500">
-                                    Live Sync
+                                    Auto-Synced Live
                                 </span>
                             )}
                         </div>
@@ -214,11 +215,38 @@ export default function ChartInspectorDrawer({
                                         <span>Swap</span>
                                     </button>
                                 </div>
+                                {/* Explicit Header Row / Category Column Controls */}
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => {
+                                            const next = chartConfig.useFirstRowAsHeaders === false ? 'auto' : chartConfig.useFirstRowAsHeaders === true ? false : true;
+                                            updateConfigField({ useFirstRowAsHeaders: next, seriesCols: [] });
+                                        }}
+                                        className={chipBtn(chartConfig.useFirstRowAsHeaders !== false)}
+                                        title="Cycle Row 1 Headers: Auto -> On -> Off"
+                                    >
+                                        Row 1 Headers: {chartConfig.useFirstRowAsHeaders === 'auto' || chartConfig.useFirstRowAsHeaders === undefined ? 'Auto' : chartConfig.useFirstRowAsHeaders ? 'On' : 'Off'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => {
+                                            const next = chartConfig.useFirstColAsLabels === true ? false : chartConfig.useFirstColAsLabels === false ? 'auto' : true;
+                                            updateConfigField({ useFirstColAsLabels: next, seriesCols: [] });
+                                        }}
+                                        className={chipBtn(chartConfig.useFirstColAsLabels !== false)}
+                                        title="Cycle 1st Col Labels: Auto -> On -> Off (keep Off when 1st column is numeric data)"
+                                    >
+                                        1st Col Labels: {chartConfig.useFirstColAsLabels === 'auto' || chartConfig.useFirstColAsLabels === undefined ? 'Auto' : chartConfig.useFirstColAsLabels ? 'On' : 'Off'}
+                                    </button>
+                                </div>
                             </div>
 
                             <div className="grid grid-cols-2 gap-2">
                                 <div>
-                                    <label className="block text-[11px] font-semibold mb-1">Chart Type</label>
+                                    <label className="block text-[11px] font-semibold mb-1">Chart Type (2D &amp; 3D)</label>
                                     <select
                                         disabled={isReadOnlyExisting}
                                         value={chartType === 'bar' && chartConfig.barLayout === 'horizontal' ? 'bar_horizontal' : chartType}
@@ -234,13 +262,22 @@ export default function ChartInspectorDrawer({
                                         }}
                                         className={inputCls}
                                     >
-                                        <option value="bar">Column (Vertical)</option>
-                                        <option value="bar_horizontal">Bar (Horizontal)</option>
-                                        <option value="line">Line</option>
-                                        <option value="area">Area</option>
-                                        <option value="pie">Pie</option>
-                                        <option value="donut">Doughnut</option>
-                                        <option value="scatter">Scatter</option>
+                                        <optgroup label="2D Charts (Excel)">
+                                            <option value="bar">Column (Vertical)</option>
+                                            <option value="bar_horizontal">Bar (Horizontal)</option>
+                                            <option value="line">Line</option>
+                                            <option value="area">Area</option>
+                                            <option value="pie">Pie</option>
+                                            <option value="donut">Doughnut</option>
+                                            <option value="scatter">Scatter</option>
+                                        </optgroup>
+                                        <optgroup label="3D Charts (Excel)">
+                                            <option value="bar3d">3D Column</option>
+                                            <option value="bar3d_horizontal">3D Horizontal Bar</option>
+                                            <option value="area3d">3D Area</option>
+                                            <option value="pie3d">3D Pie</option>
+                                            <option value="donut3d">3D Doughnut</option>
+                                        </optgroup>
                                     </select>
                                 </div>
 
@@ -326,30 +363,75 @@ export default function ChartInspectorDrawer({
                                 </div>
                             </div>
 
+                            {/* Chart Surface Style / Dark Mode Chart (Excel parity) */}
+                            <div>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-[11px] font-semibold">Chart Style / Dark Mode</label>
+                                    <button
+                                        type="button"
+                                        disabled={isReadOnlyExisting}
+                                        onClick={() => updateConfigField({
+                                            chartTheme: chartConfig.chartTheme === 'dark_slate' ? 'light' : 'dark_slate'
+                                        })}
+                                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-500 hover:underline"
+                                    >
+                                        {CHART_THEMES[chartConfig.chartTheme]?.forceDark ? <Sun size={10} /> : <Moon size={10} />}
+                                        {CHART_THEMES[chartConfig.chartTheme]?.forceDark ? 'Switch Light' : 'Dark Chart'}
+                                    </button>
+                                </div>
+                                <select
+                                    disabled={isReadOnlyExisting}
+                                    value={chartConfig.chartTheme || 'auto'}
+                                    onChange={(e) => updateConfigField({ chartTheme: e.target.value })}
+                                    className={inputCls}
+                                >
+                                    {Object.values(CHART_THEMES).map((th) => (
+                                        <option key={th.id} value={th.id}>{th.label}</option>
+                                    ))}
+                                </select>
+                            </div>
+
                             {/* Axis Titles */}
                             {!isPieOrDonut && (
-                                <div className="grid grid-cols-2 gap-2">
-                                    <div>
-                                        <label className="block text-[11px] font-semibold mb-1">X-Axis Title</label>
-                                        <input
-                                            type="text"
-                                            disabled={isReadOnlyExisting}
-                                            value={chartConfig.xAxisTitle || ''}
-                                            placeholder="Category / X"
-                                            onChange={(e) => updateConfigField({ xAxisTitle: e.target.value })}
-                                            className={inputCls}
-                                        />
+                                <div className="space-y-2">
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label className="block text-[11px] font-semibold mb-1">X-Axis Title</label>
+                                            <input
+                                                type="text"
+                                                disabled={isReadOnlyExisting}
+                                                value={chartConfig.xAxisTitle || ''}
+                                                placeholder="Click chart label or type..."
+                                                onChange={(e) => updateConfigField({ xAxisTitle: e.target.value })}
+                                                className={inputCls}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[11px] font-semibold mb-1">Y-Axis Title</label>
+                                            <input
+                                                type="text"
+                                                disabled={isReadOnlyExisting}
+                                                value={chartConfig.yAxisTitle || ''}
+                                                placeholder="Click chart label or type..."
+                                                onChange={(e) => updateConfigField({ yAxisTitle: e.target.value })}
+                                                className={inputCls}
+                                            />
+                                        </div>
                                     </div>
                                     <div>
-                                        <label className="block text-[11px] font-semibold mb-1">Y-Axis Title</label>
-                                        <input
-                                            type="text"
+                                        <label className="block text-[11px] font-semibold mb-1">Axis Number Format</label>
+                                        <select
                                             disabled={isReadOnlyExisting}
-                                            value={chartConfig.yAxisTitle || ''}
-                                            placeholder="Value / Units"
-                                            onChange={(e) => updateConfigField({ yAxisTitle: e.target.value })}
+                                            value={chartConfig.yAxisFormat || 'auto'}
+                                            onChange={(e) => updateConfigField({ yAxisFormat: e.target.value })}
                                             className={inputCls}
-                                        />
+                                        >
+                                            <option value="auto">Auto</option>
+                                            <option value="number">Number (1,234)</option>
+                                            <option value="currency">Currency ($ / ₹)</option>
+                                            <option value="percent">Percent (%)</option>
+                                            <option value="compact">Compact (1.2K / 1M)</option>
+                                        </select>
                                     </div>
                                 </div>
                             )}
@@ -463,27 +545,18 @@ export default function ChartInspectorDrawer({
                     )}
 
                     {editingChartId ? (
-                        <div className="grid grid-cols-2 gap-2 pt-0.5">
-                            <button
-                                type="button"
-                                onClick={onClearEditingChart}
-                                className="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-1.5 transition"
-                            >
-                                <Check size={14} /> Done Editing
-                            </button>
-                            <button
-                                type="button"
-                                disabled={!canEdit}
-                                onClick={onInsertEmbeddedChart}
-                                className={`py-2 rounded-xl font-semibold border flex items-center justify-center gap-1 transition disabled:opacity-40 ${
-                                    isDark
-                                        ? 'border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200'
-                                        : 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
-                                }`}
-                            >
-                                <Plus size={13} /> Save as Copy
-                            </button>
-                        </div>
+                        <button
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={onInsertEmbeddedChart}
+                            className={`w-full py-2 rounded-xl font-semibold border flex items-center justify-center gap-1.5 transition disabled:opacity-40 ${
+                                isDark
+                                    ? 'border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200'
+                                    : 'border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                            }`}
+                        >
+                            <Plus size={13} /> Save as Copy on Sheet
+                        </button>
                     ) : (
                         <button
                             type="button"
