@@ -187,7 +187,11 @@ const GridCell = React.memo(function GridCell({
             style={{
                 width: `${widthPx}px`,
                 minWidth: `${widthPx}px`,
+                maxWidth: `${widthPx}px`,
                 height: `${heightPx}px`,
+                maxHeight: `${heightPx}px`,
+                boxSizing: 'border-box',
+                overflow: (isEditing || remoteCursor || editingLock) ? 'visible' : 'hidden',
                 backgroundColor: resolvedBaseBg,
                 backgroundImage: selectionOverlayGradient,
                 color: effectiveColor,

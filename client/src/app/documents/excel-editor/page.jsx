@@ -28,7 +28,10 @@ import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
 import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
-import OfficeVersionHistoryModal from '@/components/OfficeVersionHistoryModal';
+import OfficeVersionHistorySidebar, {
+    OfficeVersionPreviewCanvas,
+    useOfficeVersionHistory
+} from '@/components/OfficeVersionHistoryModal';
 import OfficeIntelSidebar from './components/OfficeIntelSidebar';
 
 import { useSpreadsheetCollab } from './hooks/useSpreadsheetCollab';
@@ -1958,11 +1961,15 @@ function LabSheetsWorkspaceInner() {
     }, [activeSheet, activeSheetIndex, colCount, updateTab]);
 
     const handleStartColResize = useCallback((e, cIdx) => {
+        e.preventDefault?.();
         const colL = colToLetter(cIdx);
         const startX = e.clientX;
         const startW = Number(activeSheet?.colWidths?.[colL]) || 112;
+        const zoomScale = Math.max(0.5, Math.min(2, Number(activeTab?.zoomLevel || 100) / 100));
+        const prevCursor = typeof document !== 'undefined' ? document.body.style.cursor : '';
+        if (typeof document !== 'undefined') document.body.style.cursor = 'ew-resize';
         const onMove = (ev) => {
-            const nextW = Math.max(48, Math.min(480, startW + (ev.clientX - startX)));
+            const nextW = Math.round(Math.max(48, Math.min(480, startW + (ev.clientX - startX) / zoomScale)));
             updateTab((tab) => {
                 const next = cloneSheetsShallow(tab.sheets);
                 next[activeSheetIndex].colWidths = { ...(next[activeSheetIndex].colWidths || {}), [colL]: nextW };
@@ -1970,18 +1977,23 @@ function LabSheetsWorkspaceInner() {
             });
         };
         const onUp = () => {
+            if (typeof document !== 'undefined') document.body.style.cursor = prevCursor;
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
-    }, [activeSheet?.colWidths, activeSheetIndex, updateTab]);
+    }, [activeSheet?.colWidths, activeSheetIndex, activeTab?.zoomLevel, updateTab]);
 
     const handleStartRowResize = useCallback((e, rNum) => {
+        e.preventDefault?.();
         const startY = e.clientY;
         const startH = Number(activeSheet?.rowHeights?.[rNum]) || 28;
+        const zoomScale = Math.max(0.5, Math.min(2, Number(activeTab?.zoomLevel || 100) / 100));
+        const prevCursor = typeof document !== 'undefined' ? document.body.style.cursor : '';
+        if (typeof document !== 'undefined') document.body.style.cursor = 'ns-resize';
         const onMove = (ev) => {
-            const nextH = Math.max(20, Math.min(200, startH + (ev.clientY - startY)));
+            const nextH = Math.round(Math.max(20, Math.min(200, startH + (ev.clientY - startY) / zoomScale)));
             updateTab((tab) => {
                 const next = cloneSheetsShallow(tab.sheets);
                 next[activeSheetIndex].rowHeights = { ...(next[activeSheetIndex].rowHeights || {}), [rNum]: nextH };
@@ -1989,12 +2001,13 @@ function LabSheetsWorkspaceInner() {
             });
         };
         const onUp = () => {
+            if (typeof document !== 'undefined') document.body.style.cursor = prevCursor;
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
-    }, [activeSheet?.rowHeights, activeSheetIndex, updateTab]);
+    }, [activeSheet?.rowHeights, activeSheetIndex, activeTab?.zoomLevel, updateTab]);
 
     // =========================================================================
     // WORKBOOK SAVE, UNDO/REDO, COPY/PASTE, STRUCTURAL OPS & EXPORTS
@@ -3784,6 +3797,65 @@ function LabSheetsWorkspaceInner() {
         updateTab
     ]);
 
+    const handleOpenRevisions = useCallback((createNamed = false) => {
+        setShowChartBuilder(false);
+        setShowOfficeIntel(false);
+        setShowCommentsDrawer(false);
+        setRevisionsInitialCreateNamed(Boolean(createNamed));
+        setShowRevisions(true);
+    }, []);
+
+    const handleCloseRevisions = useCallback(() => {
+        setShowRevisions(false);
+        setRevisionsInitialCreateNamed(false);
+    }, []);
+
+    const handleRestoreVersionSuccess = useCallback((restored) => {
+        const content = restored?.snapshot || restored || {};
+        if (Array.isArray(content.sheets) && content.sheets.length > 0) {
+            commitPendingEditIfAny();
+            const nextTabPatch = {
+                sheets: content.sheets,
+                activeSheetIndex: 0,
+                version: Number(restored?.version) || (activeTab?.version || 1) + 1,
+                isDirty: false
+            };
+            if (content.condRules) nextTabPatch.condRules = content.condRules;
+            if (content.namedRanges) nextTabPatch.namedRanges = content.namedRanges;
+            updateTab(nextTabPatch);
+            depGraphRef.current.rebuildWorkbook(content.sheets);
+        }
+    }, [activeTab?.version, commitPendingEditIfAny, updateTab]);
+
+    const handleMakeVersionCopySuccess = useCallback((newDoc) => {
+        if (!newDoc?.id) return;
+        const content = typeof newDoc.current_content === 'string'
+            ? JSON.parse(newDoc.current_content || '{}')
+            : (newDoc.current_content || {});
+        openWorkbookInTab({
+            docId: newDoc.id,
+            title: newDoc.title || 'Workbook Copy',
+            version: Number(newDoc.version) || 1,
+            permission: 'edit',
+            sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
+            condRules: content.condRules || [],
+            namedRanges: content.namedRanges || {}
+        }, { replaceCurrentIfStarter: false });
+    }, [openWorkbookInTab]);
+
+    const vh = useOfficeVersionHistory({
+        isOpen: showRevisions,
+        docId: activeTab?.docId || null,
+        docTitle: activeTab?.title || 'Untitled Workbook',
+        canEdit,
+        shareToken: activeTab?.shareToken || null,
+        initialCreateNamed: revisionsInitialCreateNamed,
+        refreshSignal: revisionRefreshTick,
+        onRestoreSuccess: handleRestoreVersionSuccess,
+        onMakeCopySuccess: handleMakeVersionCopySuccess,
+        onClose: handleCloseRevisions
+    });
+
     const unresolvedCommentCount = useMemo(() => {
         return collab.comments.filter((c) => !c.parent_id && !c.resolved).length;
     }, [collab.comments]);
@@ -3792,6 +3864,7 @@ function LabSheetsWorkspaceInner() {
         { id: 'save', category: 'File', label: 'Save Workbook', shortcut: 'Ctrl+S', keywords: 'cloud save sync', disabled: !canEdit, onRun: () => saveActiveWorkbook() },
         { id: 'rename', category: 'File', label: 'Rename Workbook', keywords: 'title name file', disabled: !canEdit, onRun: () => setOpenRenameSignal((n) => n + 1) },
         { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy duplicate folder download', onRun: () => setShowSaveAsModal(true) },
+        { id: 'revisions', category: 'File', label: 'Open Version History Sidebar', keywords: 'version history revisions restore compare', onRun: () => handleOpenRevisions(false) },
         { id: 'export-xlsx', category: 'File', label: 'Download as Excel (.xlsx)', keywords: 'export xlsx download', disabled: !canDownload, onRun: () => handleExportXlsx() },
         { id: 'export-csv', category: 'File', label: 'Download Active Sheet (.csv)', keywords: 'export csv', disabled: !canDownload, onRun: () => handleExportCsv() },
         { id: 'print', category: 'File', label: 'Print Preview & Page Setup', shortcut: 'Ctrl+P', keywords: 'pdf header footer', onRun: () => setShowPrintPreview(true) },
@@ -3812,7 +3885,7 @@ function LabSheetsWorkspaceInner() {
         { id: 'chart', category: 'Insert', label: 'Open Chart Builder & Inspector', keywords: 'bar line pie chart', onRun: () => handleToggleChartBuilder() },
         { id: 'comments', category: 'Review', label: 'Toggle Cell Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'notes review', onRun: () => setShowCommentsDrawer((v) => !v) }
     ], [
-        canEdit, canDownload, saveActiveWorkbook, handleExportXlsx, handleExportCsv, updateTab,
+        canEdit, canDownload, saveActiveWorkbook, handleOpenRevisions, handleExportXlsx, handleExportCsv, updateTab,
         activeSheetIndex, selectedCell, handleApplyBorders, handleToggleMerge, handleSortColumn,
         ribbonMode, handleToggleRibbonMode, handleAutoSum, handleToggleChartBuilder
     ]);
@@ -3968,17 +4041,21 @@ function LabSheetsWorkspaceInner() {
                 hasDocId={Boolean(activeTab?.docId)}
                 isAuthenticated={isAuthenticated}
                 onOpenRevisions={() => {
-                    setRevisionsInitialCreateNamed(false);
-                    setShowRevisions(true);
+                    if (showRevisions) handleCloseRevisions();
+                    else handleOpenRevisions(false);
                 }}
                 onOpenSchoolData={() => setShowSchoolData(true)}
                 onOpenShare={() => setShowShareModal(true)}
                 onToggleOfficeIntel={() => {
+                    setShowRevisions(false);
                     setOfficeIntelMode('quick');
                     setShowOfficeIntel((v) => !v);
                 }}
                 showChartBuilder={showChartBuilder}
-                onToggleChartBuilder={handleToggleChartBuilder}
+                onToggleChartBuilder={() => {
+                    setShowRevisions(false);
+                    handleToggleChartBuilder();
+                }}
                 onSave={saveActiveWorkbook}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
@@ -4018,14 +4095,8 @@ function LabSheetsWorkspaceInner() {
                 onRename={() => setOpenRenameSignal((n) => n + 1)}
                 onSaveAs={() => setShowSaveAsModal(true)}
                 onMakeCopy={handleMakeCopy}
-                onOpenRevisions={() => {
-                    setRevisionsInitialCreateNamed(false);
-                    setShowRevisions(true);
-                }}
-                onSaveNamedVersion={() => {
-                    setRevisionsInitialCreateNamed(true);
-                    setShowRevisions(true);
-                }}
+                onOpenRevisions={() => handleOpenRevisions(false)}
+                onSaveNamedVersion={() => handleOpenRevisions(true)}
                 onOpenPrintPreview={() => setShowPrintPreview(true)}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
@@ -4394,8 +4465,18 @@ function LabSheetsWorkspaceInner() {
                 </div>
             )}
 
-            {/* 6. MAIN CANVAS: Virtualized Spreadsheet Grid + Drawers */}
+            {/* 6. MAIN CANVAS: Virtualized Spreadsheet Grid (or Version Preview) + Drawers */}
             <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
+                {showRevisions && activeTab?.docId && vh.detailData ? (
+                    <OfficeVersionPreviewCanvas
+                        isDark={isDark}
+                        canEdit={canEdit}
+                        isAuthenticated={isAuthenticated}
+                        liveSheets={sheets}
+                        vh={vh}
+                        onExit={handleCloseRevisions}
+                    />
+                ) : (
                 <SpreadsheetGrid
                     containerRef={gridContainerRef}
                     isDark={isDark}
@@ -4535,6 +4616,7 @@ function LabSheetsWorkspaceInner() {
                         />
                     }
                 />
+                )}
 
                 {/* Inline Text Edit Floating Context Toolbar */}
                 <FloatingCellToolbar
@@ -4698,6 +4780,19 @@ function LabSheetsWorkspaceInner() {
                         focusGridContainer();
                     }}
                     onUndo={handleUndo}
+                />
+
+                <OfficeVersionHistorySidebar
+                    isOpen={showRevisions}
+                    onClose={handleCloseRevisions}
+                    isDark={isDark}
+                    canEdit={canEdit}
+                    isAuthenticated={isAuthenticated}
+                    docId={activeTab?.docId || null}
+                    undoStackCount={activeTab?.undoStack?.length || 0}
+                    onUndoStep={handleUndo}
+                    onSaveToCloud={() => saveActiveWorkbook()}
+                    vh={vh}
                 />
             </div>
 
@@ -4987,54 +5082,6 @@ function LabSheetsWorkspaceInner() {
                 onCloseShortcuts={() => setShowShortcuts(false)}
                 showPrintPreview={showPrintPreview}
                 onClosePrintPreview={() => setShowPrintPreview(false)}
-            />
-
-            <OfficeVersionHistoryModal
-                isOpen={showRevisions}
-                onClose={() => {
-                    setShowRevisions(false);
-                    setRevisionsInitialCreateNamed(false);
-                }}
-                isDark={isDark}
-                canEdit={canEdit}
-                isAuthenticated={isAuthenticated}
-                docId={activeTab?.docId || null}
-                docTitle={activeTab?.title || 'Untitled Workbook'}
-                shareHeaders={collab.getCollabHeaders()}
-                liveSheets={sheets}
-                initialCreateNamed={revisionsInitialCreateNamed}
-                refreshSignal={revisionRefreshTick}
-                onRestoreSuccess={(restored) => {
-                    const content = restored?.snapshot || restored || {};
-                    if (Array.isArray(content.sheets) && content.sheets.length > 0) {
-                        commitPendingEditIfAny();
-                        const nextTabPatch = {
-                            sheets: content.sheets,
-                            activeSheetIndex: 0,
-                            version: Number(restored?.version) || (activeTab?.version || 1) + 1,
-                            isDirty: false
-                        };
-                        if (content.condRules) nextTabPatch.condRules = content.condRules;
-                        if (content.namedRanges) nextTabPatch.namedRanges = content.namedRanges;
-                        updateTab(nextTabPatch);
-                        depGraphRef.current.rebuildWorkbook(content.sheets);
-                    }
-                }}
-                onMakeCopySuccess={(newDoc) => {
-                    if (!newDoc?.id) return;
-                    const content = typeof newDoc.current_content === 'string'
-                        ? JSON.parse(newDoc.current_content || '{}')
-                        : (newDoc.current_content || {});
-                    openWorkbookInTab({
-                        docId: newDoc.id,
-                        title: newDoc.title || 'Workbook Copy',
-                        version: Number(newDoc.version) || 1,
-                        permission: 'edit',
-                        sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
-                        condRules: content.condRules || [],
-                        namedRanges: content.namedRanges || {}
-                    }, { replaceCurrentIfStarter: false });
-                }}
             />
 
             <OfficeAppWelcomeHub

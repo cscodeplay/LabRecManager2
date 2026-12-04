@@ -240,19 +240,29 @@ function sanitizeAggregateFormulaWithStructure(formulaStr, structure, { targetCo
 }
 
 const DATA_ONLY_EXCLUSION_RE = /\b(?:only\s+(?:the\s+)?data|only\s+(?:a\s+)?table|just\s+(?:the\s+)?(?:data|table|list|rows)|without\s+(?:any\s+)?(?:totals?|formulas?|aggregates?|summary)|no\s+(?:totals?|formulas?|aggregates?|summary)|raw\s+data)\b/i;
-const AGGREGATE_INTENT_RE = /\b(total|totals|sum|average|avg|mean|max|maximum|min|minimum|count|median|mode|stdev|std\s*dev|percentage|pct|formula|formulas|calculate|compute|aggregate|aggregates|summary|statistics|stats|subtotal|grand\s*total|profit|tax|discount|margin|net|ratio|slope|intercept|grade|rank|molarity|dilution|ph)\b/i;
+const AGGREGATE_INTENT_RE = /\b(total|totals|sum|average|avg|mean|max|maximum|min|minimum|count|median|mode|stdev|std\s*dev|percentage|pct|formula|formulas|calculate|compute|aggregate|aggregates|summary|statistics|stats|subtotal|grand\s*total|profit|tax|discount|margin|net|ratio|slope|intercept|grade|rank|molarity|dilution|ph|pivot|pivot\s*table|pivot\s*summary|group\s*by|cross\s*tab|crosstab|breakdown|summarize|roll\s*up)\b/i;
+const PIVOT_INTENT_RE = /\b(pivot(?:\s*(?:table|summary|report|sheet|tab))?|group\s*by|cross\s*tab|crosstab|breakdown\s+by)\b/i;
 const TABLE_CREATION_INTENT_RE = /\b(create|generate|make|build|populate|add|list|fill|prepare)\b/i;
 
 function analyzePromptIntent(prompt = '') {
     const raw = String(prompt || '').trim();
-    const explicitDataOnly = DATA_ONLY_EXCLUSION_RE.test(raw);
-    const requestedAggregates = !explicitDataOnly && AGGREGATE_INTENT_RE.test(raw);
+    const isPivot = PIVOT_INTENT_RE.test(raw);
+    const explicitDataOnly = !isPivot && DATA_ONLY_EXCLUSION_RE.test(raw);
+    const requestedAggregates = isPivot || (!explicitDataOnly && AGGREGATE_INTENT_RE.test(raw));
     const createsData = TABLE_CREATION_INTENT_RE.test(raw);
     const wantsDataOnly = explicitDataOnly || (createsData && !requestedAggregates);
-    const mentionsNewSheet = /\b(new\s+(?:sheet|tab|worksheet)|separate\s+sheet|another\s+sheet|create\s+(?:a\s+)?sheet)\b/i.test(raw);
+    const mentionsNewSheet = /\b(new\s+(?:sheet|tab|worksheet)|separate\s+sheet|another\s+sheet|create\s+(?:a\s+)?sheet)\b/i.test(raw) || isPivot;
     const sheetNameMatch = raw.match(/\b(?:called|named|titled)\s+["']?([A-Za-z0-9 _-]{1,40})["']?/i);
 
+    let pivotAggFn = 'SUM';
+    if (/\b(average|avg|mean)\b/i.test(raw)) pivotAggFn = 'AVERAGE';
+    else if (/\b(count|how many|frequency)\b/i.test(raw)) pivotAggFn = 'COUNT';
+    else if (/\b(max|maximum|highest)\b/i.test(raw)) pivotAggFn = 'MAX';
+    else if (/\b(min|minimum|lowest)\b/i.test(raw)) pivotAggFn = 'MIN';
+
     return {
+        isPivot,
+        pivotAggFn,
         explicitDataOnly,
         requestedAggregates,
         wantsDataOnly,
@@ -313,7 +323,16 @@ function buildSuggestedNextActions(parsedData, sheetContext = {}, intent = {}) {
     };
 
     const hasTableCreated = Boolean(parsedData?.tableData || parsedData?.actions?.some((a) => a?.type === 'generate_table'));
+    const hasPivotCreated = Boolean(parsedData?.actions?.some((a) => ['create_pivot', 'pivot_table', 'pivot'].includes(String(a?.type || '').toLowerCase())));
     const hasChartCreated = Boolean(parsedData?.chartData || parsedData?.actions?.some((a) => a?.type === 'create_chart'));
+
+    if (intent.isPivot || hasPivotCreated) {
+        pushUnique('Insert 3D Pivot Chart', 'Create a 3D column chart visualizing the pivot summary results');
+        pushUnique('Sort Pivot Descending', 'Sort the pivot summary descending by its aggregated value column');
+        pushUnique('Switch to Average Pivot', 'Create a pivot summary showing Average instead of Sum by category');
+        pushUnique('Format Pivot Currency', 'Format the pivot numeric totals as currency and auto-fit all columns');
+        return suggestions;
+    }
 
     if (intent.wantsDataOnly && hasTableCreated) {
         pushUnique('Add Total Column', 'Add a horizontal Total column right after the last numeric input column');
@@ -461,10 +480,18 @@ function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}, u
                 if (intent.wantsDataOnly && ['insert_column', 'summary_rows', 'insert_formula'].includes(act.type)) {
                     return false;
                 }
+                // Drop empty generate_table stubs on pivot requests so create_pivot runs cleanly
+                if (intent.isPivot && act.type === 'generate_table' && (!Array.isArray(act.tableData?.rows) || act.tableData.rows.length === 0)) {
+                    return false;
+                }
                 return true;
             })
             .map((act) => {
                 const copy = { ...act };
+                const tLow = String(copy.type || '').toLowerCase();
+                if (tLow === 'pivot_table' || tLow === 'pivot' || tLow === 'summary_pivot') {
+                    copy.type = 'create_pivot';
+                }
                 if (copy.tableData) copy.tableData = sanitizeTableObj(copy.tableData);
                 if (copy.columnData) copy.columnData = sanitizeColSpec(copy.columnData, 0);
                 if (Array.isArray(copy.columns)) copy.columns = copy.columns.map((c, idx) => sanitizeColSpec(c, idx));
@@ -475,6 +502,43 @@ function sanitizeOfficeIntelSpreadsheetResponse(parsedData, sheetContext = {}, u
                 }
                 return copy;
             });
+    }
+
+    // 7. Guaranteed fallback: if user requested a pivot table/summary and LLM returned an empty sheet or omitted data,
+    //    synthesize a deterministic create_pivot action from sheetContext columns.
+    if (intent.isPivot) {
+        const actionsArr = Array.isArray(next.actions) ? next.actions : [];
+        const hasPivotAct = actionsArr.some((a) => a?.type === 'create_pivot');
+        const hasPopulatedTable = Boolean(
+            (next.tableData?.rows && next.tableData.rows.length > 0) ||
+            actionsArr.some((a) => Array.isArray(a?.tableData?.rows) && a.tableData.rows.length > 0)
+        );
+        if (!hasPivotAct && !hasPopulatedTable) {
+            const createSheetAct = actionsArr.find((a) => a?.type === 'create_sheet');
+            const targetSheet = createSheetAct?.sheetName || createSheetAct?.name || intent.requestedSheetName || 'Pivot Summary';
+            const cols = Array.isArray(sheetContext?.columns) ? sheetContext.columns : [];
+            const labelCol = cols.find((c) => c.role === 'label' && c.header) || cols.find((c) => c.role !== 'summary_formula' && c.header);
+            const valueCol = cols.find((c) => c.role === 'input_metric' && c.header && c.header !== labelCol?.header)
+                || cols.find((c) => c.role === 'summary_formula' && c.header && c.header !== labelCol?.header);
+            const synthesizedPivot = {
+                type: 'create_pivot',
+                sourceSheet: sheetContext?.activeSheet || sheetContext?.activeSheetName || 'Sheet1',
+                targetSheet,
+                rowField: labelCol?.header || null,
+                colField: null,
+                valueField: valueCol?.header || null,
+                aggFn: intent.pivotAggFn || (valueCol ? 'SUM' : 'COUNT'),
+                includeTotals: true
+            };
+            // Replace bare create_sheet with create_pivot (create_pivot auto-creates/targets targetSheet cleanly)
+            next.actions = [
+                ...actionsArr.filter((a) => a?.type !== 'create_sheet'),
+                synthesizedPivot
+            ];
+            if (!next.explanation || next.explanation.length < 20) {
+                next.explanation = `Prepared a **Pivot Summary** on **${targetSheet}** grouping **${synthesizedPivot.rowField || 'primary category'}** with **${synthesizedPivot.aggFn}${synthesizedPivot.valueField ? ` of ${synthesizedPivot.valueField}` : ''}** and cross-sheet live formulas.`;
+            }
+        }
     }
 
     next.suggestedActions = buildSuggestedNextActions(next, sheetContext, intent);

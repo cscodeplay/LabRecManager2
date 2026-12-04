@@ -345,6 +345,7 @@ export default function OfficeIntelSidebar({
                                 >
                                     {idx + 1}. {act.type}
                                     {act.sheetName ? `: ${act.sheetName}` : act.targetSheet ? ` (${act.targetSheet})` : ''}
+                                    {act.type === 'create_pivot' && act.rowField ? ` [${act.rowField} → ${act.aggFn || 'SUM'}${act.valueField ? `(${act.valueField})` : ''}]` : ''}
                                     {act.range ? ` [${act.range}]` : ''}
                                 </span>
                             ))}

@@ -2938,7 +2938,7 @@ router.get('/:id/revisions', optionalAuth, asyncHandler(async (req, res) => {
 
     const revisions = await prisma.$queryRawUnsafe(`
         SELECT r."id", r."document_id", r."author_id",
-               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."email", 'Collaborator') AS "author_name",
+               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."first_name", ' ', u."last_name")), ''), u."email", 'Collaborator') AS "author_name",
                r."author_color", r."version_number", r."version_name", r."is_named", r."is_auto",
                r."change_summary", r."collaborator_ids", r."diff_meta", r."created_at"
         FROM "office_document_revisions" r
@@ -2971,7 +2971,7 @@ router.get('/:id/revisions/:revId', optionalAuth, asyncHandler(async (req, res) 
 
     const revRows = await prisma.$queryRawUnsafe(`
         SELECT r."id", r."document_id", r."author_id",
-               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."email", 'Collaborator') AS "author_name",
+               COALESCE(r."author_name", NULLIF(TRIM(CONCAT(u."first_name", ' ', u."last_name")), ''), u."email", 'Collaborator') AS "author_name",
                r."author_color", r."version_number", r."version_name", r."is_named", r."is_auto",
                r."change_summary", r."collaborator_ids", r."diff_meta", r."snapshot", r."created_at"
         FROM "office_document_revisions" r

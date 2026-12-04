@@ -206,7 +206,8 @@ export const OFFICE_INTEL_COMMAND_CATALOG = [
         items: [
             { title: 'Student Marks + Row Total & Col Max/Min', prompt: 'Create a 6-student marks table with Math, Science, English, a Total column per student, and Max, Min, Average rows per subject excluding Totals', desc: 'Smart range bounds keep Total rows/IDs out of Max/Min/Avg' },
             { title: 'Horizontal Row Total / Avg Only', prompt: 'Add a Total column immediately after the last input data column', desc: 'Places row formulas beside raw metric columns' },
-            { title: 'Vertical Subject Max / Min / Avg', prompt: 'Add Max, Min, and Average summary rows below the data excluding any Total row', desc: 'Places column aggregates vertically below raw data' }
+            { title: 'Vertical Subject Max / Min / Avg', prompt: 'Add Max, Min, and Average summary rows below the data excluding any Total row', desc: 'Places column aggregates vertically below raw data' },
+            { title: 'Create Pivot Table / Summary', prompt: 'Create a pivot summary in a new sheet grouped by the category column with total, count, and % share', desc: 'Builds an aggregated Pivot Table in a new worksheet with live cross-sheet formulas' }
         ]
     },
     {

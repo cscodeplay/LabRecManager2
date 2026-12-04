@@ -10,6 +10,7 @@ import {
     normalizeHiddenIndices,
     buildRangeBordersPatch,
     parseTypedCellInput,
+    analyzeSheetStructure,
     buildOfficeIntelSheetPatch,
     normalizeOfficeIntelActionPlan
 } from './sheetHelpers';
@@ -96,8 +97,312 @@ function normalizeStylePatch(style = {}) {
     if (style.align !== undefined) out.align = style.align;
     if (style.vAlign !== undefined) out.vAlign = style.vAlign;
     if (style.wrap !== undefined) out.wrap = style.wrap;
-    if (style.numFmt !== undefined) out.numFmt = style.numFmt;
+    if (style.numFormat !== undefined || style.numFmt !== undefined) out.numFormat = style.numFormat || style.numFmt;
     return out;
+}
+
+function matchColumnField(spec, columns = []) {
+    if (!spec || !Array.isArray(columns) || columns.length === 0) return null;
+    const raw = String(spec).trim().toLowerCase();
+    return (
+        columns.find((c) => String(c.header || '').trim().toLowerCase() === raw) ||
+        columns.find((c) => String(c.col || '').trim().toLowerCase() === raw) ||
+        columns.find((c) => String(c.header || '').trim().toLowerCase().includes(raw)) ||
+        null
+    );
+}
+
+function quoteSheetForFormula(name) {
+    const clean = String(name || 'Sheet1');
+    return /[^A-Za-z0-9_]/.test(clean) ? `'${clean.replace(/'/g, "''")}'` : clean;
+}
+
+function buildAggValue(bucket, aggFn) {
+    if (!bucket || bucket.count === 0) return 0;
+    if (aggFn === 'COUNT') return bucket.count;
+    if (aggFn === 'AVERAGE') return Number((bucket.sum / Math.max(1, bucket.numCount)).toFixed(2));
+    if (aggFn === 'MAX') return bucket.numCount > 0 ? bucket.max : 0;
+    if (aggFn === 'MIN') return bucket.numCount > 0 ? bucket.min : 0;
+    return Number(bucket.sum.toFixed(2));
+}
+
+function executeCreatePivotStep({ step, workingSheets, originSheetName, currentTargetIdx }) {
+    const desiredTarget = String(step.targetSheet || step.sheetName || 'Pivot Summary').trim().slice(0, 48) || 'Pivot Summary';
+
+    // Pick source sheet that actually contains populated cells
+    let sourceSheet = null;
+    if (step.sourceSheet) {
+        const idx = findSheetIndex(workingSheets, step.sourceSheet, -1);
+        if (idx !== -1 && Object.keys(workingSheets[idx]?.cells || {}).length > 0) {
+            sourceSheet = workingSheets[idx];
+        }
+    }
+    if (!sourceSheet) {
+        const originIdx = findSheetIndex(workingSheets, originSheetName, -1);
+        if (originIdx !== -1 && Object.keys(workingSheets[originIdx]?.cells || {}).length > 0 && String(workingSheets[originIdx].name).toLowerCase() !== desiredTarget.toLowerCase()) {
+            sourceSheet = workingSheets[originIdx];
+        }
+    }
+    if (!sourceSheet) {
+        sourceSheet = workingSheets.find((s) => String(s?.name || '').toLowerCase() !== desiredTarget.toLowerCase() && Object.keys(s?.cells || {}).length > 0)
+            || workingSheets.find((s) => Object.keys(s?.cells || {}).length > 0);
+    }
+    if (!sourceSheet || !sourceSheet.cells) return { ok: false };
+
+    const st = analyzeSheetStructure(sourceSheet.cells, 'A1', null);
+    const cols = Array.isArray(st.columns) ? st.columns : [];
+    if (cols.length === 0) return { ok: false };
+
+    const rowCol = matchColumnField(step.rowField, cols)
+        || cols.find((c) => c.role === 'label')
+        || cols.find((c) => c.role !== 'summary_formula')
+        || cols[0];
+
+    let valCol = matchColumnField(step.valueField, cols);
+    if (!valCol || valCol.col === rowCol.col) {
+        valCol = cols.find((c) => c.role === 'input_metric' && c.col !== rowCol.col)
+            || cols.find((c) => c.role === 'summary_formula' && c.col !== rowCol.col)
+            || null;
+    }
+
+    let colFieldCol = step.colField ? matchColumnField(step.colField, cols) : null;
+    if (colFieldCol && (colFieldCol.col === rowCol.col || (valCol && colFieldCol.col === valCol.col))) {
+        colFieldCol = null;
+    }
+
+    let aggFn = String(step.aggFn || (valCol ? 'SUM' : 'COUNT')).trim().toUpperCase();
+    if (!['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'].includes(aggFn)) aggFn = valCol ? 'SUM' : 'COUNT';
+    if (!valCol) aggFn = 'COUNT';
+
+    const startR = st.inputStartRow || 2;
+    const endR = Math.max(startR, st.lastInputRow || st.lastPopulatedRow || startR);
+    const rowMap = new Map();
+    const colKeySet = new Set();
+
+    const makeEmptyBucket = () => ({ sum: 0, count: 0, numCount: 0, max: -Infinity, min: Infinity });
+    const updateBucket = (bucket, numVal, hasValidNum) => {
+        bucket.count++;
+        if (hasValidNum) {
+            bucket.numCount++;
+            bucket.sum += numVal;
+            bucket.max = Math.max(bucket.max, numVal);
+            bucket.min = Math.min(bucket.min, numVal);
+        }
+    };
+
+    for (let r = startR; r <= endR; r++) {
+        const rawRowVal = sourceSheet.cells[`${rowCol.col}${r}`]?.val;
+        const rawValCell = valCol ? sourceSheet.cells[`${valCol.col}${r}`]?.val : 1;
+        const rawColField = colFieldCol ? sourceSheet.cells[`${colFieldCol.col}${r}`]?.val : null;
+        if ((rawRowVal === undefined || rawRowVal === null || rawRowVal === '') && (rawValCell === undefined || rawValCell === null || rawValCell === '')) {
+            continue;
+        }
+        const rowKey = String(rawRowVal ?? '').trim() || '(Blanks)';
+        const colKey = colFieldCol ? (String(rawColField ?? '').trim() || '(Blanks)') : null;
+        const parsedNum = valCol
+            ? Number(String(rawValCell ?? '').replace(/[$,%\s,]/g, ''))
+            : 1;
+        const hasValidNum = !isNaN(parsedNum) && rawValCell !== '' && rawValCell !== null && rawValCell !== undefined;
+
+        if (!rowMap.has(rowKey)) {
+            rowMap.set(rowKey, { total: makeEmptyBucket(), byCol: new Map() });
+        }
+        const rowEntry = rowMap.get(rowKey);
+        updateBucket(rowEntry.total, parsedNum, hasValidNum);
+        if (colKey !== null) {
+            colKeySet.add(colKey);
+            if (!rowEntry.byCol.has(colKey)) rowEntry.byCol.set(colKey, makeEmptyBucket());
+            updateBucket(rowEntry.byCol.get(colKey), parsedNum, hasValidNum);
+        }
+    }
+
+    const rowKeys = Array.from(rowMap.keys());
+    if (rowKeys.length === 0) return { ok: false };
+
+    const colKeys = colFieldCol ? Array.from(colKeySet).slice(0, 14) : [];
+    const srcRef = quoteSheetForFormula(sourceSheet.name);
+
+    // Resolve destination sheet (reuse empty matching pivot sheet or append fresh sheet)
+    let destIdx = workingSheets.findIndex((s) => String(s?.name || '').trim().toLowerCase() === desiredTarget.toLowerCase());
+    if (destIdx === -1 && workingSheets[currentTargetIdx] && Object.keys(workingSheets[currentTargetIdx].cells || {}).length === 0 && /pivot|summary/i.test(workingSheets[currentTargetIdx].name || '')) {
+        destIdx = currentTargetIdx;
+    }
+    if (destIdx === -1) {
+        const finalName = makeUniqueSheetName(workingSheets, desiredTarget);
+        workingSheets.push({ name: finalName, cells: {}, charts: [], hiddenRows: [], hiddenCols: [] });
+        destIdx = workingSheets.length - 1;
+    }
+
+    const destSheet = workingSheets[destIdx];
+    destSheet.cells = {};
+
+    const headerStyle = { bold: true, bg: '#0f172a', color: '#ffffff', align: 'left' };
+    const headerNumStyle = { bold: true, bg: '#0f172a', color: '#ffffff', align: 'right' };
+    const totalStyle = { bold: true, bg: '#e2e8f0', color: '#0f172a', align: 'right' };
+
+    const includeTotals = step.includeTotals !== false;
+    const totalRow = rowKeys.length + 2;
+    let maxColIdx = 0;
+
+    const buildCondFormula = (destR, colKeyOpt = null, targetColLetterOpt = null) => {
+        const rRange = `${srcRef}!$${rowCol.col}$${startR}:$${rowCol.col}$${endR}`;
+        const vRange = valCol ? `${srcRef}!$${valCol.col}$${startR}:$${valCol.col}$${endR}` : rRange;
+        if (colKeyOpt && targetColLetterOpt && colFieldCol) {
+            const cRange = `${srcRef}!$${colFieldCol.col}$${startR}:$${colFieldCol.col}$${endR}`;
+            if (aggFn === 'COUNT') return `=COUNTIFS(${rRange}, $A${destR}, ${cRange}, ${targetColLetterOpt}$1)`;
+            if (aggFn === 'AVERAGE') return `=AVERAGEIFS(${vRange}, ${rRange}, $A${destR}, ${cRange}, ${targetColLetterOpt}$1)`;
+            if (aggFn === 'SUM') return `=SUMIFS(${vRange}, ${rRange}, $A${destR}, ${cRange}, ${targetColLetterOpt}$1)`;
+            return null;
+        }
+        if (aggFn === 'COUNT') return `=COUNTIF(${rRange}, A${destR})`;
+        if (aggFn === 'AVERAGE') return `=AVERAGEIF(${rRange}, A${destR}, ${vRange})`;
+        if (aggFn === 'SUM') return `=SUMIF(${rRange}, A${destR}, ${vRange})`;
+        return null;
+    };
+
+    if (colKeys.length > 0) {
+        // 2D Cross-tab Pivot Matrix
+        destSheet.cells.A1 = { val: rowCol.header || 'Row Label', ...headerStyle };
+        colKeys.forEach((ck, idx) => {
+            const cL = colToLetter(idx + 1);
+            destSheet.cells[`${cL}1`] = { val: ck, ...headerNumStyle };
+        });
+        const totalColIdx = colKeys.length + 1;
+        const totalColL = colToLetter(totalColIdx);
+        destSheet.cells[`${totalColL}1`] = { val: 'Grand Total', ...headerNumStyle };
+        maxColIdx = totalColIdx;
+
+        rowKeys.forEach((rk, rIdx) => {
+            const destR = rIdx + 2;
+            const entry = rowMap.get(rk);
+            destSheet.cells[`A${destR}`] = { val: rk, bold: true };
+            colKeys.forEach((ck, cOffset) => {
+                const cL = colToLetter(cOffset + 1);
+                const bucket = entry.byCol.get(ck);
+                const val = buildAggValue(bucket, aggFn);
+                const formula = buildCondFormula(destR, ck, cL);
+                destSheet.cells[`${cL}${destR}`] = formula ? { formula, val, align: 'right' } : { val, align: 'right' };
+            });
+            const lastValColL = colToLetter(colKeys.length);
+            const rowAggFn = aggFn === 'AVERAGE' ? 'AVERAGE' : aggFn === 'MAX' ? 'MAX' : aggFn === 'MIN' ? 'MIN' : 'SUM';
+            const rowTotalVal = buildAggValue(entry.total, aggFn);
+            destSheet.cells[`${totalColL}${destR}`] = {
+                formula: `=${rowAggFn}(B${destR}:${lastValColL}${destR})`,
+                val: rowTotalVal,
+                bold: true,
+                align: 'right'
+            };
+        });
+
+        if (includeTotals) {
+            destSheet.cells[`A${totalRow}`] = { val: 'Grand Total', bold: true, bg: '#e2e8f0', color: '#0f172a', align: 'left' };
+            for (let c = 1; c <= totalColIdx; c++) {
+                const cL = colToLetter(c);
+                const colAgg = aggFn === 'AVERAGE' ? 'AVERAGE' : aggFn === 'MAX' ? 'MAX' : aggFn === 'MIN' ? 'MIN' : 'SUM';
+                destSheet.cells[`${cL}${totalRow}`] = {
+                    formula: `=${colAgg}(${cL}2:${cL}${totalRow - 1})`,
+                    val: 0,
+                    ...totalStyle
+                };
+            }
+        }
+    } else {
+        // 1D Grouped Pivot Summary: Group | Aggregated Value | Count | % of Total
+        const aggLabel = valCol
+            ? `${aggFn === 'SUM' ? 'Total' : aggFn === 'AVERAGE' ? 'Avg' : aggFn} ${valCol.header}`
+            : 'Count';
+        const showShareCol = aggFn === 'SUM' || aggFn === 'COUNT';
+        destSheet.cells.A1 = { val: rowCol.header || 'Group', ...headerStyle };
+        destSheet.cells.B1 = { val: aggLabel, ...headerNumStyle };
+        destSheet.cells.C1 = { val: 'Records', ...headerNumStyle };
+        maxColIdx = 2;
+        if (showShareCol) {
+            destSheet.cells.D1 = { val: '% Share', ...headerNumStyle };
+            maxColIdx = 3;
+        }
+
+        const grandSum = rowKeys.reduce((acc, rk) => acc + buildAggValue(rowMap.get(rk).total, aggFn), 0);
+        const totalCount = rowKeys.reduce((acc, rk) => acc + rowMap.get(rk).total.count, 0);
+
+        rowKeys.forEach((rk, rIdx) => {
+            const destR = rIdx + 2;
+            const bucket = rowMap.get(rk).total;
+            const aggVal = buildAggValue(bucket, aggFn);
+            const fMain = buildCondFormula(destR);
+            const countFormula = `=COUNTIF(${srcRef}!$${rowCol.col}$${startR}:$${rowCol.col}$${endR}, A${destR})`;
+
+            destSheet.cells[`A${destR}`] = { val: rk, bold: true };
+            destSheet.cells[`B${destR}`] = fMain ? { formula: fMain, val: aggVal, align: 'right' } : { val: aggVal, align: 'right' };
+            destSheet.cells[`C${destR}`] = { formula: countFormula, val: bucket.count, align: 'right' };
+            if (showShareCol) {
+                const denom = includeTotals ? `$B$${totalRow}` : String(grandSum || 1);
+                const shareVal = grandSum > 0 ? Number((aggVal / grandSum).toFixed(4)) : 0;
+                destSheet.cells[`D${destR}`] = {
+                    formula: includeTotals ? `=IF(${denom}>0, B${destR}/${denom}, 0)` : `=B${destR}/${denom}`,
+                    val: shareVal,
+                    numFormat: 'percent',
+                    align: 'right'
+                };
+            }
+        });
+
+        if (includeTotals) {
+            const lastDataR = totalRow - 1;
+            const totalAggFn = aggFn === 'AVERAGE' ? 'AVERAGE' : aggFn === 'MAX' ? 'MAX' : aggFn === 'MIN' ? 'MIN' : 'SUM';
+            const bTotalVal = aggFn === 'AVERAGE'
+                ? Number((grandSum / Math.max(1, rowKeys.length)).toFixed(2))
+                : aggFn === 'MAX'
+                    ? Math.max(...rowKeys.map((rk) => buildAggValue(rowMap.get(rk).total, aggFn)))
+                    : aggFn === 'MIN'
+                        ? Math.min(...rowKeys.map((rk) => buildAggValue(rowMap.get(rk).total, aggFn)))
+                        : Number(grandSum.toFixed(2));
+
+            destSheet.cells[`A${totalRow}`] = { val: 'Grand Total', bold: true, bg: '#e2e8f0', color: '#0f172a', align: 'left' };
+            destSheet.cells[`B${totalRow}`] = {
+                formula: `=${totalAggFn}(B2:B${lastDataR})`,
+                val: bTotalVal,
+                ...totalStyle
+            };
+            destSheet.cells[`C${totalRow}`] = {
+                formula: `=SUM(C2:C${lastDataR})`,
+                val: totalCount,
+                ...totalStyle
+            };
+            if (showShareCol) {
+                destSheet.cells[`D${totalRow}`] = {
+                    formula: `=SUM(D2:D${lastDataR})`,
+                    val: 1,
+                    numFormat: 'percent',
+                    ...totalStyle
+                };
+            }
+        }
+    }
+
+    const lastR = includeTotals ? totalRow : rowKeys.length + 1;
+    const borderPatch = buildRangeBordersPatch(destSheet.cells, { minC: 0, maxC: maxColIdx, minR: 1, maxR: lastR }, 'all', { color: '#cbd5e1' });
+    Object.entries(borderPatch).forEach(([coord, cObj]) => {
+        destSheet.cells[coord] = cObj;
+    });
+
+    const widths = { ...(destSheet.colWidths || {}) };
+    for (let c = 0; c <= maxColIdx; c++) {
+        const colL = colToLetter(c);
+        let maxLen = 10;
+        for (let r = 1; r <= lastR; r++) {
+            maxLen = Math.max(maxLen, String(destSheet.cells[`${colL}${r}`]?.val ?? '').length);
+        }
+        widths[colL] = Math.max(116, Math.min(300, maxLen * 8 + 28));
+    }
+    destSheet.colWidths = widths;
+    destSheet.freezeRows = 1;
+
+    return {
+        ok: true,
+        destIdx,
+        endCoord: `${colToLetter(maxColIdx)}${lastR}`,
+        freezeRows: 1
+    };
 }
 
 /**
@@ -121,6 +426,7 @@ export function executeOfficeIntelPlan({
     const undoSnapshot = cloneSheetsShallow(tab.sheets || []);
     let workingSheets = cloneSheetsShallow(tab.sheets || []);
     let targetSheetIdx = Math.max(0, Math.min(activeSheetIndex, workingSheets.length - 1));
+    const originSheetName = workingSheets[targetSheetIdx]?.name || 'Sheet1';
     let nextTitle = tab.title;
     let nextNamedRanges = { ...(tab.namedRanges || {}) };
     let nextCondRules = [...(tab.condRules || [])];
@@ -237,8 +543,46 @@ export function executeOfficeIntelPlan({
         if (!activeSheet) continue;
         if (!activeSheet.cells) activeSheet.cells = {};
 
+        // Pivot table / summary generation across source sheet rows
+        if (['create_pivot', 'pivot_table', 'pivot', 'summary_pivot'].includes(type)) {
+            const pvRes = executeCreatePivotStep({
+                step,
+                workingSheets,
+                originSheetName,
+                currentTargetIdx: targetSheetIdx
+            });
+            if (pvRes.ok) {
+                targetSheetIdx = pvRes.destIdx;
+                nextFocusCell = 'A1';
+                nextSelection = { start: 'A1', end: pvRes.endCoord };
+                if (pvRes.freezeRows !== undefined) nextFreezeRows = pvRes.freezeRows;
+                changed = true;
+            }
+            continue;
+        }
+
         // Data table / formulas / cells steps
         if (['generate_table', 'apply_cells', 'insert_formula', 'insert_column', 'summary_rows', 'batch_update'].includes(type)) {
+            if (
+                type === 'generate_table' &&
+                (!step.tableData?.rows || step.tableData.rows.length === 0) &&
+                /pivot|summary/i.test(String(activeSheet.name || step.targetSheet || ''))
+            ) {
+                const pvRes = executeCreatePivotStep({
+                    step: { ...step, targetSheet: step.targetSheet || activeSheet.name },
+                    workingSheets,
+                    originSheetName,
+                    currentTargetIdx: targetSheetIdx
+                });
+                if (pvRes.ok) {
+                    targetSheetIdx = pvRes.destIdx;
+                    nextFocusCell = 'A1';
+                    nextSelection = { start: 'A1', end: pvRes.endCoord };
+                    if (pvRes.freezeRows !== undefined) nextFreezeRows = pvRes.freezeRows;
+                    changed = true;
+                }
+                continue;
+            }
             const { patch, appliedRange, focusCell } = buildOfficeIntelSheetPatch(step, activeSheet.cells, nextFocusCell);
             if (patch && Object.keys(patch).length > 0) {
                 Object.entries(patch).forEach(([coord, nextVal]) => {

@@ -918,9 +918,12 @@ CRITICAL INSTRUCTION ADHERENCE RULES:
    - { "type": "conditional_format", "range": "C2:C10", "rule": { "condition": "gt"|"lt"|"eq"|"between"|"contains", "val": "85", "bg": "#dcfce7", "color": "#166534" } }
    - { "type": "data_validation", "range": "E2:E10", "rule": { "type": "list"|"number", "items": ["In Stock", "Low Stock", "Out of Stock"], "min": 0, "max": 100 } }
    - { "type": "create_chart", "chart": { "title": "Product Stock", "type": "bar"|"bar_horizontal"|"line"|"area"|"pie"|"donut"|"scatter"|"bar3d"|"bar3d_horizontal"|"pie3d"|"donut3d"|"area3d", "range": "A1:D9", "chartTheme": "auto"|"light"|"dark_slate"|"obsidian"|"midnight_emerald", "legendPosition": "top"|"bottom"|"left"|"right"|"none", "showDataLabels": true } }
+   - { "type": "create_pivot", "sourceSheet": "${activeSheetName}", "targetSheet": "Pivot Summary", "rowField": "Category", "colField": null, "valueField": "Amount", "aggFn": "SUM"|"AVERAGE"|"COUNT"|"MAX"|"MIN", "includeTotals": true } // generates full live cross-sheet Pivot Table (SUMIF/COUNTIF/AVERAGEIF/SUMIFS) from sourceSheet rows!
    - { "type": "rename_workbook", "title": "Q1 Product Catalog" }
    - { "type": "named_range", "name": "TAX_RATE", "range": "H2" }
-4. ALWAYS INCLUDE "suggestedActions":
+4. PIVOT TABLES & PIVOT SUMMARIES:
+   - When asked to create a Pivot Table or Pivot Summary, NEVER emit only an empty "create_sheet" or empty "tableData"! Always emit { "type": "create_pivot", "sourceSheet": "${activeSheetName}", "targetSheet": "Pivot Summary", "rowField": "<category/text header>", "colField": null|"<optional cross-tab header>", "valueField": "<numeric header>", "aggFn": "SUM"|"AVERAGE"|"COUNT"|"MAX"|"MIN", "includeTotals": true } using actual column headers from DETECTED COLUMN HEADERS.
+5. ALWAYS INCLUDE "suggestedActions":
    - Include 2–4 concise clickable follow-up suggestions in "suggestedActions": [{ "label": "...", "prompt": "..." }] relevant to the current sheet (e.g., if user generated raw products data, suggest adding a Valuation formula column, Summary stats, Borders/Currency formatting, or a 3D Chart).
 
 STRICT OUTPUT JSON SCHEMA:

@@ -462,6 +462,16 @@ export default function SpreadsheetGrid({
     const activeCols = useMemo(() => [...frozenColsSlice, ...renderScrollCols], [frozenColsSlice, renderScrollCols]);
     const activeRows = useMemo(() => [...frozenRowsSlice, ...renderBodyRows], [frozenRowsSlice, renderBodyRows]);
 
+    const totalTableWidth = useMemo(() => {
+        let sum = HEADER_COL_W + leftSpacerWidth + rightSpacerWidth + (canEdit ? 40 : 0);
+        for (let i = 0; i < activeCols.length; i++) {
+            sum += getColWidth(activeCols[i]);
+        }
+        return sum;
+    }, [leftSpacerWidth, rightSpacerWidth, canEdit, activeCols, getColWidth]);
+
+    const bodyColSpan = 1 + (leftSpacerWidth > 0 ? 1 : 0) + activeCols.length + (rightSpacerWidth > 0 ? 1 : 0) + (canEdit ? 1 : 0);
+
     const selBounds = useMemo(() => {
         if (!selectionRange?.start || !selectionRange?.end) return null;
         const a = parseCellCoord(selectionRange.start);
@@ -628,7 +638,23 @@ export default function SpreadsheetGrid({
                 }}
                 className="relative min-w-max"
             >
-                <table className="border-separate border-spacing-0 table-fixed">
+                <table
+                    style={{
+                        width: `${totalTableWidth}px`,
+                        minWidth: `${totalTableWidth}px`,
+                        tableLayout: 'fixed'
+                    }}
+                    className="border-separate border-spacing-0 table-fixed"
+                >
+                    <colgroup>
+                        <col style={{ width: `${HEADER_COL_W}px` }} />
+                        {leftSpacerWidth > 0 && <col style={{ width: `${leftSpacerWidth}px` }} />}
+                        {activeCols.map((cIdx) => (
+                            <col key={`cg_${cIdx}`} style={{ width: `${getColWidth(cIdx)}px` }} />
+                        ))}
+                        {rightSpacerWidth > 0 && <col style={{ width: `${rightSpacerWidth}px` }} />}
+                        {canEdit && <col style={{ width: '40px' }} />}
+                    </colgroup>
                     <thead>
                         <tr>
                             <th
@@ -636,6 +662,8 @@ export default function SpreadsheetGrid({
                                 style={{
                                     width: `${HEADER_COL_W}px`,
                                     minWidth: `${HEADER_COL_W}px`,
+                                    maxWidth: `${HEADER_COL_W}px`,
+                                    boxSizing: 'border-box',
                                     height: `${HEADER_ROW_H}px`,
                                     position: 'sticky',
                                     top: 0,
@@ -656,8 +684,9 @@ export default function SpreadsheetGrid({
                                 <th style={{ width: `${leftSpacerWidth}px`, minWidth: `${leftSpacerWidth}px`, padding: 0, border: 0 }} />
                             )}
 
-                            {activeCols.map((cIdx) => {
+                            {activeCols.map((cIdx, colRenderIdx) => {
                                 const colL = colToLetter(cIdx);
+                                const prevColIdx = colRenderIdx > 0 ? activeCols[colRenderIdx - 1] : null;
                                 const w = getColWidth(cIdx);
                                 const isColHighlighted = selBounds ? (cIdx >= selBounds.minC && cIdx <= selBounds.maxC) : selectedParsed?.col === cIdx;
                                 const isFrozenC = frozenColOffsets[cIdx] !== undefined;
@@ -679,6 +708,8 @@ export default function SpreadsheetGrid({
                                         style={{
                                             width: `${w}px`,
                                             minWidth: `${w}px`,
+                                            maxWidth: `${w}px`,
+                                            boxSizing: 'border-box',
                                             height: `${HEADER_ROW_H}px`,
                                             position: 'sticky',
                                             top: 0,
@@ -696,6 +727,25 @@ export default function SpreadsheetGrid({
                                                     : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
                                         }`}
                                     >
+                                        {canEdit && prevColIdx !== null && (
+                                            <div
+                                                onMouseDown={(e) => {
+                                                    e.stopPropagation();
+                                                    onStartColResize?.(e, prevColIdx);
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onAutoFitCol?.(prevColIdx);
+                                                }}
+                                                title={`Drag to resize ${colToLetter(prevColIdx)} • Double-click to auto-fit`}
+                                                style={{ cursor: 'ew-resize' }}
+                                                className="group/colresL absolute top-0 left-0 w-[6px] h-full z-30 cursor-ew-resize flex items-center justify-start hover:bg-emerald-500/60 transition-colors"
+                                            >
+                                                <span className="opacity-0 group-hover/colresL:opacity-100 -ml-[1px] px-0.5 rounded bg-emerald-600 text-white text-[9px] leading-none font-bold pointer-events-none shadow-sm">
+                                                    ↔
+                                                </span>
+                                            </div>
+                                        )}
                                         <div className="flex items-center justify-center px-2">
                                             <span>{colL}</span>
                                             {autoFilterActive && (
@@ -856,9 +906,14 @@ export default function SpreadsheetGrid({
                                                     e.stopPropagation();
                                                     onAutoFitCol?.(cIdx);
                                                 }}
-                                                title="Drag to resize • Double-click to auto-fit column"
-                                                className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-emerald-500/70 transition"
-                                            />
+                                                title={`Drag to resize ${colL} • Double-click to auto-fit column`}
+                                                style={{ cursor: 'ew-resize' }}
+                                                className="group/colresR absolute top-0 right-0 w-[7px] h-full z-30 cursor-ew-resize flex items-center justify-end hover:bg-emerald-500/70 transition-colors"
+                                            >
+                                                <span className="opacity-0 group-hover/colresR:opacity-100 -mr-[1px] px-0.5 rounded bg-emerald-600 text-white text-[9px] leading-none font-bold pointer-events-none shadow-sm">
+                                                    ↔
+                                                </span>
+                                            </div>
                                         )}
                                     </th>
                                 );
@@ -870,7 +925,7 @@ export default function SpreadsheetGrid({
 
                             {canEdit && (
                                 <th
-                                    style={{ width: '40px', minWidth: '40px', height: `${HEADER_ROW_H}px`, position: 'sticky', top: 0, zIndex: 25 }}
+                                    style={{ width: '40px', minWidth: '40px', maxWidth: '40px', boxSizing: 'border-box', height: `${HEADER_ROW_H}px`, position: 'sticky', top: 0, zIndex: 25 }}
                                     className={`border-b border-r ${isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-300'}`}
                                 >
                                     <button
@@ -893,7 +948,7 @@ export default function SpreadsheetGrid({
                         {topSpacerHeight > 0 && (
                             <tr>
                                 <td
-                                    colSpan={activeCols.length + 3}
+                                    colSpan={bodyColSpan}
                                     style={{ height: `${topSpacerHeight}px`, padding: 0, border: 0 }}
                                 />
                             </tr>
@@ -922,6 +977,8 @@ export default function SpreadsheetGrid({
                                         style={{
                                             width: `${HEADER_COL_W}px`,
                                             minWidth: `${HEADER_COL_W}px`,
+                                            maxWidth: `${HEADER_COL_W}px`,
+                                            boxSizing: 'border-box',
                                             height: `${h}px`,
                                             position: 'sticky',
                                             left: 0,
@@ -939,6 +996,25 @@ export default function SpreadsheetGrid({
                                                     : 'bg-slate-100 text-slate-500 border-slate-300 hover:bg-slate-200'
                                         }`}
                                     >
+                                        {canEdit && prevVisRow !== null && (
+                                            <div
+                                                onMouseDown={(e) => {
+                                                    e.stopPropagation();
+                                                    onStartRowResize?.(e, prevVisRow);
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onAutoFitRow?.(prevVisRow);
+                                                }}
+                                                title={`Drag to resize row ${prevVisRow} • Double-click to auto-fit`}
+                                                style={{ cursor: 'ns-resize' }}
+                                                className="group/rowresT absolute top-0 left-0 w-full h-[5px] z-30 cursor-ns-resize flex items-start justify-center hover:bg-emerald-500/60 transition-colors"
+                                            >
+                                                <span className="opacity-0 group-hover/rowresT:opacity-100 -mt-[1px] px-1 rounded bg-emerald-600 text-white text-[8px] leading-none font-bold pointer-events-none shadow-sm">
+                                                    ↕
+                                                </span>
+                                            </div>
+                                        )}
                                         <span>{rNum}</span>
                                         {canEdit && (
                                             <div
@@ -950,9 +1026,14 @@ export default function SpreadsheetGrid({
                                                     e.stopPropagation();
                                                     onAutoFitRow?.(rNum);
                                                 }}
-                                                title="Drag to resize • Double-click to auto-fit row"
-                                                className="absolute bottom-0 left-0 w-full h-1 cursor-row-resize hover:bg-emerald-500/70 transition"
-                                            />
+                                                title={`Drag to resize row ${rNum} • Double-click to auto-fit`}
+                                                style={{ cursor: 'ns-resize' }}
+                                                className="group/rowresB absolute bottom-0 left-0 w-full h-[6px] z-30 cursor-ns-resize flex items-end justify-center hover:bg-emerald-500/70 transition-colors"
+                                            >
+                                                <span className="opacity-0 group-hover/rowresB:opacity-100 -mb-[1px] px-1 rounded bg-emerald-600 text-white text-[8px] leading-none font-bold pointer-events-none shadow-sm">
+                                                    ↕
+                                                </span>
+                                            </div>
                                         )}
                                     </th>
 
@@ -1038,6 +1119,10 @@ export default function SpreadsheetGrid({
                                     {rightSpacerWidth > 0 && (
                                         <td style={{ width: `${rightSpacerWidth}px`, minWidth: `${rightSpacerWidth}px`, padding: 0, border: 0 }} />
                                     )}
+
+                                    {canEdit && (
+                                        <td style={{ width: '40px', minWidth: '40px', maxWidth: '40px', padding: 0, border: 0 }} />
+                                    )}
                                 </tr>
                             );
                         })}
@@ -1045,7 +1130,7 @@ export default function SpreadsheetGrid({
                         {bottomSpacerHeight > 0 && (
                             <tr>
                                 <td
-                                    colSpan={activeCols.length + 3}
+                                    colSpan={bodyColSpan}
                                     style={{ height: `${bottomSpacerHeight}px`, padding: 0, border: 0 }}
                                 />
                             </tr>

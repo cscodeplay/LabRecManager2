@@ -217,7 +217,7 @@ export default function WorkbookHeaderBar({
                     </button>
                 )}
 
-                {hasDocId && isAuthenticated && (
+                {onOpenRevisions && (
                     <button
                         type="button"
                         onClick={onOpenRevisions}

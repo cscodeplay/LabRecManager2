@@ -222,3 +222,75 @@ test('officeIntelExecutor: executes multi-step create_sheet, generate_table, sor
     assert.equal(prodSheet.charts[0].type, 'bar3d');
     assert.equal(prodSheet.charts[0].chartTheme, 'dark_slate');
 });
+
+test('officeIntelExecutor: executes create_pivot (and empty pivot fallback) with live cross-sheet formulas', () => {
+    const salesTab = {
+        id: 'tab_pv',
+        title: 'SalesBook',
+        sheets: [{
+            name: 'Sales',
+            cells: {
+                A1: { val: 'Category' }, B1: { val: 'Region' }, C1: { val: 'Revenue' },
+                A2: { val: 'Electronics' }, B2: { val: 'North' }, C2: { val: 500 },
+                A3: { val: 'Audio' }, B3: { val: 'South' }, C3: { val: 200 },
+                A4: { val: 'Electronics' }, B4: { val: 'South' }, C4: { val: 300 },
+                A5: { val: 'Audio' }, B5: { val: 'North' }, C5: { val: 100 },
+                A6: { val: 'Total' }, C6: { formula: '=SUM(C2:C5)', val: 1100 }
+            }
+        }],
+        undoStack: []
+    };
+
+    // 1D Pivot Summary
+    const pvOutcome = executeOfficeIntelPlan({
+        aiPayload: {
+            actions: [{
+                type: 'create_pivot',
+                sourceSheet: 'Sales',
+                targetSheet: 'Pivot Summary',
+                rowField: 'Category',
+                valueField: 'Revenue',
+                aggFn: 'SUM',
+                includeTotals: true
+            }]
+        },
+        tab: salesTab,
+        activeSheetIndex: 0
+    });
+
+    assert.equal(pvOutcome.changed, true);
+    assert.equal(pvOutcome.workingSheets.length, 2);
+    const pvSheet = pvOutcome.workingSheets[1];
+    assert.equal(pvSheet.name, 'Pivot Summary');
+    assert.equal(pvSheet.cells.A1.val, 'Category');
+    assert.equal(pvSheet.cells.A2.val, 'Electronics');
+    assert.equal(pvSheet.cells.B2.val, 800);
+    assert.equal(pvSheet.cells.B2.formula, '=SUMIF(Sales!$A$2:$A$5, A2, Sales!$C$2:$C$5)');
+    assert.equal(pvSheet.cells.C2.val, 2); // 2 Electronics rows (Total row C6 ignored!)
+    assert.equal(pvSheet.cells.A3.val, 'Audio');
+    assert.equal(pvSheet.cells.B3.val, 300);
+    assert.equal(pvSheet.cells.A4.val, 'Grand Total');
+    assert.equal(pvSheet.cells.B4.val, 1100);
+    assert.equal(pvSheet.freezeRows, 1);
+
+    // 2D Cross-Tab Matrix Pivot + Empty Sheet Recovery
+    const matrixOutcome = executeOfficeIntelPlan({
+        aiPayload: {
+            actions: [
+                { type: 'create_sheet', sheetName: 'Pivot Matrix' },
+                { type: 'create_pivot', rowField: 'Category', colField: 'Region', valueField: 'Revenue', aggFn: 'SUM' }
+            ]
+        },
+        tab: salesTab,
+        activeSheetIndex: 0
+    });
+    assert.equal(matrixOutcome.changed, true);
+    const mxSheet = matrixOutcome.workingSheets.find((s) => s.name === 'Pivot Matrix');
+    assert.ok(mxSheet);
+    assert.equal(mxSheet.cells.B1.val, 'North');
+    assert.equal(mxSheet.cells.C1.val, 'South');
+    assert.equal(mxSheet.cells.D1.val, 'Grand Total');
+    assert.equal(mxSheet.cells.B2.val, 500);
+    assert.equal(mxSheet.cells.C2.val, 300);
+    assert.equal(mxSheet.cells.D2.val, 800);
+});

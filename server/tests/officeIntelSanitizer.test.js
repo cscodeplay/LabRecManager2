@@ -210,4 +210,32 @@ describe('officeIntelSanitizer', () => {
         expect(res.tableData.rows[2][1]).toBe('=MAX(B2:B3)');
         expect(res.suggestedActions.length).toBeGreaterThanOrEqual(2);
     });
+
+    test('detects pivot requests and synthesizes populated create_pivot when LLM emits empty sheet or stub', () => {
+        const intent = analyzePromptIntent('Create a pivot summary by Category in a new sheet');
+        expect(intent.isPivot).toBe(true);
+        expect(intent.wantsDataOnly).toBe(false);
+        expect(intent.requestedAggregates).toBe(true);
+
+        const res = sanitizeOfficeIntelSpreadsheetResponse({
+            actions: [
+                { type: 'create_sheet', sheetName: 'Pivot Summary' },
+                { type: 'generate_table', targetSheet: 'Pivot Summary', tableData: { startCell: 'A1', headers: [], rows: [] } }
+            ]
+        }, {
+            activeSheet: 'Sales',
+            columns: [
+                { col: 'A', header: 'Product', role: 'label' },
+                { col: 'B', header: 'Category', role: 'label' },
+                { col: 'C', header: 'Revenue', role: 'input_metric' }
+            ]
+        }, 'Create a pivot summary in a new sheet');
+
+        expect(res.actions).toHaveLength(1);
+        expect(res.actions[0].type).toBe('create_pivot');
+        expect(res.actions[0].sourceSheet).toBe('Sales');
+        expect(res.actions[0].targetSheet).toBe('Pivot Summary');
+        expect(res.actions[0].valueField).toBe('Revenue');
+        expect(res.suggestedActions.length).toBeGreaterThanOrEqual(2);
+    });
 });

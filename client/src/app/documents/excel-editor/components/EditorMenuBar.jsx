@@ -187,7 +187,7 @@ export default function EditorMenuBar({
                 { id: 'rename-wb', label: 'Rename Workbook...', icon: Pencil, disabled: !canEdit, onClick: onRename },
                 { id: 'save-as', label: 'Save As / Save a Copy...', shortcut: 'Ctrl+Shift+S', icon: Copy, onClick: onSaveAs },
                 { id: 'make-copy', label: 'Make a Copy (New Tab)', icon: Copy, onClick: onMakeCopy },
-                { id: 'revisions', label: 'Version History...', icon: Clock, disabled: !hasDocId || !isAuthenticated, onClick: onOpenRevisions },
+                { id: 'revisions', label: 'Version History...', icon: Clock, onClick: onOpenRevisions },
                 { id: 'save-named-version', label: 'Name Current Version...', icon: Tags, disabled: !hasDocId || !isAuthenticated || !canEdit, onClick: onSaveNamedVersion },
                 { type: 'sep' },
                 { id: 'share', label: 'Share & Permissions...', icon: Share2, disabled: !isAuthenticated, onClick: onOpenShare },
