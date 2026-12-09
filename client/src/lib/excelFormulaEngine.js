@@ -190,6 +190,72 @@ export const EXCEL_FUNCTIONS = {
         const variance = nums.reduce((a, b) => a + Math.pow(b - avg, 2), 0) / nums.length;
         return Number(Math.sqrt(variance).toFixed(4));
     },
+    'PERCENTRANK.INC': (arrayArg, xArg, significance = 3) => {
+        const nums = (Array.isArray(arrayArg) ? arrayArg.flat(Infinity) : [arrayArg])
+            .map(v => parseFloat(v))
+            .filter(n => !isNaN(n))
+            .sort((a, b) => a - b);
+        if (!nums.length) return '#NUM!';
+        const x = parseFloat(xArg);
+        if (isNaN(x)) return '#VALUE!';
+        const sig = Math.max(1, parseInt(significance, 10) || 3);
+        const min = nums[0];
+        const max = nums[nums.length - 1];
+        if (x < min || x > max) return '#N/A';
+        if (nums.length === 1) return 1;
+        let rank;
+        const exactIdx = nums.indexOf(x);
+        if (exactIdx !== -1) {
+            rank = exactIdx / (nums.length - 1);
+        } else {
+            let loIdx = 0;
+            for (let i = 0; i < nums.length - 1; i++) {
+                if (nums[i] <= x && x <= nums[i + 1]) {
+                    loIdx = i;
+                    break;
+                }
+            }
+            const lo = nums[loIdx];
+            const hi = nums[loIdx + 1];
+            const frac = hi === lo ? 0 : (x - lo) / (hi - lo);
+            rank = (loIdx + frac) / (nums.length - 1);
+        }
+        const factor = Math.pow(10, sig);
+        return Math.trunc(rank * factor) / factor;
+    },
+    PERCENTRANK: (arrayArg, xArg, significance = 3) => EXCEL_FUNCTIONS['PERCENTRANK.INC'](arrayArg, xArg, significance),
+    'PERCENTRANK.EXC': (arrayArg, xArg, significance = 3) => {
+        const nums = (Array.isArray(arrayArg) ? arrayArg.flat(Infinity) : [arrayArg])
+            .map(v => parseFloat(v))
+            .filter(n => !isNaN(n))
+            .sort((a, b) => a - b);
+        if (!nums.length) return '#NUM!';
+        const x = parseFloat(xArg);
+        if (isNaN(x)) return '#VALUE!';
+        const sig = Math.max(1, parseInt(significance, 10) || 3);
+        const min = nums[0];
+        const max = nums[nums.length - 1];
+        if (x < min || x > max) return '#N/A';
+        let rank;
+        const exactIdx = nums.indexOf(x);
+        if (exactIdx !== -1) {
+            rank = (exactIdx + 1) / (nums.length + 1);
+        } else {
+            let loIdx = 0;
+            for (let i = 0; i < nums.length - 1; i++) {
+                if (nums[i] <= x && x <= nums[i + 1]) {
+                    loIdx = i;
+                    break;
+                }
+            }
+            const lo = nums[loIdx];
+            const hi = nums[loIdx + 1];
+            const frac = hi === lo ? 0 : (x - lo) / (hi - lo);
+            rank = (loIdx + 1 + frac) / (nums.length + 1);
+        }
+        const factor = Math.pow(10, sig);
+        return Math.trunc(rank * factor) / factor;
+    },
     ROUND: (num, digits = 0) => {
         const n = parseFloat(num);
         if (isNaN(n)) return '#VALUE!';
@@ -688,7 +754,7 @@ export class FormulaTokenizer {
             // Cell Coordinate, Range, Sheet Reference, or Function Identifier
             if (/[A-Za-z$]/.test(ch)) {
                 let idStr = '';
-                while (this.cursor < this.input.length && /[A-Za-z0-9_$]/.test(this.input[this.cursor])) {
+                while (this.cursor < this.input.length && /[A-Za-z0-9_$.]/.test(this.input[this.cursor])) {
                     idStr += this.input[this.cursor];
                     this.cursor++;
                 }

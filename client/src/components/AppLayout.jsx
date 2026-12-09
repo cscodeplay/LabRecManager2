@@ -45,6 +45,13 @@ export default function AppLayout({ children }) {
 
     // Don't show layout on public auth pages
     const isAuthPage = pathname === '/login' || pathname === '/register' || pathname === '/adminmoslogin' || pathname === '/reset-password-pin';
+    const isOfficeEditor = Boolean(
+        pathname?.startsWith('/documents/excel-editor') ||
+        pathname?.startsWith('/documents/word-editor') ||
+        pathname?.startsWith('/documents/slides-editor') ||
+        pathname?.startsWith('/documents/pdf-studio')
+    );
+    const isDashboardPage = pathname === '/dashboard';
 
     if (isAuthPage) {
         return <>{children}</>;
@@ -63,21 +70,25 @@ export default function AppLayout({ children }) {
             {/* Left-Edge macOS-Style Auto-Hide Icon Dock */}
             <Sidebar />
 
-            {/* Unified Top Search Bar with Session & Category Filter Options */}
-            <UnifiedTopBar isLowMemory={isLowMemory} />
+            {/* Unified Top Search Bar with Session & Category Filter Options (hidden on full-bleed office editors) */}
+            {!isOfficeEditor && <UnifiedTopBar isLowMemory={isLowMemory} />}
 
-            {/* Top-Right Notification Bell Floating Circle with Full Volume Control */}
-            <div className={`fixed top-2.5 ${(pathname?.startsWith('/whiteboard') || pathname?.startsWith('/live-board')) ? 'right-[160px] sm:right-[236px]' : 'right-3.5'} z-[80]`}>
-                <NotificationBell
-                    variant="floating-circle"
-                    lowMemory={isLowMemory}
-                />
-            </div>
+            {/* Top-Right Notification Bell Floating Circle with Full Volume Control (hidden on full-bleed office editors) */}
+            {!isOfficeEditor && (
+                <div className={`fixed top-2.5 ${(pathname?.startsWith('/whiteboard') || pathname?.startsWith('/live-board')) ? 'right-[160px] sm:right-[236px]' : 'right-3.5'} z-[80]`}>
+                    <NotificationBell
+                        variant="floating-circle"
+                        lowMemory={isLowMemory}
+                    />
+                </div>
+            )}
 
-            {/* Bottom-Right Small-Font Commit Hash */}
-            <div className="fixed bottom-2.5 right-3.5 z-[70]">
-                <CommitInfoBadge placement="bottom-right" />
-            </div>
+            {/* Bottom-Right Small-Font Commit Hash (Dashboard page only so editor zoom controls stay visible) */}
+            {isDashboardPage && (
+                <div className="fixed bottom-2.5 right-3.5 z-[70]">
+                    <CommitInfoBadge placement="bottom-right" />
+                </div>
+            )}
 
             {/* Read-Only Mode Banner & Fullscreen Main Content */}
             <div className="w-full min-h-[100dvh]">

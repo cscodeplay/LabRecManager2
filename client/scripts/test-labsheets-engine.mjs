@@ -294,3 +294,66 @@ test('officeIntelExecutor: executes create_pivot (and empty pivot fallback) with
     assert.equal(mxSheet.cells.C2.val, 300);
     assert.equal(mxSheet.cells.D2.val, 800);
 });
+
+test('excelFormulaEngine: evaluates PERCENTRANK.INC and PERCENTRANK.EXC accurately', async () => {
+    const { evaluateCellFormula } = await import('@/lib/excelFormulaEngine');
+    const cells = {
+        H2: { val: 10 },
+        H3: { val: 20 },
+        H4: { val: 30 },
+        H5: { val: 40 }
+    };
+    assert.equal(evaluateCellFormula('=PERCENTRANK.INC($H$2:$H$5, H2)', cells), 0);
+    assert.equal(evaluateCellFormula('=PERCENTRANK.INC($H$2:$H$5, H3)', cells), 0.333);
+    assert.equal(evaluateCellFormula('=PERCENTRANK.INC($H$2:$H$5, H5)', cells), 1);
+    assert.equal(evaluateCellFormula('=PERCENTRANK.EXC($H$2:$H$5, H2)', cells), 0.2);
+    assert.equal(evaluateCellFormula('=PERCENTRANK.INC($H$2:$H$5, 999)', cells), '#N/A');
+});
+
+test('sheetHelpers: tokenizeFormulaParentheses color-matches depths, ignores strings, highlights active pair, and flags unmatched', async () => {
+    const { tokenizeFormulaParentheses } = await import('../src/app/documents/excel-editor/utils/sheetHelpers.js');
+    const formula = '=IF(A1>0, IFS(B1="x(y)", 1, TRUE, 2), 0)';
+    // Caret inside IFS(...) at index 15 should highlight the inner IFS '(' and ')'
+    const res = tokenizeFormulaParentheses(formula, 15);
+    assert.equal(res.hasParens, true);
+    const parens = res.tokens.filter((t) => t.type !== 'text');
+    assert.equal(parens.length, 4); // Ignores "x(y)"
+    assert.equal(parens[0].depth, 0);
+    assert.equal(parens[1].depth, 1);
+    assert.equal(parens[2].depth, 1);
+    assert.equal(parens[3].depth, 0);
+    assert.equal(parens[1].isActive, true);
+    assert.equal(parens[2].isActive, true);
+    assert.equal(parens[0].isActive, false);
+
+    const broken = tokenizeFormulaParentheses('=IF(A1>0, 1', 4);
+    assert.equal(broken.tokens.some((t) => t.type === 'paren-unmatched'), true);
+});
+
+test('sheetHelpers: extractCellFormat preserves full styling for Format Painter', async () => {
+    const { extractCellFormat } = await import('../src/app/documents/excel-editor/utils/sheetHelpers.js');
+    const fmt = extractCellFormat({
+        val: 42,
+        formula: '=40+2',
+        bold: true,
+        italic: true,
+        bg: '#10b981',
+        color: '#ffffff',
+        fontFamily: 'Georgia, serif',
+        fontSize: 14,
+        align: 'center',
+        vAlign: 'top',
+        wrap: 'wrap',
+        numFormat: 'currency',
+        decimals: 2,
+        borders: { bottom: { style: 'solid', color: '#000000' } }
+    });
+    assert.equal(fmt.val, undefined);
+    assert.equal(fmt.formula, undefined);
+    assert.equal(fmt.bold, true);
+    assert.equal(fmt.bg, '#10b981');
+    assert.equal(fmt.fontFamily, 'Georgia, serif');
+    assert.equal(fmt.wrap, 'wrap');
+    assert.equal(fmt.decimals, 2);
+    assert.deepEqual(fmt.borders, { bottom: { style: 'solid', color: '#000000' } });
+});

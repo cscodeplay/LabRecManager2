@@ -2694,3 +2694,141 @@ export function buildChartDataFromCells(
 
     return { data: rows, seriesKeys: chosenSeries, hasHeaderRow, hasLabelCol };
 }
+
+export const FORMULA_PAREN_PALETTE = [
+    { color: '#10b981', bg: 'rgba(16, 185, 129, 0.24)', ring: '#10b981' },
+    { color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.24)', ring: '#3b82f6' },
+    { color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.24)', ring: '#8b5cf6' },
+    { color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.24)', ring: '#f59e0b' },
+    { color: '#ec4899', bg: 'rgba(236, 72, 153, 0.24)', ring: '#ec4899' },
+    { color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.24)', ring: '#06b6d4' }
+];
+
+/**
+ * Tokenizes a spreadsheet formula string into text runs and color-matched
+ * parenthesis tokens by nesting depth, highlighting the active pair around caretPos.
+ */
+export function tokenizeFormulaParentheses(formula, caretPos = -1) {
+    const str = String(formula ?? '');
+    if (!str.startsWith('=')) {
+        return { tokens: [{ text: str, type: 'text' }], hasParens: false };
+    }
+
+    const stack = [];
+    const pairs = [];
+    const parenMeta = new Map();
+    let inQuotes = false;
+
+    for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (ch === '"') {
+            inQuotes = !inQuotes;
+            continue;
+        }
+        if (inQuotes) continue;
+
+        if (ch === '(') {
+            const depth = stack.length;
+            stack.push({ idx: i, depth });
+        } else if (ch === ')') {
+            if (stack.length > 0) {
+                const open = stack.pop();
+                const pair = { openIdx: open.idx, closeIdx: i, depth: open.depth };
+                pairs.push(pair);
+                parenMeta.set(open.idx, { matched: true, depth: open.depth, pair });
+                parenMeta.set(i, { matched: true, depth: open.depth, pair });
+            } else {
+                parenMeta.set(i, { matched: false, depth: 0, pair: null });
+            }
+        }
+    }
+
+    for (const unclosed of stack) {
+        parenMeta.set(unclosed.idx, { matched: false, depth: unclosed.depth, pair: null });
+    }
+
+    let activePair = null;
+    if (typeof caretPos === 'number' && caretPos >= 0) {
+        const adjBefore = parenMeta.get(caretPos - 1);
+        const adjAt = parenMeta.get(caretPos);
+        if (adjBefore?.matched) activePair = adjBefore.pair;
+        else if (adjAt?.matched) activePair = adjAt.pair;
+        else {
+            let bestSpan = Infinity;
+            for (const p of pairs) {
+                if (p.openIdx < caretPos && caretPos <= p.closeIdx) {
+                    const span = p.closeIdx - p.openIdx;
+                    if (span < bestSpan) {
+                        bestSpan = span;
+                        activePair = p;
+                    }
+                }
+            }
+        }
+    }
+
+    const tokens = [];
+    let textBuf = '';
+    for (let i = 0; i < str.length; i++) {
+        const meta = parenMeta.get(i);
+        if (!meta) {
+            textBuf += str[i];
+            continue;
+        }
+        if (textBuf) {
+            tokens.push({ text: textBuf, type: 'text' });
+            textBuf = '';
+        }
+        if (!meta.matched) {
+            tokens.push({
+                text: str[i],
+                type: 'paren-unmatched',
+                depth: meta.depth,
+                color: '#ef4444',
+                bg: 'rgba(239, 68, 68, 0.22)',
+                isActive: false
+            });
+        } else {
+            const pal = FORMULA_PAREN_PALETTE[meta.depth % FORMULA_PAREN_PALETTE.length];
+            const isActive = Boolean(activePair && (i === activePair.openIdx || i === activePair.closeIdx));
+            tokens.push({
+                text: str[i],
+                type: 'paren',
+                depth: meta.depth,
+                color: pal.color,
+                bg: pal.bg,
+                isActive
+            });
+        }
+    }
+    if (textBuf) tokens.push({ text: textBuf, type: 'text' });
+
+    return { tokens, hasParens: parenMeta.size > 0 };
+}
+
+/**
+ * Extracts all style & formatting properties from a cell for Format Painter.
+ */
+export function extractCellFormat(cell = {}) {
+    if (!cell || typeof cell !== 'object') return {};
+    return {
+        bold: Boolean(cell.bold),
+        italic: Boolean(cell.italic),
+        underline: Boolean(cell.underline),
+        strike: Boolean(cell.strike),
+        fontFamily: cell.fontFamily || undefined,
+        fontSize: cell.fontSize || undefined,
+        color: cell.color || undefined,
+        bg: cell.bg || undefined,
+        align: cell.align || undefined,
+        vAlign: cell.vAlign || undefined,
+        wrap: cell.wrap || undefined,
+        numFormat: cell.numFormat || undefined,
+        decimals: cell.decimals !== undefined ? cell.decimals : undefined,
+        borders: cell.borders ? { ...cell.borders } : undefined,
+        borderAll: Boolean(cell.borderAll),
+        borderOuter: Boolean(cell.borderOuter),
+        borderBottom: Boolean(cell.borderBottom),
+        borderThickBottom: Boolean(cell.borderThickBottom)
+    };
+}

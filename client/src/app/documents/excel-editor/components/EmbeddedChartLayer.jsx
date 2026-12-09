@@ -300,41 +300,24 @@ export default function EmbeddedChartLayer({
                 const xStyle = chart.xAxisTitleStyle || {};
                 const yStyle = chart.yAxisTitleStyle || {};
 
-                const xAxisLabel = !is3D && chart.xAxisTitle
-                    ? {
-                        value: chart.xAxisTitle,
-                        position: 'insideBottom',
-                        offset: -2,
-                        fontSize: Number(xStyle.fontSize) || 10,
-                        fontWeight: xStyle.bold ? 700 : 600,
-                        fontStyle: xStyle.italic ? 'italic' : 'normal',
-                        fontFamily: xStyle.fontFamily || undefined,
-                        fill: xStyle.color || axisTextFill
-                    }
-                    : undefined;
-                const yAxisLabel = !is3D && chart.yAxisTitle
-                    ? {
-                        value: chart.yAxisTitle,
-                        angle: -90,
-                        position: 'insideLeft',
-                        fontSize: Number(yStyle.fontSize) || 10,
-                        fontWeight: yStyle.bold ? 700 : 600,
-                        fontStyle: yStyle.italic ? 'italic' : 'normal',
-                        fontFamily: yStyle.fontFamily || undefined,
-                        fill: yStyle.color || axisTextFill
-                    }
-                    : undefined;
+                const xAxisLabel = undefined;
+                const yAxisLabel = undefined;
 
                 const chartMargin = {
                     top: 10,
                     right: 12,
-                    left: chart.yAxisTitle ? 16 : 4,
-                    bottom: chart.xAxisTitle ? 16 : 4
+                    left: (!isPieOrDonut && !is3D && (chart.yAxisTitle || (isSelected && canEdit))) ? 22 : 4,
+                    bottom: (!isPieOrDonut && !is3D && (chart.xAxisTitle || (isSelected && canEdit))) ? 22 : 4
                 };
+
+                const labelPosSetting = chart.dataLabelPosition || 'outside';
+                const verticalBarLabelPos = labelPosSetting === 'insideTop' ? 'insideTop' : labelPosSetting === 'insideBottom' ? 'insideBottom' : 'top';
+                const horizontalBarLabelPos = labelPosSetting === 'insideTop' ? 'insideRight' : labelPosSetting === 'insideBottom' ? 'insideLeft' : 'right';
+                const barLabelFill = labelPosSetting === 'outside' ? dataLabelFill : '#ffffff';
 
                 const layoutKey = [
                     chart.id, chart.type, chart.barLayout || 'vertical', legendPos,
-                    showDataLabels, chart.stacking || 'clustered', Boolean(chart.switchRowCol),
+                    showDataLabels, chart.dataLabelPosition || 'outside', chart.stacking || 'clustered', Boolean(chart.switchRowCol),
                     chart.chartTheme || 'auto', yAxisFmt, showHGrid, showVGrid, curveType,
                     chart.showMarkers !== false, chart.useFirstRowAsHeaders ?? 'auto', chart.useFirstColAsLabels ?? 'auto'
                 ].join(':');
@@ -521,13 +504,20 @@ export default function EmbeddedChartLayer({
                                     {(showHGrid || showVGrid) && (
                                         <CartesianGrid horizontal={showHGrid} vertical={showVGrid} strokeDasharray="3 3" stroke={gridStroke} />
                                     )}
-                                    <XAxis dataKey="name" type="category" tick={{ fontSize: 10, fill: axisTextFill }} label={xAxisLabel} />
-                                    <YAxis dataKey={seriesKeys[0] || 'value'} domain={yDomain} tickFormatter={(v) => formatAxisTickValue(v, yAxisFmt)} tick={{ fontSize: 10, fill: axisTextFill }} label={yAxisLabel} />
+                                    <XAxis dataKey="name" type="category" allowDuplicatedCategory={false} tick={{ fontSize: 10, fill: axisTextFill }} label={xAxisLabel} />
+                                    <YAxis dataKey="y" type="number" domain={yDomain} tickFormatter={(v) => formatAxisTickValue(v, yAxisFmt)} tick={{ fontSize: 10, fill: axisTextFill }} label={yAxisLabel} />
                                     <Tooltip contentStyle={{ backgroundColor: themeColors.headerBg, borderColor: themeColors.border, color: themeColors.titleColor, fontSize: 11 }} />
                                     {renderLegendElement(chart, themeColors)}
-                                    <Scatter name={seriesKeys[0] || 'Series'} data={data} fill={palette[0]}>
-                                        {showDataLabels && <LabelList dataKey={seriesKeys[0] || 'value'} position="top" style={{ fontSize: 9, fill: dataLabelFill }} />}
-                                    </Scatter>
+                                    {seriesKeys.map((k, idx) => {
+                                        const pts = data
+                                            .map((row) => ({ name: row.name, y: row[k] }))
+                                            .filter((pt) => pt.y !== undefined && pt.y !== null && !Number.isNaN(Number(pt.y)));
+                                        return (
+                                            <Scatter key={k} name={k} data={pts} fill={palette[idx % palette.length]}>
+                                                {showDataLabels && <LabelList dataKey="y" position="top" style={{ fontSize: 9, fill: dataLabelFill }} />}
+                                            </Scatter>
+                                        );
+                                    })}
                                 </ScatterChart>
                             ) : isHorizontalBar ? (
                                 <BarChart layout="vertical" data={data} margin={{ ...chartMargin, left: Math.max(chartMargin.left, 16) }}>
@@ -540,7 +530,7 @@ export default function EmbeddedChartLayer({
                                     {renderLegendElement(chart, themeColors)}
                                     {seriesKeys.map((k, idx) => (
                                         <Bar key={k} dataKey={k} stackId={isStacked ? 'stack' : undefined} fill={palette[idx % palette.length]} radius={[0, 4, 4, 0]}>
-                                            {showDataLabels && <LabelList dataKey={k} position="right" style={{ fontSize: 9, fill: dataLabelFill }} />}
+                                            {showDataLabels && <LabelList dataKey={k} position={horizontalBarLabelPos} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
                                         </Bar>
                                     ))}
                                 </BarChart>
@@ -555,7 +545,7 @@ export default function EmbeddedChartLayer({
                                     {renderLegendElement(chart, themeColors)}
                                     {seriesKeys.map((k, idx) => (
                                         <Bar key={k} dataKey={k} stackId={isStacked ? 'stack' : undefined} fill={palette[idx % palette.length]} radius={[4, 4, 0, 0]}>
-                                            {showDataLabels && <LabelList dataKey={k} position="top" style={{ fontSize: 9, fill: dataLabelFill }} />}
+                                            {showDataLabels && <LabelList dataKey={k} position={verticalBarLabelPos} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
                                         </Bar>
                                     ))}
                                 </BarChart>
@@ -708,65 +698,104 @@ export default function EmbeddedChartLayer({
                         {/* Inline Label Formatting Bar (appears when clicking Chart Title / X Label / Y Label) */}
                         {renderInlineLabelBar()}
 
-                        {/* Plot Area */}
+                        {/* Plot Area with In-Place Editable X & Y Axis Labels */}
                         <div className="flex-1 p-2 min-h-0 relative flex flex-col">
-                            <div className="flex-1 min-h-0">
+                            <div className="flex-1 min-h-0 relative">
                                 {renderCoreChart()}
-                            </div>
 
-                            {/* Inline Axis Label Quick Edit/Format Pills when selected */}
-                            {!isPieOrDonut && isSelected && canEdit && (
-                                <div
-                                    onClick={(e) => e.stopPropagation()}
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    className="flex items-center justify-center gap-2 pt-1 text-[9px]"
-                                >
-                                    {editingLabel?.chartId === chart.id && (editingLabel.target === 'xAxisTitle' || editingLabel.target === 'yAxisTitle') ? (
-                                        <input
-                                            type="text"
-                                            value={editingLabel.draft}
-                                            autoFocus
-                                            placeholder={editingLabel.target === 'xAxisTitle' ? 'X-Axis Title...' : 'Y-Axis Title...'}
-                                            onChange={(e) => setEditingLabel((prev) => ({ ...prev, draft: e.target.value }))}
-                                            onBlur={commitInlineLabel}
-                                            onKeyDown={(e) => {
-                                                if (e.key === 'Enter') { e.preventDefault(); commitInlineLabel(); }
-                                                if (e.key === 'Escape') { e.preventDefault(); setEditingLabel(null); }
-                                            }}
-                                            className="px-2 py-0.5 rounded border border-emerald-500 bg-emerald-500/10 outline-none text-[10px] w-44 text-center"
-                                        />
-                                    ) : (
-                                        <>
+                                {/* In-Place Y-Axis Label (left margin, rotated -90deg) */}
+                                {!isPieOrDonut && !is3D && (chart.yAxisTitle || (isSelected && canEdit)) && (
+                                    <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-1/2 -rotate-90 origin-center z-20 flex items-center justify-center"
+                                        style={{ left: '10px' }}
+                                    >
+                                        {editingLabel?.chartId === chart.id && editingLabel.target === 'yAxisTitle' ? (
+                                            <input
+                                                type="text"
+                                                value={editingLabel.draft}
+                                                autoFocus
+                                                placeholder="Y-Axis..."
+                                                onChange={(e) => setEditingLabel((prev) => ({ ...prev, draft: e.target.value }))}
+                                                onBlur={commitInlineLabel}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') { e.preventDefault(); commitInlineLabel(); }
+                                                    if (e.key === 'Escape') { e.preventDefault(); setEditingLabel(null); }
+                                                }}
+                                                className="px-1.5 py-0.5 rounded border border-emerald-500 bg-slate-900/90 text-white outline-none text-[10px] w-28 text-center shadow-lg"
+                                            />
+                                        ) : (
                                             <button
                                                 type="button"
-                                                onClick={() => setSelectedLabel({ chartId: chart.id, target: 'xAxisTitle' })}
-                                                onDoubleClick={() => setEditingLabel({ chartId: chart.id, target: 'xAxisTitle', draft: chart.xAxisTitle || '' })}
-                                                title="Click to format • Double-click to edit X-Axis label inline"
-                                                className={`px-1.5 py-0.5 rounded border border-dashed transition ${
-                                                    selectedLabel?.chartId === chart.id && selectedLabel.target === 'xAxisTitle'
-                                                        ? 'border-emerald-500 text-emerald-500 bg-emerald-500/10'
-                                                        : 'border-slate-500/40 opacity-70 hover:opacity-100'
-                                                }`}
-                                            >
-                                                X: {chart.xAxisTitle || '+ Add Axis Label'}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setSelectedLabel({ chartId: chart.id, target: 'yAxisTitle' })}
-                                                onDoubleClick={() => setEditingLabel({ chartId: chart.id, target: 'yAxisTitle', draft: chart.yAxisTitle || '' })}
-                                                title="Click to format • Double-click to edit Y-Axis label inline"
-                                                className={`px-1.5 py-0.5 rounded border border-dashed transition ${
+                                                onClick={() => canEdit && setSelectedLabel({ chartId: chart.id, target: 'yAxisTitle' })}
+                                                onDoubleClick={() => canEdit && setEditingLabel({ chartId: chart.id, target: 'yAxisTitle', draft: chart.yAxisTitle || '' })}
+                                                title={canEdit ? 'Click to format • Double-click to edit Y-Axis label' : chart.yAxisTitle}
+                                                style={{
+                                                    fontSize: `${Number(yStyle.fontSize) || 10}px`,
+                                                    fontWeight: yStyle.bold ? 700 : 600,
+                                                    fontStyle: yStyle.italic ? 'italic' : 'normal',
+                                                    fontFamily: yStyle.fontFamily || undefined,
+                                                    color: yStyle.color || axisTextFill
+                                                }}
+                                                className={`px-1.5 py-0.5 rounded whitespace-nowrap transition ${
                                                     selectedLabel?.chartId === chart.id && selectedLabel.target === 'yAxisTitle'
-                                                        ? 'border-emerald-500 text-emerald-500 bg-emerald-500/10'
-                                                        : 'border-slate-500/40 opacity-70 hover:opacity-100'
+                                                        ? 'ring-1 ring-emerald-500 bg-emerald-500/15'
+                                                        : !chart.yAxisTitle ? 'border border-dashed border-slate-500/40 opacity-60 hover:opacity-100 text-[9px]' : 'hover:bg-slate-500/10'
                                                 }`}
                                             >
-                                                Y: {chart.yAxisTitle || '+ Add Axis Label'}
+                                                {chart.yAxisTitle || '+ Y Axis'}
                                             </button>
-                                        </>
-                                    )}
-                                </div>
-                            )}
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* In-Place X-Axis Label (bottom center) */}
+                                {!isPieOrDonut && !is3D && (chart.xAxisTitle || (isSelected && canEdit)) && (
+                                    <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        onMouseDown={(e) => e.stopPropagation()}
+                                        className="absolute bottom-0 left-1/2 -translate-x-1/2 z-20 flex items-center justify-center"
+                                    >
+                                        {editingLabel?.chartId === chart.id && editingLabel.target === 'xAxisTitle' ? (
+                                            <input
+                                                type="text"
+                                                value={editingLabel.draft}
+                                                autoFocus
+                                                placeholder="X-Axis..."
+                                                onChange={(e) => setEditingLabel((prev) => ({ ...prev, draft: e.target.value }))}
+                                                onBlur={commitInlineLabel}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') { e.preventDefault(); commitInlineLabel(); }
+                                                    if (e.key === 'Escape') { e.preventDefault(); setEditingLabel(null); }
+                                                }}
+                                                className="px-2 py-0.5 rounded border border-emerald-500 bg-slate-900/90 text-white outline-none text-[10px] w-36 text-center shadow-lg"
+                                            />
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={() => canEdit && setSelectedLabel({ chartId: chart.id, target: 'xAxisTitle' })}
+                                                onDoubleClick={() => canEdit && setEditingLabel({ chartId: chart.id, target: 'xAxisTitle', draft: chart.xAxisTitle || '' })}
+                                                title={canEdit ? 'Click to format • Double-click to edit X-Axis label' : chart.xAxisTitle}
+                                                style={{
+                                                    fontSize: `${Number(xStyle.fontSize) || 10}px`,
+                                                    fontWeight: xStyle.bold ? 700 : 600,
+                                                    fontStyle: xStyle.italic ? 'italic' : 'normal',
+                                                    fontFamily: xStyle.fontFamily || undefined,
+                                                    color: xStyle.color || axisTextFill
+                                                }}
+                                                className={`px-1.5 py-0.5 rounded whitespace-nowrap transition ${
+                                                    selectedLabel?.chartId === chart.id && selectedLabel.target === 'xAxisTitle'
+                                                        ? 'ring-1 ring-emerald-500 bg-emerald-500/15'
+                                                        : !chart.xAxisTitle ? 'border border-dashed border-slate-500/40 opacity-60 hover:opacity-100 text-[9px]' : 'hover:bg-slate-500/10'
+                                                }`}
+                                            >
+                                                {chart.xAxisTitle || '+ X Axis'}
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
                         </div>
 
                         {canEdit && (

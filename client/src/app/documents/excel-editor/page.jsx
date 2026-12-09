@@ -9,6 +9,7 @@ import React, {
     useMemo
 } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import html2canvas from 'html2canvas';
 import toast from 'react-hot-toast';
 import { LayoutGrid, Lock, LogIn } from 'lucide-react';
 import api from '@/lib/api';
@@ -76,7 +77,9 @@ import {
     buildXlsxWorkbookFromSheets,
     analyzeSheetStructure,
     buildOfficeIntelSheetPatch,
-    buildChartDataFromCells
+    buildChartDataFromCells,
+    extractCellFormat,
+    formatCellDisplayValue
 } from './utils/sheetHelpers';
 import { executeOfficeIntelPlan } from './utils/officeIntelExecutor';
 
@@ -254,6 +257,17 @@ function LabSheetsWorkspaceInner() {
 
     // Format Painter & Clipboard
     const [formatPainterStyle, setFormatPainterStyle] = useState(null);
+    const [screenshotBusy, setScreenshotBusy] = useState(false);
+    const formatPainterRef = useRef(null);
+    const formatPainterPendingApplyRef = useRef(false);
+    const selectionRangeRef = useRef(selectionRange);
+    useEffect(() => {
+        formatPainterRef.current = formatPainterStyle;
+        if (!formatPainterStyle) formatPainterPendingApplyRef.current = false;
+    }, [formatPainterStyle]);
+    useEffect(() => {
+        selectionRangeRef.current = selectionRange;
+    }, [selectionRange]);
     const [internalClipboard, setInternalClipboard] = useState(null); // { cellsMatrix, coords, isCut }
 
     // Drawers & Modals
@@ -1227,14 +1241,21 @@ function LabSheetsWorkspaceInner() {
         const end = typeof el?.selectionEnd === 'number' ? el.selectionEnd : start;
         const nextVal = `${curVal.slice(0, start)}\n${curVal.slice(end)}`;
         handleEditDraftChange(nextVal, start + 1);
-        handleApplyLiveStyle({ wrap: 'wrap' });
+        const targetCoord = liveEditRef.current?.coord || editingCell;
+        if (canEdit && targetCoord) {
+            const sIdx = liveEditRef.current?.sheetIndex ?? activeSheetIndex;
+            const curCell = tabsRef.current.find((t) => t.id === activeTabIdRef.current)?.sheets?.[sIdx]?.cells?.[targetCoord] || {};
+            if (curCell.wrap !== 'wrap') {
+                commitCellChanges({ [targetCoord]: { ...curCell, wrap: 'wrap' } }, { sheetIdx: sIdx });
+            }
+        }
         requestAnimationFrame(() => {
             if (cellInputRef.current) {
                 cellInputRef.current.focus({ preventScroll: true });
                 try { cellInputRef.current.setSelectionRange(start + 1, start + 1); } catch {}
             }
         });
-    }, [handleEditDraftChange, handleApplyLiveStyle]);
+    }, [handleEditDraftChange, canEdit, editingCell, activeSheetIndex, commitCellChanges]);
 
     const handleInlineInputKeyDown = useCallback((e) => {
         if (typeof e.currentTarget?.selectionStart === 'number') {
@@ -1309,13 +1330,13 @@ function LabSheetsWorkspaceInner() {
             return;
         }
         if (e.key === 'Enter') {
-            if (e.altKey) {
+            if (e.altKey || e.metaKey) {
                 e.preventDefault();
                 e.stopPropagation();
                 handleInsertNewlineInEdit();
                 return;
             }
-            if (e.metaKey || e.ctrlKey) {
+            if (e.ctrlKey) {
                 e.preventDefault();
                 e.stopPropagation();
                 handleFillSelectionWithCurrentDraft();
@@ -1512,17 +1533,42 @@ function LabSheetsWorkspaceInner() {
         // CRITICAL FIX: Always commit any open cell edit synchronously BEFORE changing selection
         commitPendingEditIfAny();
 
-        if (formatPainterStyle && canEdit) {
-            const p = { ...formatPainterStyle };
-            setFormatPainterStyle(null);
-            commitCellChanges({ [coord]: { ...(activeSheet?.cells?.[coord] || {}), ...p } });
+        if (formatPainterRef.current && canEdit && e.button === 0) {
+            formatPainterPendingApplyRef.current = true;
         }
 
         if (e.shiftKey && selectedCell) {
-            setSelectionRange({ start: selectedCell, end: coord });
+            e.preventDefault();
+            const anchorP = parseCellCoord(selectedCell);
+            const targetP = parseCellCoord(coord);
+            if (anchorP && targetP) {
+                const cells = activeSheet?.cells || {};
+                let minC = Math.min(anchorP.col, targetP.col);
+                let maxC = Math.max(anchorP.col, targetP.col);
+                let minR = Math.min(anchorP.row, targetP.row);
+                let maxR = Math.max(anchorP.row, targetP.row);
+                const anchorCell = cells[selectedCell];
+                const targetCell = cells[coord];
+                if (anchorCell?.colSpan > 1) maxC = Math.max(maxC, anchorP.col + anchorCell.colSpan - 1);
+                if (anchorCell?.rowSpan > 1) maxR = Math.max(maxR, anchorP.row + anchorCell.rowSpan - 1);
+                if (targetCell?.colSpan > 1) maxC = Math.max(maxC, targetP.col + targetCell.colSpan - 1);
+                if (targetCell?.rowSpan > 1) maxR = Math.max(maxR, targetP.row + targetCell.rowSpan - 1);
+                const nextRange = {
+                    start: `${colToLetter(minC)}${minR}`,
+                    end: `${colToLetter(maxC)}${maxR}`
+                };
+                selectionRangeRef.current = nextRange;
+                setSelectionRange(nextRange);
+            } else {
+                const nextRange = { start: selectedCell, end: coord };
+                selectionRangeRef.current = nextRange;
+                setSelectionRange(nextRange);
+            }
         } else {
             setSelectedCell(coord);
-            setSelectionRange({ start: coord, end: coord });
+            const nextRange = { start: coord, end: coord };
+            selectionRangeRef.current = nextRange;
+            setSelectionRange(nextRange);
             if (e.button === 0) {
                 isSelectingRef.current = true;
             }
@@ -1562,8 +1608,49 @@ function LabSheetsWorkspaceInner() {
 
     useEffect(() => {
         const handleGlobalMouseUp = () => {
+            const wasSelecting = isSelectingRef.current === true || Boolean(headerDragRef.current);
             isSelectingRef.current = false;
             headerDragRef.current = null;
+            if (formatPainterPendingApplyRef.current && formatPainterRef.current && canEdit) {
+                formatPainterPendingApplyRef.current = false;
+                const p = { ...formatPainterRef.current };
+                setFormatPainterStyle(null);
+                const sr = selectionRangeRef.current;
+                const a = parseCellCoord(sr?.start || selectedCell);
+                const b = parseCellCoord(sr?.end || selectedCell);
+                if (a && b) {
+                    const minC = Math.min(a.col, b.col);
+                    const maxC = Math.max(a.col, b.col);
+                    const minR = Math.min(a.row, b.row);
+                    const maxR = Math.max(a.row, b.row);
+                    const area = (maxC - minC + 1) * (maxR - minR + 1);
+                    const updates = {};
+                    const cells = activeSheet?.cells || {};
+                    if (area <= 2500) {
+                        for (let r = minR; r <= maxR; r++) {
+                            for (let c = minC; c <= maxC; c++) {
+                                const coord = `${colToLetter(c)}${r}`;
+                                updates[coord] = { ...(cells[coord] || {}), ...p };
+                            }
+                        }
+                    } else {
+                        Object.keys(cells).forEach((k) => {
+                            const kp = parseCellCoord(k);
+                            if (kp && kp.col >= minC && kp.col <= maxC && kp.row >= minR && kp.row <= maxR) {
+                                updates[k] = { ...cells[k], ...p };
+                            }
+                        });
+                        const rowLimit = Math.min(maxR, minR + 249);
+                        for (let r = minR; r <= rowLimit; r++) {
+                            for (let c = minC; c <= maxC; c++) {
+                                const coord = `${colToLetter(c)}${r}`;
+                                if (!updates[coord]) updates[coord] = { ...(cells[coord] || {}), ...p };
+                            }
+                        }
+                    }
+                    if (Object.keys(updates).length > 0) commitCellChanges(updates);
+                }
+            }
             if (fillDragRef.current) {
                 const { sourceBounds, targetBounds, altKey } = fillDragRef.current;
                 fillDragRef.current = null;
@@ -1752,17 +1839,25 @@ function LabSheetsWorkspaceInner() {
             return;
         }
         commitPendingEditIfAny();
+        if (formatPainterRef.current && canEdit) {
+            formatPainterPendingApplyRef.current = true;
+        }
         const endRow = rowCount;
         if (e.shiftKey) {
+            e.preventDefault();
             const anchorP = parseCellCoord(selectedCell);
             const aC = anchorP ? anchorP.col : cIdx;
             const minC = Math.min(aC, cIdx);
             const maxC = Math.max(aC, cIdx);
-            setSelectionRange({ start: `${colToLetter(minC)}1`, end: `${colToLetter(maxC)}${endRow}` });
+            const nextRange = { start: `${colToLetter(minC)}1`, end: `${colToLetter(maxC)}${endRow}` };
+            selectionRangeRef.current = nextRange;
+            setSelectionRange(nextRange);
         } else {
             headerDragRef.current = { type: 'col', anchor: cIdx };
             setSelectedCell(`${colL}1`);
-            setSelectionRange({ start: `${colL}1`, end: `${colL}${endRow}` });
+            const nextRange = { start: `${colL}1`, end: `${colL}${endRow}` };
+            selectionRangeRef.current = nextRange;
+            setSelectionRange(nextRange);
         }
         focusGridContainer();
     }, [commitPendingEditIfAny, rowCount, selectedCell, focusGridContainer, sheets, activeSheet?.name, insertOrUpdatePointRef]);
@@ -1815,18 +1910,26 @@ function LabSheetsWorkspaceInner() {
             return;
         }
         commitPendingEditIfAny();
+        if (formatPainterRef.current && canEdit) {
+            formatPainterPendingApplyRef.current = true;
+        }
         const endColL = colToLetter(colCount - 1);
         if (e.shiftKey) {
+            e.preventDefault();
             const anchorP = parseCellCoord(selectedCell);
             const aR = anchorP ? anchorP.row : rNum;
-            setSelectionRange({
+            const nextRange = {
                 start: `A${Math.min(aR, rNum)}`,
                 end: `${endColL}${Math.max(aR, rNum)}`
-            });
+            };
+            selectionRangeRef.current = nextRange;
+            setSelectionRange(nextRange);
         } else {
             headerDragRef.current = { type: 'row', anchor: rNum };
             setSelectedCell(`A${rNum}`);
-            setSelectionRange({ start: `A${rNum}`, end: `${endColL}${rNum}` });
+            const nextRange = { start: `A${rNum}`, end: `${endColL}${rNum}` };
+            selectionRangeRef.current = nextRange;
+            setSelectionRange(nextRange);
         }
         focusGridContainer();
     }, [commitPendingEditIfAny, colCount, selectedCell, focusGridContainer, sheets, activeSheet?.name, insertOrUpdatePointRef]);
@@ -2368,6 +2471,141 @@ function LabSheetsWorkspaceInner() {
         a.click();
         URL.revokeObjectURL(url);
     }, [canDownload, commitPendingEditIfAny, activeSheet, activeTab?.title]);
+
+    const handleCaptureSheetScreenshot = useCallback(async ({ scope = 'selected', action = 'download', autoSaveCloud = true } = {}) => {
+        commitPendingEditIfAny();
+        setScreenshotBusy(true);
+        const host = document.createElement('div');
+        try {
+            host.style.position = 'fixed';
+            host.style.left = '-10000px';
+            host.style.top = '0';
+            host.style.padding = '16px';
+            host.style.backgroundColor = isDark ? '#020617' : '#ffffff';
+            host.style.color = isDark ? '#f8fafc' : '#0f172a';
+            host.style.fontFamily = 'Inter, system-ui, sans-serif';
+            host.style.zIndex = '-1';
+
+            const targetSheets = scope === 'all' ? sheets : [activeSheet];
+            targetSheets.forEach((sh, idx) => {
+                if (!sh) return;
+                const cells = sh.cells || {};
+                let minC = 0; let maxC = 0; let minR = 1; let maxR = 1;
+                if (scope === 'selected' && idx === 0) {
+                    const b = getSelectionBounds();
+                    if (b) {
+                        minC = b.minC; maxC = b.maxC; minR = b.minR; maxR = b.maxR;
+                    }
+                } else {
+                    const keys = Object.keys(cells);
+                    if (keys.length === 0 && scope === 'all' && targetSheets.length > 1) return;
+                    let found = false;
+                    keys.forEach((k) => {
+                        const p = parseCellCoord(k);
+                        if (!p) return;
+                        if (!found) {
+                            minC = maxC = p.col; minR = maxR = p.row; found = true;
+                        } else {
+                            minC = Math.min(minC, p.col); maxC = Math.max(maxC, p.col);
+                            minR = Math.min(minR, p.row); maxR = Math.max(maxR, p.row);
+                        }
+                    });
+                }
+
+                const titleEl = document.createElement('div');
+                titleEl.textContent = `${activeTab?.title || 'Workbook'} — ${sh.name || `Sheet${idx + 1}`}`;
+                titleEl.style.fontSize = '12px';
+                titleEl.style.fontWeight = '700';
+                titleEl.style.margin = idx > 0 ? '18px 0 6px 0' : '0 0 6px 0';
+                titleEl.style.color = isDark ? '#34d399' : '#059669';
+                host.appendChild(titleEl);
+
+                const table = document.createElement('table');
+                table.style.borderCollapse = 'collapse';
+                table.style.fontSize = '12px';
+                for (let r = minR; r <= Math.min(maxR, minR + 80); r++) {
+                    const tr = document.createElement('tr');
+                    for (let c = minC; c <= Math.min(maxC, minC + 26); c++) {
+                        const coord = `${colToLetter(c)}${r}`;
+                        const cell = cells[coord] || {};
+                        if (cell.isMergedChild) continue;
+                        const td = document.createElement('td');
+                        if (cell.colSpan > 1) td.colSpan = cell.colSpan;
+                        if (cell.rowSpan > 1) td.rowSpan = cell.rowSpan;
+                        td.textContent = formatCellDisplayValue(cell);
+                        td.style.padding = '5px 10px';
+                        td.style.minWidth = `${Number(sh.colWidths?.[colToLetter(c)]) || 90}px`;
+                        td.style.border = `1px solid ${isDark ? '#334155' : '#cbd5e1'}`;
+                        if (cell.bg) td.style.backgroundColor = cell.bg;
+                        if (cell.color) td.style.color = cell.color;
+                        if (cell.bold) td.style.fontWeight = '700';
+                        if (cell.italic) td.style.fontStyle = 'italic';
+                        if (cell.align) td.style.textAlign = cell.align;
+                        if (cell.fontFamily) td.style.fontFamily = cell.fontFamily;
+                        td.style.whiteSpace = 'pre-wrap';
+                        tr.appendChild(td);
+                    }
+                    table.appendChild(tr);
+                }
+                host.appendChild(table);
+            });
+
+            document.body.appendChild(host);
+            const canvas = await html2canvas(host, {
+                backgroundColor: isDark ? '#020617' : '#ffffff',
+                scale: 2,
+                useCORS: true
+            });
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+            if (!blob) throw new Error('Failed to render PNG');
+
+            const safeBase = (activeTab?.title || 'LabSheet').replace(/[^a-z0-9_ -]/gi, '_');
+            const filename = `${safeBase}_${scope}_${Date.now()}.png`;
+
+            if (autoSaveCloud && isAuthenticated) {
+                try {
+                    const fd = new FormData();
+                    fd.append('file', blob, filename);
+                    fd.append('docType', 'image');
+                    fd.append('format', 'png');
+                    fd.append('title', `${activeTab?.title || 'LabSheet'} (${scope})`);
+                    fd.append('folderName', 'LabSheets Captures');
+                    await api.post('/office/documents/save-to-media-files', fd, {
+                        headers: { 'Content-Type': 'multipart/form-data' }
+                    });
+                    toast.success('Screenshot auto-saved to Office Cloud');
+                } catch (err) {
+                    console.warn('Cloud screenshot auto-save failed:', err);
+                }
+            }
+
+            if (action === 'copy') {
+                if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+                    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+                    toast.success('Screenshot copied to clipboard');
+                } else {
+                    throw new Error('Clipboard image copy unavailable in this browser');
+                }
+            } else {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                toast.success('Screenshot downloaded');
+            }
+            return true;
+        } catch (err) {
+            toast.error(err?.message || 'Screenshot capture failed');
+            return false;
+        } finally {
+            if (host.parentNode) host.parentNode.removeChild(host);
+            setScreenshotBusy(false);
+        }
+    }, [commitPendingEditIfAny, isDark, sheets, activeSheet, getSelectionBounds, activeTab?.title, isAuthenticated]);
 
     // Copy / Cut / Paste
     const handleCopySelection = useCallback((isCut = false) => {
@@ -4060,6 +4298,8 @@ function LabSheetsWorkspaceInner() {
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
                 onOpenPrintPreview={() => setShowPrintPreview(true)}
+                onCaptureSheetScreenshot={handleCaptureSheetScreenshot}
+                screenshotBusy={screenshotBusy}
             />
 
             {/* 3. Full WAI-ARIA Menu Bar (100% Parity) */}
@@ -4221,13 +4461,7 @@ function LabSheetsWorkspaceInner() {
                 onToggleMerge={handleToggleMerge}
                 onToggleFormatPainter={() => {
                     if (formatPainterStyle) setFormatPainterStyle(null);
-                    else {
-                        const c = activeSheet?.cells?.[selectedCell] || {};
-                        setFormatPainterStyle({
-                            bold: c.bold, italic: c.italic, underline: c.underline, strike: c.strike,
-                            bg: c.bg, color: c.color, fontSize: c.fontSize, align: c.align, numFormat: c.numFormat
-                        });
-                    }
+                    else setFormatPainterStyle(extractCellFormat(activeSheet?.cells?.[selectedCell] || {}));
                 }}
                 onClearFormatting={() => applyCellStyleToSelection({
                     bold: false, italic: false, underline: false, strike: false, bg: undefined, color: undefined,
@@ -4288,13 +4522,7 @@ function LabSheetsWorkspaceInner() {
                 onRedo={handleRedo}
                 onToggleFormatPainter={() => {
                     if (formatPainterStyle) setFormatPainterStyle(null);
-                    else {
-                        const c = activeSheet?.cells?.[selectedCell] || {};
-                        setFormatPainterStyle({
-                            bold: c.bold, italic: c.italic, underline: c.underline, strike: c.strike,
-                            bg: c.bg, color: c.color, fontSize: c.fontSize, align: c.align, numFormat: c.numFormat
-                        });
-                    }
+                    else setFormatPainterStyle(extractCellFormat(activeSheet?.cells?.[selectedCell] || {}));
                 }}
                 onClearFormatting={() => applyCellStyleToSelection({
                     bold: false, italic: false, underline: false, strike: false, bg: undefined, color: undefined,

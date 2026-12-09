@@ -469,6 +469,32 @@ export default function ChartInspectorDrawer({
                                         </>
                                     )}
                                 </div>
+                                {chartConfig.showDataLabels && (chartConfig.type === 'bar' || chartConfig.type === 'column') && (
+                                    <div className="mt-2">
+                                        <label className="block text-[10px] font-semibold opacity-75 mb-1">Data Label Position</label>
+                                        <div className="grid grid-cols-3 gap-1">
+                                            {[
+                                                { id: 'outside', label: 'Outside' },
+                                                { id: 'insideTop', label: 'Inside Top' },
+                                                { id: 'insideBottom', label: 'Inside Bottom' }
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    disabled={isReadOnlyExisting}
+                                                    onClick={() => updateConfigField({ dataLabelPosition: opt.id })}
+                                                    className={`py-1 rounded-md text-[10px] font-semibold border transition ${
+                                                        (chartConfig.dataLabelPosition || 'outside') === opt.id
+                                                            ? 'bg-emerald-600 text-white border-emerald-500'
+                                                            : isDark ? 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500' : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-slate-400'
+                                                    }`}
+                                                >
+                                                    {opt.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             {/* Series Mode Options (Stacking, Curves, Markers, Bounds) */}

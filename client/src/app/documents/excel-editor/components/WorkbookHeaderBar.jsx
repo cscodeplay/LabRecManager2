@@ -4,7 +4,8 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
     Sparkles, Save, Download, Share2, MessageSquare, Clock,
     Database, BarChart2, Copy, Globe, Lock,
-    Sun, Moon, ChevronDown, Printer, FileSpreadsheet, FileText, Search
+    Sun, Moon, ChevronDown, Printer, FileSpreadsheet, FileText, Search,
+    Camera, Check, Cloud
 } from 'lucide-react';
 import { FluentExcelDocIcon } from '@/components/FluentAppIcons';
 import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
@@ -58,21 +59,31 @@ export default function WorkbookHeaderBar({
     onSave,
     onExportXlsx,
     onExportCsv,
-    onOpenPrintPreview
+    onOpenPrintPreview,
+    onCaptureSheetScreenshot,
+    screenshotBusy = false
 }) {
     const [exportMenuOpen, setExportMenuOpen] = useState(false);
+    const [shotMenuOpen, setShotMenuOpen] = useState(false);
+    const [shotScope, setShotScope] = useState('selected');
+    const [shotAutoSaveCloud, setShotAutoSaveCloud] = useState(true);
+    const [shotCopied, setShotCopied] = useState(false);
     const exportRef = useRef(null);
+    const shotRef = useRef(null);
 
     useEffect(() => {
-        if (!exportMenuOpen) return undefined;
+        if (!exportMenuOpen && !shotMenuOpen) return undefined;
         const onDocDown = (e) => {
-            if (exportRef.current && !exportRef.current.contains(e.target)) {
+            if (exportMenuOpen && exportRef.current && !exportRef.current.contains(e.target)) {
                 setExportMenuOpen(false);
+            }
+            if (shotMenuOpen && shotRef.current && !shotRef.current.contains(e.target)) {
+                setShotMenuOpen(false);
             }
         };
         document.addEventListener('mousedown', onDocDown);
         return () => document.removeEventListener('mousedown', onDocDown);
-    }, [exportMenuOpen]);
+    }, [exportMenuOpen, shotMenuOpen]);
 
     return (
         <header
@@ -298,6 +309,111 @@ export default function WorkbookHeaderBar({
                         <Sparkles size={13} />
                         <span className="hidden lg:inline">OfficeIntel</span>
                     </button>
+                )}
+
+                {/* Sheet Screenshot Capture (Selected / Active / All Sheets + Office Cloud Auto-Save + Icon Copy/Download) */}
+                {onCaptureSheetScreenshot && (
+                    <div className="relative" ref={shotRef}>
+                        <button
+                            type="button"
+                            aria-expanded={shotMenuOpen}
+                            disabled={screenshotBusy}
+                            onClick={() => setShotMenuOpen((v) => !v)}
+                            className={`p-1.5 rounded-lg border transition ${
+                                shotMenuOpen
+                                    ? 'bg-emerald-600 text-white border-emerald-500'
+                                    : isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                            } ${screenshotBusy ? 'opacity-50 cursor-wait' : ''}`}
+                            title="Capture Sheet Screenshot"
+                            aria-label="Capture Sheet Screenshot"
+                        >
+                            <Camera size={14} />
+                        </button>
+                        {shotMenuOpen && (
+                            <div
+                                className={`absolute right-0 top-full mt-1 w-60 rounded-xl border shadow-2xl z-50 p-2.5 text-xs space-y-2.5 ${
+                                    isDark ? 'bg-slate-900 border-slate-700 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                                }`}
+                            >
+                                <div className="text-[10px] font-bold uppercase tracking-wider opacity-60">Sheet Screenshot</div>
+                                <div className="grid grid-cols-3 gap-1">
+                                    {[
+                                        { id: 'selected', label: 'Selected' },
+                                        { id: 'active', label: 'Active' },
+                                        { id: 'all', label: 'All Sheets' }
+                                    ].map((opt) => (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() => setShotScope(opt.id)}
+                                            className={`py-1 px-1.5 rounded-md text-[10px] font-semibold border transition ${
+                                                shotScope === opt.id
+                                                    ? 'bg-emerald-600 text-white border-emerald-500'
+                                                    : isDark ? 'bg-slate-950 border-slate-700 text-slate-300' : 'bg-slate-50 border-slate-300 text-slate-700'
+                                            }`}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    ))}
+                                </div>
+                                <label className="flex items-center gap-2 text-[11px] cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={shotAutoSaveCloud}
+                                        onChange={(e) => setShotAutoSaveCloud(e.target.checked)}
+                                        className="rounded accent-emerald-600"
+                                    />
+                                    <Cloud size={12} className="text-sky-500 shrink-0" />
+                                    <span>Auto-save to Office Cloud</span>
+                                </label>
+                                <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                                    <button
+                                        type="button"
+                                        disabled={screenshotBusy}
+                                        onClick={async () => {
+                                            const ok = await onCaptureSheetScreenshot({
+                                                scope: shotScope,
+                                                action: 'copy',
+                                                autoSaveCloud: shotAutoSaveCloud
+                                            });
+                                            if (ok) {
+                                                setShotCopied(true);
+                                                setTimeout(() => setShotCopied(false), 1800);
+                                            }
+                                        }}
+                                        title="Copy screenshot to clipboard"
+                                        aria-label="Copy screenshot"
+                                        className={`p-1.5 rounded-lg border transition ${
+                                            shotCopied
+                                                ? 'bg-emerald-600 text-white border-emerald-500'
+                                                : isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700' : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        {shotCopied ? <Check size={14} /> : <Copy size={14} />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={screenshotBusy}
+                                        onClick={async () => {
+                                            await onCaptureSheetScreenshot({
+                                                scope: shotScope,
+                                                action: 'download',
+                                                autoSaveCloud: shotAutoSaveCloud
+                                            });
+                                            setShotMenuOpen(false);
+                                        }}
+                                        title="Download PNG"
+                                        aria-label="Download screenshot"
+                                        className={`p-1.5 rounded-lg border transition ${
+                                            isDark ? 'border-slate-700 bg-slate-800 hover:bg-slate-700' : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        <Download size={14} />
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
                 )}
 
                 {/* Unified Export / Print Dropdown */}

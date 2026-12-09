@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, ChevronDown, Lock } from 'lucide-react';
-import { formatCellDisplayValue } from '../utils/sheetHelpers';
+import { formatCellDisplayValue, tokenizeFormulaParentheses } from '../utils/sheetHelpers';
 
 /**
  * Memoized single spreadsheet cell component.
@@ -54,6 +54,9 @@ const GridCell = React.memo(function GridCell({
     onOpenValidationDropdown
 }) {
     const localInputRef = useRef(null);
+    const [inlineCaret, setInlineCaret] = useState(0);
+    const [inlineScrollTop, setInlineScrollTop] = useState(0);
+    const [inlineScrollLeft, setInlineScrollLeft] = useState(0);
 
     useEffect(() => {
         if (isEditing && localInputRef.current) {
@@ -62,6 +65,7 @@ const GridCell = React.memo(function GridCell({
             const len = localInputRef.current.value?.length || 0;
             try {
                 localInputRef.current.setSelectionRange(len, len);
+                setInlineCaret(len);
                 onEditCaretChange?.(len);
             } catch {}
         }
@@ -241,37 +245,101 @@ const GridCell = React.memo(function GridCell({
                 />
             )}
 
-            {isEditing ? (
-                <textarea
-                    ref={localInputRef}
-                    rows={Math.max(1, Math.min(6, String(editDraftValue || '').split('\n').length))}
-                    value={editDraftValue}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                        onEditDraftChange(e.target.value, e.target.selectionStart);
-                        onEditCaretChange?.(e.target.selectionStart);
-                    }}
-                    onClick={(e) => onEditCaretChange?.(e.currentTarget.selectionStart)}
-                    onKeyUp={(e) => onEditCaretChange?.(e.currentTarget.selectionStart)}
-                    onKeyDown={(e) => onInlineInputKeyDown?.(e)}
-                    style={{
-                        minWidth: '100%',
-                        width: `${Math.max(
-                            widthPx,
-                            Math.min(
-                                460,
-                                Math.max(...String(editDraftValue || '').split('\n').map((l) => l.length), 8) * 8 + 24
-                            )
-                        )}px`,
-                        minHeight: `${heightPx}px`,
-                        height: `${Math.max(heightPx, Math.min(160, String(editDraftValue || '').split('\n').length * 18 + 10))}px`,
-                        fontFamily: cellData?.fontFamily || undefined
-                    }}
-                    className={`absolute left-0 top-0 px-1.5 py-1 text-xs ${cellData?.fontFamily ? '' : 'font-mono'} leading-[1.35] resize-none overflow-y-auto focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
-                        isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
-                    }`}
-                />
-            ) : fillPreviewVal !== undefined && fillPreviewVal !== '' ? (
+            {isEditing ? (() => {
+                const draftStr = String(editDraftValue || '');
+                const lines = draftStr.split('\n');
+                const boxW = Math.max(
+                    widthPx,
+                    Math.min(460, Math.max(...lines.map((l) => l.length), 8) * 8 + 24)
+                );
+                const boxH = Math.max(heightPx, Math.min(160, lines.length * 18 + 10));
+                const parenInfo = draftStr.startsWith('=')
+                    ? tokenizeFormulaParentheses(draftStr, inlineCaret)
+                    : null;
+                const showParenOverlay = Boolean(parenInfo?.hasParens);
+                return (
+                    <>
+                        {showParenOverlay && (
+                            <div
+                                aria-hidden="true"
+                                style={{
+                                    minWidth: '100%',
+                                    width: `${boxW}px`,
+                                    minHeight: `${heightPx}px`,
+                                    height: `${boxH}px`,
+                                    fontFamily: cellData?.fontFamily || undefined
+                                }}
+                                className={`pointer-events-none absolute left-0 top-0 px-1.5 py-1 text-xs ${
+                                    cellData?.fontFamily ? '' : 'font-mono'
+                                } leading-[1.35] overflow-hidden whitespace-pre-wrap break-words z-[39] rounded-2xs ${
+                                    isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
+                                }`}
+                            >
+                                <div style={{ transform: `translate(-${inlineScrollLeft}px, -${inlineScrollTop}px)` }}>
+                                    {parenInfo.tokens.map((tok, idx) => {
+                                        if (tok.type === 'text') return <span key={idx}>{tok.text}</span>;
+                                        return (
+                                            <span
+                                                key={idx}
+                                                style={{
+                                                    color: tok.color,
+                                                    backgroundColor: tok.isActive ? tok.bg : 'transparent',
+                                                    boxShadow: tok.isActive ? `0 0 0 1px ${tok.color}` : 'none',
+                                                    borderRadius: '3px',
+                                                    fontWeight: 700
+                                                }}
+                                            >
+                                                {tok.text}
+                                            </span>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        )}
+                        <textarea
+                            ref={localInputRef}
+                            rows={Math.max(1, Math.min(6, lines.length))}
+                            value={editDraftValue}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onScroll={(e) => {
+                                setInlineScrollTop(e.currentTarget.scrollTop);
+                                setInlineScrollLeft(e.currentTarget.scrollLeft);
+                            }}
+                            onSelect={(e) => {
+                                setInlineCaret(e.currentTarget.selectionStart);
+                                onEditCaretChange?.(e.currentTarget.selectionStart);
+                            }}
+                            onChange={(e) => {
+                                setInlineCaret(e.target.selectionStart);
+                                onEditDraftChange(e.target.value, e.target.selectionStart);
+                                onEditCaretChange?.(e.target.selectionStart);
+                            }}
+                            onClick={(e) => {
+                                setInlineCaret(e.currentTarget.selectionStart);
+                                onEditCaretChange?.(e.currentTarget.selectionStart);
+                            }}
+                            onKeyUp={(e) => {
+                                setInlineCaret(e.currentTarget.selectionStart);
+                                onEditCaretChange?.(e.currentTarget.selectionStart);
+                            }}
+                            onKeyDown={(e) => onInlineInputKeyDown?.(e)}
+                            style={{
+                                minWidth: '100%',
+                                width: `${boxW}px`,
+                                minHeight: `${heightPx}px`,
+                                height: `${boxH}px`,
+                                fontFamily: cellData?.fontFamily || undefined,
+                                ...(showParenOverlay ? { WebkitTextFillColor: 'transparent' } : {})
+                            }}
+                            className={`absolute left-0 top-0 px-1.5 py-1 text-xs ${cellData?.fontFamily ? '' : 'font-mono'} leading-[1.35] resize-none overflow-y-auto focus:outline-none ring-2 ring-emerald-500 shadow-lg z-40 rounded-2xs ${
+                                showParenOverlay
+                                    ? 'bg-transparent text-transparent caret-emerald-500 selection:bg-emerald-500/25'
+                                    : isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
+                            }`}
+                        />
+                    </>
+                );
+            })() : fillPreviewVal !== undefined && fillPreviewVal !== '' ? (
                 <div className={`w-full h-full px-1.5 py-0.5 flex ${vFlex} ${hJustify}`}>
                     <span className="truncate w-full italic font-medium text-emerald-600 dark:text-emerald-400 opacity-85">
                         {fillPreviewVal}

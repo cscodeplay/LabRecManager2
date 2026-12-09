@@ -258,11 +258,16 @@ export default function ThreeDChartSvg({
                                             points={`${x0 + bw},${y} ${x0 + bw + hDx},${y + hDy} ${x0 + bw + hDx},${y + barH - 1.5 + hDy} ${x0 + bw},${y + barH - 1.5}`}
                                             fill={adjustHexBrightness(fillColor, -0.22)}
                                         />
-                                        {showDataLabels && (!isStacked || sIdx === numKeys.length - 1) && (
-                                            <text x={x0 + bw + hDx + 4} y={y + (barH - 1.5) / 2 + 3} fill={labelColor} fontSize="8.5" fontWeight="600">
-                                                {formatTick(v)}
-                                            </text>
-                                        )}
+                                        {showDataLabels && (!isStacked || sIdx === numKeys.length - 1) && (() => {
+                                            const lp = chart?.dataLabelPosition || 'outside';
+                                            const textX = lp === 'insideBottom' ? x0 + 6 : lp === 'insideTop' ? Math.max(x0 + 6, x0 + bw - 6) : x0 + bw + hDx + 4;
+                                            const anchor = lp === 'insideTop' ? 'end' : 'start';
+                                            return (
+                                                <text x={textX} y={y + (barH - 1.5) / 2 + 3} textAnchor={anchor} fill={lp === 'outside' ? labelColor : '#ffffff'} fontSize="8.5" fontWeight="600">
+                                                    {formatTick(v)}
+                                                </text>
+                                            );
+                                        })()}
                                     </g>
                                 );
                             })}
@@ -406,11 +411,19 @@ export default function ThreeDChartSvg({
                                             points={`${x + bw},${yTop} ${x + bw + dx},${yTop + dy} ${x + bw + dx},${yTop + bh + dy} ${x + bw},${yTop + bh}`}
                                             fill={adjustHexBrightness(fillColor, -0.24)}
                                         />
-                                        {showDataLabels && (!isStacked || sIdx === numKeys.length - 1) && (
-                                            <text x={x + bw / 2 + dx / 2} y={yTop + dy - 4} textAnchor="middle" fill={labelColor} fontSize="8.5" fontWeight="700">
-                                                {formatTick(isStacked ? stackBase : v)}
-                                            </text>
-                                        )}
+                                        {showDataLabels && (!isStacked || sIdx === numKeys.length - 1) && (() => {
+                                            const lp = chart?.dataLabelPosition || 'outside';
+                                            const textY = lp === 'insideBottom'
+                                                ? yTop + bh - 5
+                                                : lp === 'insideTop'
+                                                    ? yTop + 12
+                                                    : yTop + dy - 4;
+                                            return (
+                                                <text x={x + bw / 2 + dx / 2} y={textY} textAnchor="middle" fill={lp === 'outside' ? labelColor : '#ffffff'} fontSize="8.5" fontWeight="700">
+                                                    {formatTick(isStacked ? stackBase : v)}
+                                                </text>
+                                            );
+                                        })()}
                                     </g>
                                 );
                             })}

@@ -181,6 +181,15 @@ export default function FloatingCellToolbar({
                                 className="w-4 h-4 rounded border border-slate-300 dark:border-slate-600 hover:scale-110 transition"
                             />
                         ))}
+                        <input
+                            type="color"
+                            aria-label="Custom fill color"
+                            value={cellData?.bg || '#fef3c7'}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onChange={(e) => onApplyLiveStyle({ bg: e.target.value })}
+                            className="w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent"
+                            title="Full color palette"
+                        />
                         <button
                             type="button"
                             onMouseDown={keepFocus(() => { onApplyLiveStyle({ bg: undefined }); setOpenSub(null); })}

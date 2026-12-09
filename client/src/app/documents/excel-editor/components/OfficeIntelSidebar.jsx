@@ -23,6 +23,7 @@ import {
     Square,
     SquarePen,
     BookOpen,
+    Info,
     Wand2,
     Undo2,
     Search,
@@ -563,15 +564,15 @@ export default function OfficeIntelSidebar({
                     <button
                         type="button"
                         onClick={() => setShowCommandsDrawer((v) => !v)}
-                        title="Browse All Supported Commands"
-                        aria-label="Supported Commands Reference"
+                        title="OfficeIntel Help, Templates & Supported Commands"
+                        aria-label="OfficeIntel Help"
                         className={`p-1.5 rounded-lg transition ${
                             showCommandsDrawer
                                 ? 'bg-cyan-600 text-white'
                                 : isDark ? 'hover:bg-slate-800 text-slate-400 hover:text-white' : 'hover:bg-slate-200 text-slate-500 hover:text-slate-900'
                         }`}
                     >
-                        <BookOpen size={14} />
+                        <Info size={14} />
                     </button>
                     <button
                         type="button"
@@ -598,82 +599,12 @@ export default function OfficeIntelSidebar({
                 </div>
             </div>
 
-            {/* Unified Mode Toggle + Sheet Structure Badge */}
-            <div className={`px-3 py-2 border-b space-y-2 ${
-                isDark ? 'border-slate-800/70 bg-slate-900/30' : 'border-slate-200 bg-slate-50/50'
-            }`}>
-                <div className={`grid grid-cols-2 p-0.5 rounded-lg border text-[11px] font-semibold ${
-                    isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-100 border-slate-200'
-                }`}>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowCommandsDrawer(false);
-                            setMode('quick');
-                            inputRef.current?.focus();
-                        }}
-                        className={`py-1 px-2 rounded-md flex items-center justify-center gap-1.5 transition ${
-                            mode === 'quick'
-                                ? 'bg-cyan-600 text-white shadow-xs'
-                                : isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                    >
-                        <Zap size={12} />
-                        <span>Quick Command</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setShowCommandsDrawer(false);
-                            setMode('chat');
-                        }}
-                        className={`py-1 px-2 rounded-md flex items-center justify-center gap-1.5 transition ${
-                            mode === 'chat'
-                                ? 'bg-cyan-600 text-white shadow-xs'
-                                : isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                    >
-                        <MessageSquare size={12} />
-                        <span>Analyst &amp; Commands</span>
-                    </button>
-                </div>
-
-                <div className={`px-2 py-1.5 rounded-lg border text-[10px] flex flex-wrap items-center gap-x-2.5 gap-y-1 ${
-                    isDark ? 'bg-slate-900/80 border-slate-800 text-slate-300' : 'bg-white border-slate-200 text-slate-600'
-                }`}>
-                    <span className="font-mono font-bold text-cyan-400">{sheetContext?.activeSheet || 'Sheet1'}!{activeCell}</span>
-                    {structure?.lastInputRow ? (
-                        <>
-                            <span>
-                                Inputs: R{structure.inputStartRow}–R{structure.lastInputRow}
-                                {structure.inputColLetters?.length ? ` (${structure.inputColLetters.join(', ')})` : ''}
-                            </span>
-                            {(structure.summaryRowNumbers?.length > 0 || structure.summaryColLetters?.length > 0) && (
-                                <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-                                    <ShieldCheck size={11} />
-                                    Excludes{' '}
-                                    {[
-                                        structure.summaryRowNumbers?.length ? `R${structure.summaryRowNumbers.join(',R')}` : '',
-                                        structure.summaryColLetters?.length ? `Col ${structure.summaryColLetters.join(',')}` : ''
-                                    ].filter(Boolean).join(' & ')}
-                                </span>
-                            )}
-                            <span className="opacity-75">
-                                Next: Col {structure.firstEmptyAfterInputColLetter || structure.nextHorizontalColLetter} / Row {structure.nextVerticalRow}
-                            </span>
-                        </>
-                    ) : (
-                        <span className="opacity-75">Empty sheet — asks for data create raw data only</span>
-                    )}
-                </div>
-            </div>
-
-            {/* Searchable Supported Commands Directory Overlay */}
+            {/* Searchable OfficeIntel Help, Templates & Supported Commands Overlay */}
             {showCommandsDrawer ? (
                 <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
                     <div className="flex items-center justify-between">
                         <span className="font-bold text-cyan-400 flex items-center gap-1.5">
-                            <BookOpen size={13} /> Supported OfficeIntel Commands
+                            <Info size={13} /> OfficeIntel Help &amp; Templates
                         </span>
                         <button
                             type="button"
@@ -682,6 +613,64 @@ export default function OfficeIntelSidebar({
                         >
                             Back to Chat
                         </button>
+                    </div>
+
+                    {/* Active Sheet Context */}
+                    <div className={`px-2.5 py-2 rounded-xl border text-[10px] flex flex-wrap items-center gap-x-2.5 gap-y-1 ${
+                        isDark ? 'bg-slate-900/80 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'
+                    }`}>
+                        <span className="font-mono font-bold text-cyan-400">{sheetContext?.activeSheet || 'Sheet1'}!{activeCell}</span>
+                        {structure?.lastInputRow ? (
+                            <>
+                                <span>
+                                    Inputs: R{structure.inputStartRow}–R{structure.lastInputRow}
+                                    {structure.inputColLetters?.length ? ` (${structure.inputColLetters.join(', ')})` : ''}
+                                </span>
+                                {(structure.summaryRowNumbers?.length > 0 || structure.summaryColLetters?.length > 0) && (
+                                    <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+                                        <ShieldCheck size={11} />
+                                        Excludes{' '}
+                                        {[
+                                            structure.summaryRowNumbers?.length ? `R${structure.summaryRowNumbers.join(',R')}` : '',
+                                            structure.summaryColLetters?.length ? `Col ${structure.summaryColLetters.join(',')}` : ''
+                                        ].filter(Boolean).join(' & ')}
+                                    </span>
+                                )}
+                                <span className="opacity-75">
+                                    Next: Col {structure.firstEmptyAfterInputColLetter || structure.nextHorizontalColLetter} / Row {structure.nextVerticalRow}
+                                </span>
+                            </>
+                        ) : (
+                            <span className="opacity-75">Empty sheet — asks for data create raw data only</span>
+                        )}
+                    </div>
+
+                    {/* Quick Prompt Templates */}
+                    <div className="space-y-1.5">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Quick Prompt Templates
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                            {QUICK_PROMPT_CHIPS.map((chip) => (
+                                <button
+                                    key={chip.label}
+                                    type="button"
+                                    onClick={() => {
+                                        setPrompt(chip.prompt);
+                                        setShowCommandsDrawer(false);
+                                        requestAnimationFrame(() => inputRef.current?.focus());
+                                    }}
+                                    className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[10px] font-semibold transition text-left ${
+                                        isDark
+                                            ? 'bg-slate-900 border-slate-800 hover:border-cyan-500/60 text-slate-200'
+                                            : 'bg-slate-50 border-slate-200 hover:border-cyan-500 text-slate-700'
+                                    }`}
+                                >
+                                    {chip.icon}
+                                    <span className="truncate">{chip.label}</span>
+                                </button>
+                            ))}
+                        </div>
                     </div>
                     <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
                         isDark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'
@@ -909,59 +898,37 @@ export default function OfficeIntelSidebar({
                 </div>
             )}
 
-            {/* Quick Action Suggestion Chips */}
-            <div className={`p-2.5 border-t space-y-1.5 ${
-                isDark ? 'border-slate-800/80 bg-slate-900/40' : 'border-slate-200 bg-slate-50/60'
-            }`}>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">Quick Prompts</span>
-                <div className="grid grid-cols-2 gap-1.5">
-                    {QUICK_PROMPT_CHIPS.map((chip, idx) => (
-                        <button
-                            key={idx}
-                            type="button"
-                            onClick={() => runPromptRequest(chip.prompt)}
-                            disabled={isLoading}
-                            className={`p-1.5 rounded-lg border text-left flex items-center gap-1.5 text-[11px] font-medium transition ${
-                                isDark
-                                    ? 'bg-slate-900/90 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-white'
-                                    : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900'
-                            }`}
-                        >
-                            {chip.icon}
-                            <span className="truncate">{chip.label}</span>
-                        </button>
-                    ))}
-                </div>
-            </div>
-
-            {/* Input Bar */}
+            {/* Multiline Input Bar */}
             <form
                 onSubmit={(e) => {
                     e.preventDefault();
                     runPromptRequest(prompt);
                 }}
-                className={`p-3 border-t flex items-center gap-2 ${
+                className={`p-3 border-t flex items-end gap-2 ${
                     isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-white'
                 }`}
             >
-                <input
+                <textarea
                     ref={inputRef}
-                    type="text"
+                    rows={3}
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     onKeyDown={(e) => {
                         if (e.key === 'Escape') {
                             e.preventDefault();
                             onClose?.();
+                            return;
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            if (prompt.trim() && !isLoading) {
+                                runPromptRequest(prompt);
+                            }
                         }
                     }}
-                    placeholder={
-                        mode === 'quick'
-                            ? `Command for ${activeCell} (Ctrl/Cmd+K)...`
-                            : 'Ask OfficeIntel (new sheet, data, format, sort, 3D chart...)'
-                    }
+                    placeholder={`Ask OfficeIntel for ${activeCell} (Enter to send, Shift+Enter for newline)...`}
                     disabled={isLoading}
-                    className={`flex-1 px-3 py-2 rounded-xl text-xs border outline-none transition ${
+                    className={`flex-1 min-h-[68px] max-h-[180px] resize-y px-3 py-2 rounded-xl text-xs leading-relaxed border outline-none transition ${
                         isDark
                             ? 'bg-slate-900 border-slate-800 text-white focus:border-cyan-500 placeholder-slate-500'
                             : 'bg-slate-50 border-slate-300 text-slate-900 focus:border-cyan-600 placeholder-slate-400'
@@ -971,7 +938,7 @@ export default function OfficeIntelSidebar({
                     <button
                         type="button"
                         onClick={handleStopGeneration}
-                        className="p-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold transition flex items-center justify-center shadow-md"
+                        className="p-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold transition flex items-center justify-center shadow-md shrink-0"
                         title="Stop request"
                         aria-label="Stop OfficeIntel request"
                     >
@@ -981,7 +948,7 @@ export default function OfficeIntelSidebar({
                     <button
                         type="submit"
                         disabled={!prompt.trim()}
-                        className={`p-2 rounded-xl text-white font-bold transition flex items-center justify-center ${
+                        className={`p-2.5 rounded-xl text-white font-bold transition flex items-center justify-center shrink-0 ${
                             !prompt.trim()
                                 ? 'bg-slate-700/50 opacity-40 cursor-not-allowed'
                                 : 'bg-cyan-600 hover:bg-cyan-500 shadow-md shadow-cyan-600/20'
