@@ -28,6 +28,12 @@ export const FORMULA_SUGGESTIONS = [
     { name: 'STDEV.P', syntax: '=STDEV.P(number1, [number2], ...)', desc: 'Calculates population standard deviation' },
     { name: 'VAR.S', syntax: '=VAR.S(number1, [number2], ...)', desc: 'Estimates sample variance' },
     { name: 'VAR.P', syntax: '=VAR.P(number1, [number2], ...)', desc: 'Calculates population variance' },
+    { name: 'RANK', syntax: '=RANK(number, ref, [order])', desc: 'Returns the rank of a number in a list of numbers (0=descending, 1=ascending)' },
+    { name: 'RANK.EQ', syntax: '=RANK.EQ(number, ref, [order])', desc: 'Returns the rank of a number in a list of numbers' },
+    { name: 'RANK.AVG', syntax: '=RANK.AVG(number, ref, [order])', desc: 'Returns the average rank when multiple values tie' },
+    { name: 'PERCENTRANK.INC', syntax: '=PERCENTRANK.INC(array, x, [significance])', desc: 'Returns the inclusive percentile rank (0 to 1) of a value in a dataset' },
+    { name: 'PERCENTRANK.EXC', syntax: '=PERCENTRANK.EXC(array, x, [significance])', desc: 'Returns the exclusive percentile rank (0 to 1) of a value in a dataset' },
+    { name: 'PERCENTRANK', syntax: '=PERCENTRANK(array, x, [significance])', desc: 'Returns the percentile rank of a value in a dataset' },
     { name: 'ROUND', syntax: '=ROUND(number, num_digits)', desc: 'Rounds a number to a specified number of digits' },
     { name: 'ROUNDUP', syntax: '=ROUNDUP(number, num_digits)', desc: 'Rounds a number up, away from zero' },
     { name: 'ROUNDDOWN', syntax: '=ROUNDDOWN(number, num_digits)', desc: 'Rounds a number down, toward zero' },
@@ -48,6 +54,7 @@ export const FORMULA_SUGGESTIONS = [
     { name: 'INDEX', syntax: '=INDEX(range, row_num, [col_num])', desc: 'Returns the value of a cell within a range by coordinate' },
     { name: 'MATCH', syntax: '=MATCH(lookup_val, lookup_array, [match_type])', desc: 'Returns the relative position of an item in a range' },
     { name: 'CONCATENATE', syntax: '=CONCATENATE(text1, [text2], ...)', desc: 'Joins several text strings into one text string' },
+    { name: 'CONCAT', syntax: '=CONCAT(text1, [text2], ...)', desc: 'Joins text strings or ranges into one text string' },
     { name: 'TEXT', syntax: '=TEXT(value, format_text)', desc: 'Formats a number and converts it to text' },
     { name: 'LEFT', syntax: '=LEFT(text, [num_chars])', desc: 'Returns leftmost characters from text string' },
     { name: 'RIGHT', syntax: '=RIGHT(text, [num_chars])', desc: 'Returns rightmost characters from text string' },
@@ -2577,10 +2584,16 @@ export function buildChartDataFromCells(
         const n = Number(String(raw).replace(/[$,%\s,]/g, ''));
         return !isNaN(n) && String(raw).trim() !== '';
     };
-    const toNum = (raw) => {
+    const toNum = (raw, cell = null) => {
         if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') return NaN;
-        const cleaned = String(raw).replace(/[$,%\s]/g, '').replace(/,/g, '');
-        return cleaned === '' ? NaN : Number(cleaned);
+        const cleaned = String(raw).replace(/[$,₹€£%\s]/g, '').replace(/,/g, '');
+        if (cleaned === '') return NaN;
+        const n = Number(cleaned);
+        if (isNaN(n)) return NaN;
+        if (cell && typeof cell.decimals === 'number' && cell.decimals >= 0 && cell.decimals <= 8) {
+            return Number(n.toFixed(cell.decimals));
+        }
+        return Math.round(n * 1e9) / 1e9;
     };
 
     // Determine header row presence
@@ -2652,7 +2665,8 @@ export function buildChartDataFromCells(
                 const seriesKey = String(
                     (hasLabelCol ? cells[`${colToLetter(minC)}${r}`]?.val : null) ?? `Row ${r}`
                 );
-                const n = toNum(cells[`${colToLetter(c)}${r}`]?.val);
+                const cellObj = cells[`${colToLetter(c)}${r}`];
+                const n = toNum(cellObj?.val, cellObj);
                 if (!isNaN(n)) {
                     entry[seriesKey] = n;
                     anyNum = true;
@@ -2683,7 +2697,8 @@ export function buildChartDataFromCells(
         for (let c = dataStartC; c <= maxC; c++) {
             const hdr = hasHeaderRow ? cells[`${colToLetter(c)}${minR}`]?.val : null;
             const keyName = String(hdr !== undefined && hdr !== null && hdr !== '' ? hdr : `Col ${colToLetter(c)}`);
-            const n = toNum(cells[`${colToLetter(c)}${r}`]?.val);
+            const cellObj = cells[`${colToLetter(c)}${r}`];
+            const n = toNum(cellObj?.val, cellObj);
             if (!isNaN(n)) {
                 entry[keyName] = n;
                 anyNum = true;

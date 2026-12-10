@@ -223,33 +223,6 @@ export const EXCEL_FUNCTIONS = {
         const factor = Math.pow(10, sig);
         return Math.trunc(rank * factor) / factor;
     },
-    RANK: (numberArg, refArg, orderArg = 0) => {
-        const x = parseFloat(numberArg);
-        if (isNaN(x)) return '#VALUE!';
-        const nums = (Array.isArray(refArg) ? refArg.flat(Infinity) : [refArg])
-            .map(v => parseFloat(v))
-            .filter(n => !isNaN(n));
-        if (!nums.length) return '#N/A';
-        const asc = Number(orderArg) !== 0;
-        const sorted = [...nums].sort((a, b) => (asc ? a - b : b - a));
-        const idx = sorted.indexOf(x);
-        return idx === -1 ? '#N/A' : idx + 1;
-    },
-    'RANK.EQ': (numberArg, refArg, orderArg = 0) => EXCEL_FUNCTIONS.RANK(numberArg, refArg, orderArg),
-    'RANK.AVG': (numberArg, refArg, orderArg = 0) => {
-        const x = parseFloat(numberArg);
-        if (isNaN(x)) return '#VALUE!';
-        const nums = (Array.isArray(refArg) ? refArg.flat(Infinity) : [refArg])
-            .map(v => parseFloat(v))
-            .filter(n => !isNaN(n));
-        if (!nums.length) return '#N/A';
-        const asc = Number(orderArg) !== 0;
-        const sorted = [...nums].sort((a, b) => (asc ? a - b : b - a));
-        const first = sorted.indexOf(x);
-        if (first === -1) return '#N/A';
-        const last = sorted.lastIndexOf(x);
-        return ((first + 1) + (last + 1)) / 2;
-    },
     PERCENTRANK: (arrayArg, xArg, significance = 3) => EXCEL_FUNCTIONS['PERCENTRANK.INC'](arrayArg, xArg, significance),
     'PERCENTRANK.EXC': (arrayArg, xArg, significance = 3) => {
         const nums = (Array.isArray(arrayArg) ? arrayArg.flat(Infinity) : [arrayArg])
@@ -508,6 +481,7 @@ export const EXCEL_FUNCTIONS = {
 
     // String
     CONCATENATE: (...args) => args.flat(Infinity).join(''),
+    CONCAT: (...args) => args.flat(Infinity).join(''),
     UPPER: (s) => String(s ?? '').toUpperCase(),
     LOWER: (s) => String(s ?? '').toLowerCase(),
     TRIM: (s) => String(s ?? '').trim(),

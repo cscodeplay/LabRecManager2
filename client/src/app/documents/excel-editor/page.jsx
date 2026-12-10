@@ -150,7 +150,7 @@ function LabSheetsWorkspaceInner() {
     const [tabs, setTabs] = useState(() => {
         if (typeof window !== 'undefined') {
             try {
-                const savedRaw = sessionStorage.getItem(TAB_STORAGE_KEY);
+                const savedRaw = sessionStorage.getItem(TAB_STORAGE_KEY) || localStorage.getItem(TAB_STORAGE_KEY);
                 if (savedRaw) {
                     const parsed = JSON.parse(savedRaw);
                     if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
@@ -169,7 +169,7 @@ function LabSheetsWorkspaceInner() {
     const [activeTabId, setActiveTabId] = useState(() => {
         if (typeof window !== 'undefined') {
             try {
-                const parsed = JSON.parse(sessionStorage.getItem(TAB_STORAGE_KEY) || '{}');
+                const parsed = JSON.parse(sessionStorage.getItem(TAB_STORAGE_KEY) || localStorage.getItem(TAB_STORAGE_KEY) || '{}');
                 if (parsed?.activeTabId && parsed.tabs?.some((t) => t.id === parsed.activeTabId)) {
                     return parsed.activeTabId;
                 }
@@ -200,7 +200,7 @@ function LabSheetsWorkspaceInner() {
     const canEdit = activeTab?.permission === 'edit';
     const canDownload = activeTab?.permission === 'edit' || activeTab?.permission === 'download';
 
-    // Persist tabs cleanly into sessionStorage
+    // Persist tabs cleanly into sessionStorage + localStorage so navigating from Cloud preserves open tabs
     useEffect(() => {
         if (typeof window === 'undefined') return;
         try {
@@ -209,10 +209,12 @@ function LabSheetsWorkspaceInner() {
                 undoStack: [],
                 redoStack: []
             }));
-            sessionStorage.setItem(TAB_STORAGE_KEY, JSON.stringify({
+            const payload = JSON.stringify({
                 activeTabId,
                 tabs: serializable
-            }));
+            });
+            sessionStorage.setItem(TAB_STORAGE_KEY, payload);
+            localStorage.setItem(TAB_STORAGE_KEY, payload);
         } catch {}
     }, [tabs, activeTabId]);
 
@@ -273,6 +275,7 @@ function LabSheetsWorkspaceInner() {
 
     // Drawers & Modals
     const [showWelcomeHub, setShowWelcomeHub] = useState(false);
+    const [showCloudOpenModal, setShowCloudOpenModal] = useState(false);
     const [showShareModal, setShowShareModal] = useState(false);
     const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
     const [showChartBuilder, setShowChartBuilder] = useState(false);
@@ -509,10 +512,16 @@ function LabSheetsWorkspaceInner() {
                 }
 
                 if (qDocId) {
-                    const res = await api.get(`/office/documents/${qDocId}`).catch(async () => {
-                        return api.get(`/office/documents/${qDocId}/download-parsed`);
-                    });
-                    if (res.data?.success && res.data.data) {
+                    let res = await api.get(`/office/documents/${qDocId}`).catch(() => null);
+                    const hasOfficeSheets = Boolean(
+                        res?.data?.success &&
+                        (res.data?.data?.current_content?.sheets?.length ||
+                            (typeof res.data?.data?.current_content === 'string' && res.data.data.current_content.includes('"sheets"')))
+                    );
+                    if (!hasOfficeSheets) {
+                        res = await api.get(`/office/documents/${qDocId}/download-parsed`).catch(() => res);
+                    }
+                    if (res?.data?.success && res.data.data) {
                         const d = res.data.data;
                         const rawContent = d.current_content ?? d.content ?? d;
                         const content = typeof rawContent === 'string'
@@ -531,7 +540,7 @@ function LabSheetsWorkspaceInner() {
                             freezeCols: Number(content.freezeCols ?? (content.freezeCol ? 1 : 0)),
                             headerFooter: content.headerFooter || null,
                             printSettings: content.printSettings || createDefaultPrintSettings('excel')
-                        });
+                        }, { replaceCurrentIfStarter: true });
                     }
                     return;
                 }
@@ -2409,10 +2418,16 @@ function LabSheetsWorkspaceInner() {
         if (!fileItem?.id) return;
         commitPendingEditIfAny();
         try {
-            const res = await api.get(`/office/documents/${fileItem.id}`).catch(async () => {
-                return api.get(`/office/documents/${fileItem.id}/download-parsed`);
-            });
-            if (res.data?.success && res.data.data) {
+            let res = await api.get(`/office/documents/${fileItem.id}`).catch(() => null);
+            const hasOfficeSheets = Boolean(
+                res?.data?.success &&
+                (res.data?.data?.current_content?.sheets?.length ||
+                    (typeof res.data?.data?.current_content === 'string' && res.data.data.current_content.includes('"sheets"')))
+            );
+            if (!hasOfficeSheets) {
+                res = await api.get(`/office/documents/${fileItem.id}/download-parsed`).catch(() => res);
+            }
+            if (res?.data?.success && res.data.data) {
                 const d = res.data.data;
                 const rawContent = d.current_content ?? d.content ?? d;
                 const content = typeof rawContent === 'string'
@@ -2430,7 +2445,7 @@ function LabSheetsWorkspaceInner() {
                     freezeRows: Number(content.freezeRows ?? (content.freezeHeader ? 1 : 0)),
                     freezeCols: Number(content.freezeCols ?? (content.freezeCol ? 1 : 0)),
                     headerFooter: content.headerFooter || null
-                });
+                }, { replaceCurrentIfStarter: true });
                 toast.success(`Opened "${d.title || fileItem.name}"`);
             }
         } catch {
@@ -4343,8 +4358,8 @@ function LabSheetsWorkspaceInner() {
                 }}
                 onOpenWelcomeHub={() => setShowWelcomeHub(true)}
                 onTriggerLocalUpload={() => localFileInputRef.current?.click()}
-                onOpenMediaFiles={() => setShowWelcomeHub(true)}
-                onOpenGoogleDrive={() => router.push('/documents?tab=drive')}
+                onOpenMediaFiles={() => setShowCloudOpenModal(true)}
+                onOpenGoogleDrive={() => setShowCloudOpenModal(true)}
                 onSave={() => saveActiveWorkbook()}
                 onRename={() => setOpenRenameSignal((n) => n + 1)}
                 onSaveAs={() => setShowSaveAsModal(true)}
@@ -5134,6 +5149,15 @@ function LabSheetsWorkspaceInner() {
                 isDark={isDark}
                 canEdit={canEdit}
                 activeSheet={activeSheet}
+                sheets={sheets}
+                showCloudOpenModal={showCloudOpenModal}
+                onCloseCloudOpenModal={() => setShowCloudOpenModal(false)}
+                onOpenCloudDoc={(item) => {
+                    setShowCloudOpenModal(false);
+                    handleOpenOfficeDoc(item);
+                }}
+                printSettings={activeTab?.printSettings}
+                onUpdatePrintSettings={(patch) => updateTab((t) => ({ printSettings: { ...(t.printSettings || createDefaultPrintSettings('excel')), ...patch }, isDirty: true }))}
                 rowCount={rowCount}
                 colCount={colCount}
                 title={activeTab?.title || 'Workbook'}

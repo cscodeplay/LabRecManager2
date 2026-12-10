@@ -241,7 +241,7 @@ export default function FormulaBar({
                                 <div
                                     aria-hidden="true"
                                     className={`pointer-events-none absolute inset-0 px-2.5 py-1 text-xs font-mono rounded-md border border-transparent overflow-hidden whitespace-pre flex items-center z-[1] ${
-                                        isDark ? 'text-slate-100' : 'text-slate-900'
+                                        isDark ? 'bg-slate-950 text-slate-100' : 'bg-white text-slate-900'
                                     }`}
                                 >
                                     <div style={{ transform: `translateX(-${scrollLeft}px)` }} className="whitespace-pre">
@@ -371,7 +371,7 @@ export default function FormulaBar({
                                         ? `${showParenOverlay ? '' : 'bg-slate-950 text-slate-100'} border-slate-700 placeholder:text-slate-600`
                                         : `${showParenOverlay ? '' : 'bg-white text-slate-900'} border-slate-300 placeholder:text-slate-400`
                                 }`}
-                                style={showParenOverlay ? { backgroundColor: isDark ? '#020617' : '#ffffff', WebkitTextFillColor: 'transparent' } : undefined}
+                                style={showParenOverlay ? { backgroundColor: 'transparent', WebkitTextFillColor: 'transparent' } : undefined}
                             />
                         </>
                     );

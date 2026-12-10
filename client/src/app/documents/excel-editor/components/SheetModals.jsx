@@ -134,7 +134,13 @@ export default function SheetModals({
     onCloseShortcuts,
     // Print Preview Modal
     showPrintPreview,
-    onClosePrintPreview
+    onClosePrintPreview,
+    printSettings,
+    onUpdatePrintSettings,
+    sheets = [],
+    showCloudOpenModal = false,
+    onCloseCloudOpenModal,
+    onOpenCloudDoc
 }) {
     const [condForm, setCondForm] = useState({
         condition: 'gt',
@@ -238,6 +244,47 @@ export default function SheetModals({
 
     const [resizePxDraft, setResizePxDraft] = useState('');
     const [showResizeBox, setShowResizeBox] = useState(false);
+
+    const [cloudDocsList, setCloudDocsList] = useState([]);
+    const [cloudDocsLoading, setCloudDocsLoading] = useState(false);
+    const [cloudDocsQuery, setCloudDocsQuery] = useState('');
+
+    useEffect(() => {
+        if (!showCloudOpenModal) return;
+        let cancelled = false;
+        setCloudDocsLoading(true);
+        Promise.all([
+            api.get('/office/documents?limit=40').catch(() => ({ data: { data: [] } })),
+            api.get('/documents?limit=50').catch(() => ({ data: { data: { documents: [] } } }))
+        ]).then(([offRes, docRes]) => {
+            if (cancelled) return;
+            const offList = Array.isArray(offRes.data?.data) ? offRes.data.data : [];
+            const rawDocs = Array.isArray(docRes.data?.data?.documents)
+                ? docRes.data.data.documents
+                : Array.isArray(docRes.data?.data) ? docRes.data.data : [];
+            const excelDocs = rawDocs.filter((d) => {
+                const name = String(d.name || d.fileName || '').toLowerCase();
+                return /\.(xlsx|xls|csv)$/i.test(name) || String(d.fileType || '').toLowerCase().includes('sheet');
+            }).map((d) => ({
+                id: d.id,
+                title: d.name || d.fileName || 'Spreadsheet',
+                updated_at: d.updatedAt || d.createdAt,
+                source: 'CloudVault'
+            }));
+            const officeExcels = offList
+                .filter((d) => String(d.doc_type || '').toLowerCase() === 'excel')
+                .map((d) => ({
+                    id: d.id,
+                    title: d.title || 'Workbook',
+                    updated_at: d.updated_at,
+                    source: 'Office Cloud'
+                }));
+            setCloudDocsList([...officeExcels, ...excelDocs]);
+        }).finally(() => {
+            if (!cancelled) setCloudDocsLoading(false);
+        });
+        return () => { cancelled = true; };
+    }, [showCloudOpenModal]);
 
     useEffect(() => {
         setShowResizeBox(false);
@@ -1142,85 +1189,236 @@ export default function SheetModals({
             )}
 
             {/* 15. Print Preview Modal */}
-            {showPrintPreview && activeSheet && (
-                <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onClosePrintPreview()}>
-                    <div className={`${cardCls} max-w-4xl max-h-[88vh] flex flex-col`}>
-                        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                            <span className="font-bold text-sm flex items-center gap-2"><Printer size={15} className="text-indigo-500" /> Print Preview — {title} ({activeSheet.name})</span>
-                            <div className="flex items-center gap-2">
-                                <button
-                                    type="button"
-                                    onClick={() => window.print()}
-                                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold flex items-center gap-1.5"
-                                >
-                                    <Printer size={13} /> Print / Save PDF
-                                </button>
-                                <button type="button" onClick={onClosePrintPreview}><X size={16} /></button>
-                            </div>
-                        </div>
-                        <div className="p-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-xs">
-                            <input
-                                type="text"
-                                placeholder="Header Left"
-                                value={headerFooter?.headerLeft || ''}
-                                onChange={(e) => setHeaderFooter?.((p) => ({ ...p, headerLeft: e.target.value }))}
-                                className={inputCls}
-                            />
-                            <input
-                                type="text"
-                                placeholder="Header Center"
-                                value={headerFooter?.headerCenter || ''}
-                                onChange={(e) => setHeaderFooter?.((p) => ({ ...p, headerCenter: e.target.value }))}
-                                className={inputCls}
-                            />
-                            <input
-                                type="text"
-                                placeholder="Footer Note"
-                                value={headerFooter?.footerLeft || ''}
-                                onChange={(e) => setHeaderFooter?.((p) => ({ ...p, footerLeft: e.target.value }))}
-                                className={inputCls}
-                            />
-                        </div>
-                        <div className="flex-1 overflow-auto p-6 bg-slate-200 dark:bg-slate-950">
-                            <div className="mx-auto bg-white text-slate-900 shadow-lg p-6 max-w-3xl overflow-auto">
-                                <div className="flex justify-between text-[10px] text-slate-500 pb-2 mb-3 border-b border-slate-300">
-                                    <span>{headerFooter?.headerLeft || title}</span>
-                                    <span>{headerFooter?.headerCenter || activeSheet.name}</span>
-                                    <span>{new Date().toLocaleDateString()}</span>
+            {/* 13. Print Preview & Integrated Print Settings */}
+            {showPrintPreview && activeSheet && (() => {
+                const ps = {
+                    orientation: printSettings?.orientation || 'landscape',
+                    paperSize: printSettings?.paperSize || 'A4',
+                    margins: printSettings?.margins || 'normal',
+                    scale: printSettings?.scale || '100',
+                    scope: printSettings?.scope || 'active',
+                    showGridlines: printSettings?.showGridlines !== false,
+                    showHeaders: Boolean(printSettings?.showHeaders)
+                };
+                const marginPad = ps.margins === 'narrow' ? '14px' : ps.margins === 'wide' ? '36px' : '24px';
+                const targetSheets = ps.scope === 'all' && sheets.length > 0 ? sheets : [activeSheet];
+
+                const selBounds = (() => {
+                    if (ps.scope !== 'selected' || !selectionRange?.start || !selectionRange?.end) return null;
+                    const a = parseCellCoord(selectionRange.start);
+                    const b = parseCellCoord(selectionRange.end);
+                    if (!a || !b) return null;
+                    return {
+                        minC: Math.min(a.col, b.col),
+                        maxC: Math.max(a.col, b.col),
+                        minR: Math.min(a.row, b.row),
+                        maxR: Math.max(a.row, b.row)
+                    };
+                })();
+
+                return (
+                    <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onClosePrintPreview()}>
+                        <style>{`
+                            @media print {
+                                body * { visibility: hidden !important; }
+                                .labsheets-print-area, .labsheets-print-area * { visibility: visible !important; }
+                                .labsheets-print-area { position: fixed !important; left: 0 !important; top: 0 !important; width: 100% !important; box-shadow: none !important; margin: 0 !important; }
+                                @page { size: ${ps.paperSize} ${ps.orientation}; margin: ${ps.margins === 'narrow' ? '8mm' : ps.margins === 'wide' ? '22mm' : '14mm'}; }
+                            }
+                        `}</style>
+                        <div className={`${cardCls} max-w-5xl max-h-[90vh] flex flex-col`}>
+                            <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                                <span className="font-bold text-sm flex items-center gap-2"><Printer size={15} className="text-indigo-500" /> Print Preview &amp; Page Setup — {title}</span>
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => window.print()}
+                                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center gap-1.5"
+                                    >
+                                        <Printer size={13} /> Print / Save PDF
+                                    </button>
+                                    <button type="button" onClick={onClosePrintPreview}><X size={16} /></button>
                                 </div>
-                                <table className="w-full border-collapse text-[11px]">
-                                    <tbody>
-                                        {Array.from({ length: Math.min(45, rowCount) }, (_, rIdx) => {
-                                            const r = rIdx + 1;
-                                            return (
-                                                <tr key={r}>
-                                                    {Array.from({ length: Math.min(12, colCount) }, (_, cIdx) => {
-                                                        const k = `${colToLetter(cIdx)}${r}`;
-                                                        const cell = activeSheet.cells?.[k];
-                                                        return (
-                                                            <td
-                                                                key={k}
-                                                                style={{
-                                                                    backgroundColor: cell?.bg,
-                                                                    color: cell?.color,
-                                                                    fontWeight: cell?.bold ? '700' : '400'
-                                                                }}
-                                                                className="border border-slate-300 px-1.5 py-1 truncate max-w-[120px]"
-                                                            >
-                                                                {formatCellDisplayValue(cell)}
-                                                            </td>
-                                                        );
-                                                    })}
-                                                </tr>
-                                            );
-                                        })}
-                                    </tbody>
-                                </table>
+                            </div>
+
+                            {/* Integrated Page Setup & Print Options Bar */}
+                            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[11px]">
+                                <div>
+                                    <label className="block opacity-65 font-semibold mb-0.5">Orientation</label>
+                                    <select value={ps.orientation} onChange={(e) => onUpdatePrintSettings?.({ orientation: e.target.value })} className={inputCls}>
+                                        <option value="landscape">Landscape</option>
+                                        <option value="portrait">Portrait</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block opacity-65 font-semibold mb-0.5">Paper Size</label>
+                                    <select value={ps.paperSize} onChange={(e) => onUpdatePrintSettings?.({ paperSize: e.target.value })} className={inputCls}>
+                                        <option value="A4">A4</option>
+                                        <option value="Letter">Letter</option>
+                                        <option value="Legal">Legal</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block opacity-65 font-semibold mb-0.5">Margins</label>
+                                    <select value={ps.margins} onChange={(e) => onUpdatePrintSettings?.({ margins: e.target.value })} className={inputCls}>
+                                        <option value="normal">Normal</option>
+                                        <option value="narrow">Narrow</option>
+                                        <option value="wide">Wide</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block opacity-65 font-semibold mb-0.5">Scale / Fit</label>
+                                    <select value={ps.scale} onChange={(e) => onUpdatePrintSettings?.({ scale: e.target.value })} className={inputCls}>
+                                        <option value="100">100% (Actual)</option>
+                                        <option value="fitWidth">Fit All Cols</option>
+                                        <option value="75">75%</option>
+                                        <option value="50">50%</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block opacity-65 font-semibold mb-0.5">Print Area</label>
+                                    <select value={ps.scope} onChange={(e) => onUpdatePrintSettings?.({ scope: e.target.value })} className={inputCls}>
+                                        <option value="active">Active Sheet</option>
+                                        <option value="selected">Selected Range</option>
+                                        <option value="all">Entire Workbook</option>
+                                    </select>
+                                </div>
+                                <label className="flex items-center gap-1.5 pt-4 cursor-pointer select-none">
+                                    <input type="checkbox" checked={ps.showGridlines} onChange={(e) => onUpdatePrintSettings?.({ showGridlines: e.target.checked })} className="rounded accent-indigo-600" />
+                                    <span className="font-medium">Gridlines</span>
+                                </label>
+                                <label className="flex items-center gap-1.5 pt-4 cursor-pointer select-none">
+                                    <input type="checkbox" checked={ps.showHeaders} onChange={(e) => onUpdatePrintSettings?.({ showHeaders: e.target.checked })} className="rounded accent-indigo-600" />
+                                    <span className="font-medium">Row/Col Headers</span>
+                                </label>
+                            </div>
+
+                            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-xs">
+                                <input
+                                    type="text"
+                                    placeholder="Header Left"
+                                    value={headerFooter?.headerLeft || ''}
+                                    onChange={(e) => setHeaderFooter?.((p) => ({ ...p, headerLeft: e.target.value }))}
+                                    className={inputCls}
+                                />
+                                <input
+                                    type="text"
+                                    placeholder="Header Center"
+                                    value={headerFooter?.headerCenter || ''}
+                                    onChange={(e) => setHeaderFooter?.((p) => ({ ...p, headerCenter: e.target.value }))}
+                                    className={inputCls}
+                                />
+                                <input
+                                    type="text"
+                                    placeholder="Footer Note"
+                                    value={headerFooter?.footerLeft || ''}
+                                    onChange={(e) => setHeaderFooter?.((p) => ({ ...p, footerLeft: e.target.value }))}
+                                    className={inputCls}
+                                />
+                            </div>
+                            <div className="flex-1 overflow-auto p-6 bg-slate-200 dark:bg-slate-950">
+                                <div
+                                    style={{
+                                        padding: marginPad,
+                                        zoom: ps.scale === '75' ? 0.75 : ps.scale === '50' ? 0.5 : 1
+                                    }}
+                                    className={`labsheets-print-area mx-auto bg-white text-slate-900 shadow-lg overflow-auto ${
+                                        ps.orientation === 'landscape' ? 'max-w-4xl' : 'max-w-2xl'
+                                    }`}
+                                >
+                                    <div className="flex justify-between text-[10px] text-slate-500 pb-2 mb-3 border-b border-slate-300">
+                                        <span>{headerFooter?.headerLeft || title}</span>
+                                        <span>{headerFooter?.headerCenter || activeSheet.name}</span>
+                                        <span>{new Date().toLocaleDateString()}</span>
+                                    </div>
+                                    {targetSheets.map((sh, sIdx) => {
+                                        const cMap = sh.cells || {};
+                                        let minR = 1; let maxR = 25; let minC = 0; let maxC = 8;
+                                        if (selBounds && sIdx === 0) {
+                                            minR = selBounds.minR; maxR = selBounds.maxR; minC = selBounds.minC; maxC = selBounds.maxC;
+                                        } else {
+                                            let found = false;
+                                            Object.keys(cMap).forEach((k) => {
+                                                const cp = parseCellCoord(k);
+                                                if (!cp) return;
+                                                if (!found) {
+                                                    minR = maxR = cp.row; minC = maxC = cp.col; found = true;
+                                                } else {
+                                                    maxR = Math.max(maxR, cp.row); maxC = Math.max(maxC, cp.col);
+                                                }
+                                            });
+                                            maxR = Math.min(80, Math.max(minR + 8, maxR));
+                                            maxC = Math.min(25, Math.max(minC + 5, maxC));
+                                        }
+                                        return (
+                                            <div key={sh.name || sIdx} className={sIdx > 0 ? 'mt-6 pt-4 border-t border-slate-300' : ''}>
+                                                {targetSheets.length > 1 && (
+                                                    <div className="text-[11px] font-bold text-slate-700 mb-1.5">{sh.name}</div>
+                                                )}
+                                                <table className={`w-full border-collapse text-[11px] ${ps.scale === 'fitWidth' ? 'table-fixed' : ''}`}>
+                                                    {ps.showHeaders && (
+                                                        <thead>
+                                                            <tr>
+                                                                <th className="border border-slate-300 bg-slate-100 px-1 py-0.5 w-8 text-[10px]" />
+                                                                {Array.from({ length: maxC - minC + 1 }, (_, ci) => (
+                                                                    <th key={ci} className="border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                                        {colToLetter(minC + ci)}
+                                                                    </th>
+                                                                ))}
+                                                            </tr>
+                                                        </thead>
+                                                    )}
+                                                    <tbody>
+                                                        {Array.from({ length: maxR - minR + 1 }, (_, ri) => {
+                                                            const r = minR + ri;
+                                                            return (
+                                                                <tr key={r}>
+                                                                    {ps.showHeaders && (
+                                                                        <td className="border border-slate-300 bg-slate-100 px-1 py-0.5 text-center text-[10px] font-semibold">
+                                                                            {r}
+                                                                        </td>
+                                                                    )}
+                                                                    {Array.from({ length: maxC - minC + 1 }, (_, ci) => {
+                                                                        const c = minC + ci;
+                                                                        const k = `${colToLetter(c)}${r}`;
+                                                                        const cell = cMap[k];
+                                                                        if (cell?.isMergedChild) return null;
+                                                                        return (
+                                                                            <td
+                                                                                key={k}
+                                                                                colSpan={cell?.colSpan > 1 ? cell.colSpan : undefined}
+                                                                                rowSpan={cell?.rowSpan > 1 ? cell.rowSpan : undefined}
+                                                                                style={{
+                                                                                    backgroundColor: cell?.bg,
+                                                                                    color: cell?.color,
+                                                                                    fontWeight: cell?.bold ? '700' : '400',
+                                                                                    textAlign: cell?.align || undefined
+                                                                                }}
+                                                                                className={`${ps.showGridlines ? 'border border-slate-300' : ''} px-1.5 py-1 truncate max-w-[140px]`}
+                                                                            >
+                                                                                {formatCellDisplayValue(cell)}
+                                                                            </td>
+                                                                        );
+                                                                    })}
+                                                                </tr>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        );
+                                    })}
+                                    {headerFooter?.footerLeft && (
+                                        <div className="text-[10px] text-slate-500 pt-3 mt-3 border-t border-slate-300">
+                                            {headerFooter.footerLeft}
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     </div>
-                </div>
-            )}
+                );
+            })()}
 
             {/* 14. Excel-Style Row Record Data Entry Form */}
             {showDataEntryForm && (() => {
@@ -1362,6 +1560,59 @@ export default function SheetModals({
                     </div>
                 );
             })()}
+
+            {/* 15. Inline Open Cloud Workbook Dialog (without leaving LabSheets) */}
+            {showCloudOpenModal && (
+                <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onCloseCloudOpenModal?.()}>
+                    <div className={`${cardCls} max-w-lg p-5 space-y-3 text-xs`}>
+                        <div className="flex items-center justify-between font-bold text-sm">
+                            <span className="flex items-center gap-2"><Cloud size={15} className="text-sky-500" /> Open Cloud Spreadsheet</span>
+                            <button type="button" onClick={onCloseCloudOpenModal}><X size={15} /></button>
+                        </div>
+                        <div className="relative">
+                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                            <input
+                                type="text"
+                                value={cloudDocsQuery}
+                                onChange={(e) => setCloudDocsQuery(e.target.value)}
+                                placeholder="Search workbooks & uploaded .xlsx / .csv files..."
+                                className={`${inputCls} pl-8`}
+                                autoFocus
+                            />
+                        </div>
+                        <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+                            {cloudDocsLoading ? (
+                                <div className="py-10 text-center opacity-60">Loading Cloud spreadsheets...</div>
+                            ) : cloudDocsList.filter((d) => !cloudDocsQuery.trim() || String(d.title || '').toLowerCase().includes(cloudDocsQuery.trim().toLowerCase())).length === 0 ? (
+                                <div className="py-10 text-center opacity-60">No matching Cloud spreadsheets found.</div>
+                            ) : (
+                                cloudDocsList
+                                    .filter((d) => !cloudDocsQuery.trim() || String(d.title || '').toLowerCase().includes(cloudDocsQuery.trim().toLowerCase()))
+                                    .map((item) => (
+                                        <button
+                                            key={`${item.source}-${item.id}`}
+                                            type="button"
+                                            onClick={() => onOpenCloudDoc?.(item)}
+                                            className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                                                isDark ? 'border-slate-800 bg-slate-950 hover:border-emerald-500' : 'border-slate-200 bg-slate-50 hover:border-emerald-500'
+                                            }`}
+                                        >
+                                            <div className="min-w-0 flex-1">
+                                                <div className="font-semibold truncate">{item.title}</div>
+                                                <div className="text-[10px] opacity-60">
+                                                    {item.source}{item.updated_at ? ` • ${new Date(item.updated_at).toLocaleDateString()}` : ''}
+                                                </div>
+                                            </div>
+                                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold text-[10px] shrink-0">
+                                                Open Tab
+                                            </span>
+                                        </button>
+                                    ))
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
         </>
     );
 }

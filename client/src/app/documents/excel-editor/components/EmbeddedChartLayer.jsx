@@ -314,6 +314,12 @@ export default function EmbeddedChartLayer({
                 const verticalBarLabelPos = labelPosSetting === 'insideTop' ? 'insideTop' : labelPosSetting === 'insideBottom' ? 'insideBottom' : 'top';
                 const horizontalBarLabelPos = labelPosSetting === 'insideTop' ? 'insideRight' : labelPosSetting === 'insideBottom' ? 'insideLeft' : 'right';
                 const barLabelFill = labelPosSetting === 'outside' ? dataLabelFill : '#ffffff';
+                const fmtDataLabel = (v) => {
+                    const n = Number(v);
+                    if (isNaN(n)) return v;
+                    const clean = Math.round(n * 1e6) / 1e6;
+                    return yAxisFmt && yAxisFmt !== 'auto' ? formatAxisTickValue(clean, yAxisFmt) : String(clean);
+                };
 
                 const layoutKey = [
                     chart.id, chart.type, chart.barLayout || 'vertical', legendPos,
@@ -530,7 +536,7 @@ export default function EmbeddedChartLayer({
                                     {renderLegendElement(chart, themeColors)}
                                     {seriesKeys.map((k, idx) => (
                                         <Bar key={k} dataKey={k} stackId={isStacked ? 'stack' : undefined} fill={palette[idx % palette.length]} radius={[0, 4, 4, 0]}>
-                                            {showDataLabels && <LabelList dataKey={k} position={horizontalBarLabelPos} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
+                                            {showDataLabels && <LabelList dataKey={k} position={horizontalBarLabelPos} formatter={fmtDataLabel} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
                                         </Bar>
                                     ))}
                                 </BarChart>
@@ -545,7 +551,7 @@ export default function EmbeddedChartLayer({
                                     {renderLegendElement(chart, themeColors)}
                                     {seriesKeys.map((k, idx) => (
                                         <Bar key={k} dataKey={k} stackId={isStacked ? 'stack' : undefined} fill={palette[idx % palette.length]} radius={[4, 4, 0, 0]}>
-                                            {showDataLabels && <LabelList dataKey={k} position={verticalBarLabelPos} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
+                                            {showDataLabels && <LabelList dataKey={k} position={verticalBarLabelPos} formatter={fmtDataLabel} style={{ fontSize: 9, fontWeight: 600, fill: barLabelFill }} />}
                                         </Bar>
                                     ))}
                                 </BarChart>
