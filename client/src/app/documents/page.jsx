@@ -2835,6 +2835,21 @@ export default function DocumentsPage() {
                                                 <button onClick={() => handleOpenSingleTransferToDrive(doc)} className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy / Move to Google Drive" aria-label="Transfer to Google Drive">
                                                     <HardDriveUpload className="w-4 h-4" />
                                                 </button>
+                                                {doc.isPublic && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            navigator.clipboard?.writeText(`${window.location.origin}/view-document/${doc.id}`);
+                                                            toast.success('Public link copied!');
+                                                        }}
+                                                        className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
+                                                        title="Copy Public Link"
+                                                        aria-label="Copy Public Link"
+                                                    >
+                                                        <Copy className="w-4 h-4" />
+                                                    </button>
+                                                )}
                                                 <button onClick={() => handleShare(doc)} className="p-1.5 text-slate-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition" title="Share Document" aria-label="Share">
                                                     <Share2 className="w-4 h-4" />
                                                 </button>
@@ -3177,6 +3192,21 @@ export default function DocumentsPage() {
                                                                 <button onClick={() => handleOpenSingleTransferToDrive(doc)} className="p-1.5 text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition" title="Copy / Move to Google Drive" aria-label="Transfer to Google Drive">
                                                                     <HardDriveUpload className="w-4 h-4" />
                                                                 </button>
+                                                                {doc.isPublic && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            navigator.clipboard?.writeText(`${window.location.origin}/view-document/${doc.id}`);
+                                                                            toast.success('Public link copied!');
+                                                                        }}
+                                                                        className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
+                                                                        title="Copy Public Link"
+                                                                        aria-label="Copy Public Link"
+                                                                    >
+                                                                        <Copy className="w-4 h-4" />
+                                                                    </button>
+                                                                )}
                                                                 <button onClick={() => handleShare(doc)} className="p-1.5 text-slate-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition" title="Share Document" aria-label="Share">
                                                                     <Share2 className="w-4 h-4" />
                                                                 </button>
@@ -3445,6 +3475,20 @@ export default function DocumentsPage() {
                                                         >
                                                             <HardDriveUpload className="w-3.5 h-3.5" /> To Drive
                                                         </button>
+                                                        {doc.isPublic && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    navigator.clipboard?.writeText(`${window.location.origin}/view-document/${doc.id}`);
+                                                                    toast.success('Public link copied!');
+                                                                }}
+                                                                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                                                title="Copy Public Link"
+                                                            >
+                                                                <Copy className="w-3.5 h-3.5" />
+                                                            </button>
+                                                        )}
                                                         <button
                                                             onClick={() => handleShare(doc)}
                                                             className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-green-50 text-green-700 hover:bg-green-100 flex-1 min-w-[90px]"
@@ -3528,20 +3572,20 @@ export default function DocumentsPage() {
                                         onDrop={(e) => { e.preventDefault(); handleFileSelect({ target: { files: e.dataTransfer.files } }); }}
                                     >
                                         {uploadFile ? (
-                                            <div className="flex items-center gap-3">
-                                                <span className="text-3xl">{FILE_ICONS[uploadFile.name.split('.').pop()] || FILE_ICONS.file}</span>
-                                                <div className="text-left flex-1">
-                                                    <p className="font-medium truncate">{uploadFile.name}</p>
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <span className="text-3xl shrink-0">{FILE_ICONS[uploadFile.name.split('.').pop()] || FILE_ICONS.file}</span>
+                                                <div className="text-left flex-1 min-w-0">
+                                                    <p className="font-medium truncate" title={uploadFile.name}>{uploadFile.name}</p>
                                                     <p className="text-sm text-slate-500">{(uploadFile.size / 1024 / 1024).toFixed(2)} MB</p>
                                                 </div>
-                                                <button onClick={() => setUploadFile(null)} className="text-red-500"><X className="w-5 h-5" /></button>
+                                                <button onClick={() => setUploadFile(null)} className="text-red-500 shrink-0"><X className="w-5 h-5" /></button>
                                             </div>
                                         ) : (
                                             <label className="cursor-pointer">
                                                 <Upload className="w-10 h-10 mx-auto text-slate-400 mb-2" />
                                                 <p className="text-slate-600">Drag & drop or click to select</p>
-                                                <p className="text-xs text-slate-400 mt-1">PDF, DOC, XLS, CSV, TXT, Images • Max 100MB</p>
-                                                <input type="file" className="hidden" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.jpg,.jpeg,.png,.gif,.webp" onChange={handleFileSelect} />
+                                                <p className="text-xs text-slate-400 mt-1">PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, CSV, TXT, Images, Audio/Video • Max 100MB</p>
+                                                <input type="file" className="hidden" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.jpg,.jpeg,.png,.gif,.webp,.svg,.mp3,.wav,.mp4,.webm,.zip" onChange={handleFileSelect} />
                                             </label>
                                         )}
                                     </div>
@@ -3550,13 +3594,13 @@ export default function DocumentsPage() {
                                         className={`border-2 border-dashed rounded-xl p-6 text-center ${uploadFiles.length > 0 ? 'border-emerald-300 bg-emerald-50' : 'border-slate-300'}`}
                                     >
                                         {uploadFiles.length > 0 ? (
-                                            <div className="flex items-center gap-3">
-                                                <Folder className="w-10 h-10 text-yellow-500 fill-yellow-100" />
-                                                <div className="text-left flex-1">
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <Folder className="w-10 h-10 text-yellow-500 fill-yellow-100 shrink-0" />
+                                                <div className="text-left flex-1 min-w-0">
                                                     <p className="font-medium truncate">{(uploadFiles[0].webkitRelativePath || '').split('/')[0] || 'Folder'}</p>
                                                     <p className="text-sm text-slate-500">{uploadFiles.length} files</p>
                                                 </div>
-                                                <button onClick={() => setUploadFiles([])} className="text-red-500"><X className="w-5 h-5" /></button>
+                                                <button onClick={() => setUploadFiles([])} className="text-red-500 shrink-0"><X className="w-5 h-5" /></button>
                                             </div>
                                         ) : (
                                             <label className="cursor-pointer">

@@ -97,11 +97,11 @@ export default function SpreadsheetGrid({
     childrenOverlay = null
 }) {
     const baseRowH = densityMode === 'compact' ? 22 : 28;
-    const scale = Math.max(0.5, Math.min(2, Number(zoomLevel) / 100));
-
     const [scrollTop, setScrollTop] = useState(0);
     const [scrollLeft, setScrollLeft] = useState(0);
     const [viewportSize, setViewportSize] = useState({ width: 1200, height: 680 });
+    const viewportAutoScale = viewportSize.width >= 2400 ? 1.25 : viewportSize.width >= 1800 ? 1.12 : 1;
+    const scale = Math.max(0.5, Math.min(2.5, (Number(zoomLevel) / 100) * viewportAutoScale));
     const [openFilterCol, setOpenFilterCol] = useState(null);
     const [filterSearch, setFilterSearch] = useState('');
     const gridWrapperRef = useRef(null);
@@ -496,10 +496,18 @@ export default function SpreadsheetGrid({
             return getRangePixelRect(selBounds.minC, selBounds.maxC, selBounds.minR, selBounds.maxR);
         }
         if (selectedParsed) {
-            return getRangePixelRect(selectedParsed.col, selectedParsed.col, selectedParsed.row, selectedParsed.row);
+            const anchorCell = activeSheet?.cells?.[selectedCell];
+            const cSpan = Math.max(1, Number(anchorCell?.colSpan) || 1);
+            const rSpan = Math.max(1, Number(anchorCell?.rowSpan) || 1);
+            return getRangePixelRect(
+                selectedParsed.col,
+                selectedParsed.col + cSpan - 1,
+                selectedParsed.row,
+                selectedParsed.row + rSpan - 1
+            );
         }
         return null;
-    }, [selBounds, selectedParsed, getRangePixelRect]);
+    }, [selBounds, selectedParsed, activeSheet?.cells, selectedCell, getRangePixelRect]);
 
     // Copy / Cut animated marching-ants rectangle
     const clipboardRect = useMemo(() => {
@@ -1198,6 +1206,7 @@ export default function SpreadsheetGrid({
                         data-overlay="selection-perimeter"
                         style={{
                             position: 'absolute',
+                            boxSizing: 'border-box',
                             left: selRect.leftCss || `${selRect.left}px`,
                             top: selRect.topCss || `${selRect.top}px`,
                             width: selRect.widthCss || `${selRect.width}px`,

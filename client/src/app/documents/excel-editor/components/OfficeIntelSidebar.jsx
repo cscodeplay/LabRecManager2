@@ -537,8 +537,8 @@ export default function OfficeIntelSidebar({
 
     return (
         <aside
-            className={`w-84 sm:w-96 border-l flex flex-col z-30 transition-all shadow-2xl ${
-                isDark ? 'bg-slate-950/95 border-slate-800 text-slate-100' : 'bg-white/95 border-slate-200 text-slate-800'
+            className={`fixed top-[clamp(4.75rem,11vh,7.5rem)] right-3 bottom-[clamp(2.25rem,5vh,3rem)] w-[clamp(18.5rem,26vw,28rem)] max-w-[calc(100vw-1.5rem)] rounded-2xl border flex flex-col z-40 overflow-hidden transition-all shadow-2xl backdrop-blur-md ${
+                isDark ? 'bg-slate-950/95 border-slate-700/80 text-slate-100' : 'bg-white/95 border-slate-200/90 text-slate-800'
             }`}
             aria-label="OfficeIntel AI Panel"
         >

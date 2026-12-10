@@ -445,18 +445,6 @@ export default function FormulaBar({
                     Filter Active
                 </span>
             )}
-
-            {canEdit && (
-                <button
-                    type="button"
-                    onClick={onToggleOfficeIntel || onToggleLabIntel}
-                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-500 text-[11px] font-semibold shrink-0 transition"
-                    title="OfficeIntel AI Assistant (Ctrl/Cmd+K)"
-                >
-                    <Sparkles size={11} />
-                    <span>OfficeIntel</span>
-                </button>
-            )}
         </div>
     );
 }

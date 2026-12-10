@@ -357,3 +357,17 @@ test('sheetHelpers: extractCellFormat preserves full styling for Format Painter'
     assert.equal(fmt.decimals, 2);
     assert.deepEqual(fmt.borders, { bottom: { style: 'solid', color: '#000000' } });
 });
+
+test('excelFormulaEngine: evaluates RANK, RANK.EQ, and RANK.AVG accurately', async () => {
+    const { evaluateCellFormula } = await import('@/lib/excelFormulaEngine');
+    const cells = {
+        H2: { val: 84.6 },
+        H3: { val: 92.0 },
+        H4: { val: 76.6 },
+        H5: { val: 92.0 }
+    };
+    assert.equal(evaluateCellFormula('=RANK(H3, $H$2:$H$5)', cells), 1);
+    assert.equal(evaluateCellFormula('=RANK.EQ(H2, $H$2:$H$5)', cells), 3);
+    assert.equal(evaluateCellFormula('=RANK(H4, $H$2:$H$5, 1)', cells), 1);
+    assert.equal(evaluateCellFormula('=RANK.AVG(H3, $H$2:$H$5)', cells), 1.5);
+});

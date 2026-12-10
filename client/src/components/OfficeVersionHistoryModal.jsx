@@ -125,7 +125,8 @@ export function useOfficeVersionHistory({
     );
 
     const fetchRevisions = useCallback(async () => {
-        if (!isOpen || !docId) {
+        const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (!isOpen || !docId || !uuidRe.test(String(docId))) {
             setRevisions([]);
             setLoadError('');
             return;
@@ -833,7 +834,25 @@ export default function OfficeVersionHistorySidebar({
 
                     {/* Timeline Cards */}
                     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
-                        {loadError ? (
+                        {!docId ? (
+                            <div className={`p-4 rounded-xl border text-xs space-y-2.5 text-center ${
+                                isDark ? 'border-slate-800 bg-slate-900/60 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'
+                            }`}>
+                                <div className="font-semibold">Unsaved Local Workbook</div>
+                                <div className="text-[11px] opacity-75 leading-relaxed">
+                                    Save this file to Cloud to start tracking collaborator edits and version snapshots.
+                                </div>
+                                {canEdit && isAuthenticated && onSaveToCloud && (
+                                    <button
+                                        type="button"
+                                        onClick={onSaveToCloud}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition"
+                                    >
+                                        Save to Cloud
+                                    </button>
+                                )}
+                            </div>
+                        ) : loadError ? (
                             <div className={`p-3 rounded-xl border text-xs space-y-2 ${isDark ? 'border-rose-800/60 bg-rose-950/30 text-rose-200' : 'border-rose-200 bg-rose-50 text-rose-800'}`}>
                                 <div className="font-semibold">Unable to load version timeline</div>
                                 <div className="text-[11px] opacity-85">{loadError}</div>

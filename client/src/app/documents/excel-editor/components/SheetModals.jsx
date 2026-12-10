@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import {
     X, Search, Trash2, Plus, Database, Printer,
     Keyboard, BookOpen, ShieldCheck, Layers, Tags, ScissorsLineDashed,
-    Link2, Image as ImageIcon, Upload,
+    Link2, Image as ImageIcon, Upload, Cloud,
     Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight,
     Snowflake, ArrowUpAZ, ArrowDownZA, Filter, Eye, EyeOff, Eraser
 } from 'lucide-react';
@@ -16,6 +16,7 @@ import {
     parseTypedCellInput,
     formatCellDisplayValue
 } from '../utils/sheetHelpers';
+import api from '@/lib/api';
 
 /**
  * Unified container for LabSheets modals & floating overlays:
@@ -202,11 +203,38 @@ export default function SheetModals({
         }
     }, [hyperlinkModal]);
 
+    const [imgSourceTab, setImgSourceTab] = useState('url'); // 'url' | 'cloud'
+    const [cloudImages, setCloudImages] = useState([]);
+    const [cloudImagesLoading, setCloudImagesLoading] = useState(false);
+
     useEffect(() => {
         if (imageModal?.isOpen) {
             setImgUrlDraft(imageModal.initialUrl || '');
+            setImgSourceTab('url');
         }
     }, [imageModal]);
+
+    const loadCloudImages = async () => {
+        setCloudImagesLoading(true);
+        try {
+            const res = await api.get('/documents?limit=40');
+            const list = Array.isArray(res.data?.data?.documents)
+                ? res.data.data.documents
+                : Array.isArray(res.data?.data)
+                    ? res.data.data
+                    : [];
+            const imgs = list.filter((d) => {
+                const name = String(d.name || d.fileName || '').toLowerCase();
+                const mime = String(d.mimeType || d.fileType || '').toLowerCase();
+                return mime.includes('image') || /\.(png|jpe?g|gif|webp|svg)$/i.test(name);
+            });
+            setCloudImages(imgs);
+        } catch {
+            setCloudImages([]);
+        } finally {
+            setCloudImagesLoading(false);
+        }
+    };
 
     const [resizePxDraft, setResizePxDraft] = useState('');
     const [showResizeBox, setShowResizeBox] = useState(false);
@@ -913,51 +941,109 @@ export default function SheetModals({
                 </div>
             )}
 
-            {/* 11. Insert Image Modal (replaces browser prompt) */}
+            {/* 11. Insert Image Modal (URL / Local Upload / Browse Cloud Files) */}
             {imageModal?.isOpen && (
                 <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && setImageModal(null)}>
-                    <div className={`${cardCls} max-w-sm p-5 space-y-3 text-xs`}>
+                    <div className={`${cardCls} max-w-md p-5 space-y-3 text-xs`}>
                         <div className="flex items-center justify-between font-bold text-sm">
                             <span className="flex items-center gap-2"><ImageIcon size={15} className="text-emerald-500" /> Insert Image into Cell</span>
                             <button type="button" onClick={() => setImageModal(null)}><X size={15} /></button>
                         </div>
-                        <div>
-                            <label className="block font-semibold mb-1">Image URL</label>
-                            <input type="url" value={imgUrlDraft} onChange={(e) => setImgUrlDraft(e.target.value)} placeholder="https://example.com/chart.png" className={inputCls} autoFocus />
-                        </div>
-                        <div className="flex items-center justify-between pt-1">
-                            <label className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer flex items-center gap-1.5 ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'}`}>
-                                <Upload size={12} /> Upload Local Image
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    className="hidden"
-                                    onChange={(e) => {
-                                        const file = e.target.files?.[0];
-                                        if (!file) return;
-                                        const reader = new FileReader();
-                                        reader.onload = () => {
-                                            if (typeof reader.result === 'string') {
-                                                onConfirmImage(reader.result);
-                                                setImageModal(null);
-                                            }
-                                        };
-                                        reader.readAsDataURL(file);
-                                    }}
-                                />
-                            </label>
+                        <div className={`grid grid-cols-2 gap-1 p-1 rounded-lg border ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'}`}>
                             <button
                                 type="button"
-                                disabled={!imgUrlDraft.trim()}
-                                onClick={() => {
-                                    onConfirmImage(imgUrlDraft.trim());
-                                    setImageModal(null);
-                                }}
-                                className="px-4 py-1.5 rounded-lg bg-emerald-600 disabled:opacity-40 text-white font-semibold"
+                                onClick={() => setImgSourceTab('url')}
+                                className={`py-1 rounded-md text-[11px] font-semibold transition ${
+                                    imgSourceTab === 'url' ? 'bg-emerald-600 text-white' : 'opacity-70 hover:opacity-100'
+                                }`}
                             >
-                                Insert Image
+                                URL / Upload
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setImgSourceTab('cloud');
+                                    if (cloudImages.length === 0) loadCloudImages();
+                                }}
+                                className={`py-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 transition ${
+                                    imgSourceTab === 'cloud' ? 'bg-emerald-600 text-white' : 'opacity-70 hover:opacity-100'
+                                }`}
+                            >
+                                <Cloud size={12} /> Browse Cloud Files
                             </button>
                         </div>
+
+                        {imgSourceTab === 'cloud' ? (
+                            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                                {cloudImagesLoading ? (
+                                    <div className="py-8 text-center opacity-60">Loading Cloud images...</div>
+                                ) : cloudImages.length === 0 ? (
+                                    <div className="py-8 text-center opacity-60">No image files found in Cloud.</div>
+                                ) : (
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {cloudImages.map((img) => {
+                                            const imgUrl = img.fileUrl || img.url || `${(api.defaults.baseURL || '/api').replace(/\/$/, '')}/documents/${img.id}/download`;
+                                            return (
+                                                <button
+                                                    key={img.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        onConfirmImage(imgUrl);
+                                                        setImageModal(null);
+                                                    }}
+                                                    className={`p-2 rounded-xl border text-left transition flex items-center gap-2 ${
+                                                        isDark ? 'border-slate-800 bg-slate-950 hover:border-emerald-500' : 'border-slate-200 bg-slate-50 hover:border-emerald-500'
+                                                    }`}
+                                                >
+                                                    <ImageIcon size={14} className="text-emerald-500 shrink-0" />
+                                                    <span className="truncate font-medium">{img.name || img.fileName || 'Image'}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <>
+                                <div>
+                                    <label className="block font-semibold mb-1">Image URL</label>
+                                    <input type="url" value={imgUrlDraft} onChange={(e) => setImgUrlDraft(e.target.value)} placeholder="https://example.com/chart.png" className={inputCls} autoFocus />
+                                </div>
+                                <div className="flex items-center justify-between pt-1">
+                                    <label className={`px-3 py-1.5 rounded-lg border font-semibold cursor-pointer flex items-center gap-1.5 ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-100'}`}>
+                                        <Upload size={12} /> Upload Local Image
+                                        <input
+                                            type="file"
+                                            accept="image/*"
+                                            className="hidden"
+                                            onChange={(e) => {
+                                                const file = e.target.files?.[0];
+                                                if (!file) return;
+                                                const reader = new FileReader();
+                                                reader.onload = () => {
+                                                    if (typeof reader.result === 'string') {
+                                                        onConfirmImage(reader.result);
+                                                        setImageModal(null);
+                                                    }
+                                                };
+                                                reader.readAsDataURL(file);
+                                            }}
+                                        />
+                                    </label>
+                                    <button
+                                        type="button"
+                                        disabled={!imgUrlDraft.trim()}
+                                        onClick={() => {
+                                            onConfirmImage(imgUrlDraft.trim());
+                                            setImageModal(null);
+                                        }}
+                                        className="px-4 py-1.5 rounded-lg bg-emerald-600 disabled:opacity-40 text-white font-semibold"
+                                    >
+                                        Insert Image
+                                    </button>
+                                </div>
+                            </>
+                        )}
                     </div>
                 </div>
             )}

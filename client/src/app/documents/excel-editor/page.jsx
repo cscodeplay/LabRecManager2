@@ -230,6 +230,7 @@ function LabSheetsWorkspaceInner() {
     // =========================================================================
     const [selectedCell, setSelectedCell] = useState(activeTab?.selectedCell || 'A1');
     const [selectionRange, setSelectionRange] = useState({ start: 'A1', end: 'A1' });
+    const selectionAnchorRef = useRef(activeTab?.selectedCell || 'A1');
     const [editingCell, setEditingCell] = useState(null);
     const [editingSheetIndex, setEditingSheetIndex] = useState(0);
     const [liveEditValue, setLiveEditValue] = useState('');
@@ -390,9 +391,14 @@ function LabSheetsWorkspaceInner() {
     useEffect(() => {
         if (!liveEditRef.current.isEditing) {
             const c = activeSheet?.cells?.[selectedCell];
-            setFormulaInput(c?.formula ? String(c.formula) : c?.val !== undefined && c?.val !== null ? String(c.val) : '');
+            if (c?.formula) {
+                const fStr = String(c.formula);
+                setFormulaInput(fStr.startsWith('=') ? fStr : `=${fStr}`);
+            } else {
+                setFormulaInput(c?.val !== undefined && c?.val !== null ? String(c.val) : '');
+            }
         }
-    }, [selectedCell, activeSheet]);
+    }, [selectedCell, activeSheet, activeSheet?.cells]);
 
     // Highlight referenced formula ranges while editing formula
     const highlightedRefs = useMemo(() => {
@@ -508,11 +514,13 @@ function LabSheetsWorkspaceInner() {
                     });
                     if (res.data?.success && res.data.data) {
                         const d = res.data.data;
-                        const content = typeof d.current_content === 'string'
-                            ? JSON.parse(d.current_content || '{}')
-                            : (d.current_content || d);
+                        const rawContent = d.current_content ?? d.content ?? d;
+                        const content = typeof rawContent === 'string'
+                            ? JSON.parse(rawContent || '{}')
+                            : (rawContent || {});
                         openWorkbookInTab({
-                            docId: d.id || qDocId,
+                            docId: d.officeDocId || d.id || qDocId,
+                            mediaDocId: d.mediaDocId || d.metadata?.documentId || null,
                             title: d.title || qTitle || 'Workbook',
                             version: Number(d.version) || 1,
                             permission: d.permission || 'edit',
@@ -1537,9 +1545,10 @@ function LabSheetsWorkspaceInner() {
             formatPainterPendingApplyRef.current = true;
         }
 
-        if (e.shiftKey && selectedCell) {
+        if (e.shiftKey && (selectionAnchorRef.current || selectedCell)) {
             e.preventDefault();
-            const anchorP = parseCellCoord(selectedCell);
+            const anchorCoord = selectionAnchorRef.current || selectedCell;
+            const anchorP = parseCellCoord(anchorCoord);
             const targetP = parseCellCoord(coord);
             if (anchorP && targetP) {
                 const cells = activeSheet?.cells || {};
@@ -1547,7 +1556,7 @@ function LabSheetsWorkspaceInner() {
                 let maxC = Math.max(anchorP.col, targetP.col);
                 let minR = Math.min(anchorP.row, targetP.row);
                 let maxR = Math.max(anchorP.row, targetP.row);
-                const anchorCell = cells[selectedCell];
+                const anchorCell = cells[anchorCoord];
                 const targetCell = cells[coord];
                 if (anchorCell?.colSpan > 1) maxC = Math.max(maxC, anchorP.col + anchorCell.colSpan - 1);
                 if (anchorCell?.rowSpan > 1) maxR = Math.max(maxR, anchorP.row + anchorCell.rowSpan - 1);
@@ -1560,11 +1569,12 @@ function LabSheetsWorkspaceInner() {
                 selectionRangeRef.current = nextRange;
                 setSelectionRange(nextRange);
             } else {
-                const nextRange = { start: selectedCell, end: coord };
+                const nextRange = { start: anchorCoord, end: coord };
                 selectionRangeRef.current = nextRange;
                 setSelectionRange(nextRange);
             }
         } else {
+            selectionAnchorRef.current = coord;
             setSelectedCell(coord);
             const nextRange = { start: coord, end: coord };
             selectionRangeRef.current = nextRange;
@@ -2156,7 +2166,7 @@ function LabSheetsWorkspaceInner() {
     const saveActiveWorkbook = useCallback(async ({
         silent = false,
         titleOverride = null,
-        saveToMediaFolder = false,
+        saveToMediaFolder = true,
         enableAutoSave = null
     } = {}) => {
         commitPendingEditIfAny();
@@ -2203,17 +2213,18 @@ function LabSheetsWorkspaceInner() {
             if (res.data?.success && res.data.data) {
                 const saved = res.data.data;
                 let linkedMediaId = saved.media_doc_id || tab.mediaDocId || null;
-                if (saveToMediaFolder && !linkedMediaId) {
+                if (saveToMediaFolder && (!linkedMediaId || !silent)) {
                     try {
                         const mRes = await api.post('/office/documents/save-to-media-files', {
                             officeDocId: saved.id,
+                            documentId: linkedMediaId || undefined,
                             docType: 'excel',
                             title: effectiveTitle,
                             content: payload.content
                         });
-                        linkedMediaId = mRes.data?.data?.mediaDocId || linkedMediaId;
-                    } catch {
-                        // Cloud document save still succeeded
+                        linkedMediaId = mRes.data?.data?.mediaDocId || mRes.data?.data?.id || linkedMediaId;
+                    } catch (cloudErr) {
+                        console.warn('Cloud Media folder sync warning:', cloudErr?.response?.data?.message || cloudErr?.message);
                     }
                 }
                 updateTab({
@@ -2403,11 +2414,13 @@ function LabSheetsWorkspaceInner() {
             });
             if (res.data?.success && res.data.data) {
                 const d = res.data.data;
-                const content = typeof d.current_content === 'string'
-                    ? JSON.parse(d.current_content || '{}')
-                    : (d.current_content || d);
+                const rawContent = d.current_content ?? d.content ?? d;
+                const content = typeof rawContent === 'string'
+                    ? JSON.parse(rawContent || '{}')
+                    : (rawContent || {});
                 openWorkbookInTab({
-                    docId: d.id || fileItem.id,
+                    docId: d.officeDocId || d.id || fileItem.id,
+                    mediaDocId: d.mediaDocId || d.metadata?.documentId || null,
                     title: d.title || fileItem.name || 'Workbook',
                     version: Number(d.version) || 1,
                     permission: d.permission || 'edit',
@@ -2553,8 +2566,9 @@ function LabSheetsWorkspaceInner() {
             document.body.appendChild(host);
             const canvas = await html2canvas(host, {
                 backgroundColor: isDark ? '#020617' : '#ffffff',
-                scale: 2,
-                useCORS: true
+                scale: Math.min(4, Math.max(3, (typeof window !== 'undefined' ? window.devicePixelRatio : 2) || 3)),
+                useCORS: true,
+                logging: false
             });
             const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
             if (!blob) throw new Error('Failed to render PNG');
@@ -2668,11 +2682,11 @@ function LabSheetsWorkspaceInner() {
                         delete patch[targetCoord].formula;
                     } else if (mode === 'formulas') {
                         patch[targetCoord] = cell.formula
-                            ? { formula: adjustFormulaReferences(cell.formula, dCol, dRow) }
+                            ? { formula: internalClipboard.isCut ? cell.formula : adjustFormulaReferences(cell.formula, dCol, dRow) }
                             : { val: cell.val ?? '' };
                     } else {
                         patch[targetCoord] = cell.formula
-                            ? { ...cell, formula: adjustFormulaReferences(cell.formula, dCol, dRow) }
+                            ? { ...cell, formula: internalClipboard.isCut ? cell.formula : adjustFormulaReferences(cell.formula, dCol, dRow) }
                             : { ...cell };
                     }
                 });
@@ -4158,7 +4172,7 @@ function LabSheetsWorkspaceInner() {
                 setContextMenu(null);
                 setValidationDropdown(null);
             }}
-            className={`${isFullscreen ? 'fixed inset-0 z-[90]' : 'h-[calc(100vh-1px)]'} flex flex-col overflow-hidden ${
+            className={`${isFullscreen ? 'fixed inset-0 z-[90]' : 'h-[100dvh] w-full'} flex flex-col overflow-hidden ${
                 isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
             }`}
         >
