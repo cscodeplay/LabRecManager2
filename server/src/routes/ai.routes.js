@@ -9,26 +9,47 @@ const chatbotService = require('../services/chatbot.service');
 const notificationService = require('../services/notificationService');
 const mcpManager = require('../services/mcpManager.service');
 const { sanitizeOfficeIntelSpreadsheetResponse } = require('../utils/officeIntelSanitizer');
+const { grantLinkedResourcesAccess } = require('../utils/linkedResourceShare');
 const fs = require('fs');
 const path = require('path');
 
+const MAX_AI_PDF_BYTES = 40 * 1024 * 1024; // 40MB limit for PDFs/Images
+
 const upload = multer({
-    limits: { fileSize: 100 * 1024 * 1024 } // 100MB limit
+    limits: { fileSize: MAX_AI_PDF_BYTES }
 });
 
 /**
  * @route   POST /api/ai/parse-assignments
- * @desc    Extract assignments from uploaded image and resolve target entities via AI
+ * @desc    Extract assignments from uploaded PDF (max 40MB), image, or prompt via Global Gemini AI
  * @access  Private (Instructor / Admin)
  */
-router.post('/parse-assignments', authenticate, authorize('instructor', 'lab_assistant', 'admin', 'principal'), upload.single('image'), asyncHandler(async (req, res) => {
-    const { prompt = '', provider = 'groq', subjectId = '' } = req.body;
-    
-    if (!req.file && (!prompt || !prompt.trim())) {
+router.post('/parse-assignments', authenticate, authorize('instructor', 'lab_assistant', 'admin', 'principal'), upload.fields([{ name: 'file', maxCount: 1 }, { name: 'image', maxCount: 1 }]), asyncHandler(async (req, res) => {
+    const { prompt = '', subjectId = '' } = req.body;
+    const uploadedFile = req.files?.file?.[0] || req.files?.image?.[0] || req.file || null;
+
+    if (!uploadedFile && (!prompt || !prompt.trim())) {
         return res.status(400).json({
             success: false,
-            message: 'Either an image file or a prompt instruction is required'
+            message: 'Either a PDF/image file or a prompt instruction is required'
         });
+    }
+
+    if (uploadedFile) {
+        const isPdf = uploadedFile.mimetype === 'application/pdf' || /\.pdf$/i.test(uploadedFile.originalname || '');
+        const isImg = String(uploadedFile.mimetype || '').startsWith('image/');
+        if (!isPdf && !isImg) {
+            return res.status(400).json({
+                success: false,
+                message: 'Unsupported file type. Upload a PDF (max 40MB) or image file.'
+            });
+        }
+        if (uploadedFile.size > MAX_AI_PDF_BYTES) {
+            return res.status(400).json({
+                success: false,
+                message: 'File exceeds maximum allowed size of 40MB'
+            });
+        }
     }
 
     const schoolId = req.user.schoolId || null;
@@ -52,27 +73,29 @@ router.post('/parse-assignments', authenticate, authorize('instructor', 'lab_ass
         })
     ]);
 
-    // 1. Extract assignments (via image vision AI or text-only generation AI)
+    // 1. Extract assignments via Global Gemini (PDF / Image / Text)
     let extractedAssignments = [];
-    if (req.file) {
-        extractedAssignments = await aiService.extractAssignmentsFromImage(
-            req.file.buffer,
-            req.file.mimetype,
-            prompt,
-            provider
+    if (uploadedFile) {
+        const mime = uploadedFile.mimetype === 'application/pdf' || /\.pdf$/i.test(uploadedFile.originalname || '')
+            ? 'application/pdf'
+            : uploadedFile.mimetype;
+        extractedAssignments = await aiService.extractAssignmentsFromDocument(
+            uploadedFile.buffer,
+            mime,
+            prompt
         );
     } else {
         extractedAssignments = await aiService.extractAssignmentsFromText(
             prompt,
-            provider
+            'gemini'
         );
     }
 
-    // 2. Parse targets and subject match from prompt via AI
+    // 2. Parse targets and subject match from prompt via Global Gemini
     const targetResolution = await aiService.parseAssignmentTargets(
         prompt,
         { classes, groups, students, subjects },
-        provider
+        'gemini'
     );
 
     // Calculate default due date (24 hours from now unless specified)
@@ -125,8 +148,11 @@ router.post('/batch-create', authenticate, authorize('instructor', 'lab_assistan
         dueDate,
         targetClassIds = [],
         targetGroupIds = [],
-        targetStudentIds = []
+        targetStudentIds = [],
+        attachments = []
     } = req.body;
+
+    const normalizedAttachments = Array.isArray(attachments) ? attachments : [];
 
     if (!assignments || assignments.length === 0) {
         return res.status(400).json({
@@ -177,7 +203,8 @@ router.post('/batch-create', authenticate, authorize('instructor', 'lab_assistan
                 vivaMarks: Number(vivaMarks) || 20,
                 outputMarks: Number(outputMarks) || 20,
                 status: status || 'published',
-                due_date: finalDueDate
+                due_date: finalDueDate,
+                attachments: normalizedAttachments
             }
         });
 
@@ -288,6 +315,15 @@ router.post('/batch-create', authenticate, authorize('instructor', 'lab_assistan
         }
 
         createdAssignments.push(assignment);
+    }
+
+    if (normalizedAttachments.length > 0) {
+        await grantLinkedResourcesAccess(normalizedAttachments, {
+            sharedById: req.user.id,
+            classIds: targetClassIds,
+            groupIds: targetGroupIds,
+            studentIds: targetStudentIds
+        });
     }
 
     res.status(201).json({
@@ -539,6 +575,20 @@ router.post('/recognize-image-text', optionalAuth, asyncHandler(async (req, res)
             message: err.message || 'Image text recognition failed'
         });
     }
+}));
+
+/**
+ * @route   GET /api/ai/status
+ * @desc    Check live availability of configured AI models (called on site loading)
+ * @access  Public / Optional Auth
+ */
+router.get('/status', optionalAuth, asyncHandler(async (req, res) => {
+    const force = req.query.force === 'true' || req.query.force === '1';
+    const status = await aiService.checkModelAvailability({ force });
+    res.json({
+        success: true,
+        data: status
+    });
 }));
 
 /**

@@ -4,17 +4,17 @@ import { useState, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useForm } from 'react-hook-form';
-import { ArrowLeft, Save, Upload, Zap, Calendar, FileText, X, Eye, CheckCircle2, Sparkles, Clock } from 'lucide-react';
+import { ArrowLeft, Save, Upload, Zap, Calendar, FileText, X, Eye, CheckCircle2, Sparkles, Clock, Link2, ExternalLink } from 'lucide-react';
 import {
     FluentPythonIcon, FluentSqlIcon, FluentCppIcon,
     FluentTerminalIcon, FluentExamHubIcon, FluentWordDocIcon
 } from '@/components/FluentAppIcons';
 import { useAuthStore } from '@/lib/store';
-import { assignmentsAPI, trainingAPI } from '@/lib/api';
+import { assignmentsAPI, trainingAPI, subjectsAPI, classesAPI } from '@/lib/api';
 import { formatTimeLocale } from '@/lib/localeUtils';
 import toast from 'react-hot-toast';
-import axios from 'axios';
 import PageHeader from '@/components/PageHeader';
+import OfficeCloudFileBrowserModal from '@/components/OfficeCloudFileBrowserModal';
 
 export default function CreateAssignmentPage() {
     const router = useRouter();
@@ -27,6 +27,8 @@ export default function CreateAssignmentPage() {
     const [trainingModules, setTrainingModules] = useState([]);
     const [pdfFile, setPdfFile] = useState(null);
     const [uploadingPdf, setUploadingPdf] = useState(false);
+    const [linkedFiles, setLinkedFiles] = useState([]);
+    const [showLinkModal, setShowLinkModal] = useState(false);
     const [editId, setEditId] = useState(null);
     const [isEditMode, setIsEditMode] = useState(false);
     const searchParams = useSearchParams();
@@ -125,12 +127,12 @@ export default function CreateAssignmentPage() {
     const loadFormData = async () => {
         try {
             const [subjectsRes, classesRes, modulesRes] = await Promise.all([
-                axios.get('/api/subjects', { headers: { Authorization: `Bearer ${accessToken}` } }),
-                axios.get('/api/classes', { headers: { Authorization: `Bearer ${accessToken}` } }),
+                subjectsAPI.getAll(),
+                classesAPI.getAll(),
                 trainingAPI.getModules()
             ]);
-            setSubjects(subjectsRes.data.data.subjects || []);
-            setClasses(classesRes.data.data.classes || []);
+            setSubjects(subjectsRes.data?.data?.subjects || subjectsRes.data?.subjects || []);
+            setClasses(classesRes.data?.data?.classes || classesRes.data?.classes || []);
             setTrainingModules(modulesRes?.data?.data?.modules || []);
         } catch (error) {
             console.error('Failed to load form data:', error);
@@ -160,6 +162,7 @@ export default function CreateAssignmentPage() {
             setValue('outputMarks', (a.outputMarks !== undefined && a.outputMarks !== null) ? a.outputMarks : 20);
             setValue('programmingLanguage', a.programmingLanguage || '');
             setValue('trainingModuleId', a.trainingModuleId || '');
+            setLinkedFiles(Array.isArray(a.attachments) ? a.attachments : []);
             if (a.publishDate) {
                 setValue('publishDate', new Date(a.publishDate).toISOString().slice(0, 16));
             }
@@ -174,6 +177,7 @@ export default function CreateAssignmentPage() {
         try {
             const submitData = {
                 ...data,
+                attachments: linkedFiles,
                 // Note: dueDate is set in assign-work form, not here
                 publishDate: publishNow ? new Date().toISOString() : (data.publishDate ? new Date(data.publishDate).toISOString() : null),
                 status: publishNow ? 'published' : 'draft'
@@ -246,7 +250,7 @@ export default function CreateAssignmentPage() {
     };
 
     return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-20">
+        <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 pb-[calc(5rem+env(safe-area-inset-bottom))]">
             <PageHeader
                 title={isEditMode ? "Edit Assignment" : "Create Assignment"}
                 titleHindi="असाइनमेंट बनाएं"
@@ -430,12 +434,76 @@ export default function CreateAssignmentPage() {
                                     ) : (
                                         <label className="cursor-pointer block">
                                             <Upload className="w-8 h-8 mx-auto text-slate-400 mb-2" />
-                                            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">Click or drag & drop PDF lab sheet</p>
+                                            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">Click or drag &amp; drop PDF lab sheet</p>
                                             <p className="text-[11px] text-slate-400 mt-0.5">Maximum file size: 50MB</p>
                                             <input type="file" className="hidden" accept=".pdf,application/pdf" onChange={handlePdfSelect} />
                                         </label>
                                     )}
                                 </div>
+                            </div>
+
+                            {/* Link Office & Cloud Reference Materials (Zero Duplication) */}
+                            <div className="card p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                        <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                                            <Link2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                                            Link Office &amp; Cloud Files (Optional)
+                                        </h2>
+                                        <p className="text-xs text-slate-500 mt-0.5">
+                                            Attach references by link only — no file duplication; view access is automatically granted to assigned students.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLinkModal(true)}
+                                        className="px-4 py-2.5 min-h-[44px] rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 flex items-center gap-1.5 transition"
+                                    >
+                                        <Link2 className="w-3.5 h-3.5" /> Browse &amp; Link Files
+                                    </button>
+                                </div>
+
+                                {linkedFiles.length > 0 && (
+                                    <div className="space-y-2">
+                                        {linkedFiles.map((file) => (
+                                            <div
+                                                key={`${file.source || 'doc'}-${file.id}`}
+                                                className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700"
+                                            >
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                                                    <div className="min-w-0">
+                                                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{file.name || file.title}</p>
+                                                        <p className="text-[11px] text-slate-500 uppercase tracking-wide">
+                                                            {file.source === 'office' ? 'Office Cloud' : 'Cloud Vault'} • {file.docType || file.fileType || 'File'}
+                                                        </p>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-1 shrink-0">
+                                                    {(file.viewerUrl || file.url) && (
+                                                        <a
+                                                            href={file.viewerUrl || file.url}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            className="p-2 text-slate-500 hover:text-indigo-600 rounded-lg hover:bg-white dark:hover:bg-slate-900 transition"
+                                                            title="Preview Linked File"
+                                                        >
+                                                            <ExternalLink className="w-4 h-4" />
+                                                        </a>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setLinkedFiles(prev => prev.filter(item => item.id !== file.id))}
+                                                        className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
+                                                        title="Unlink"
+                                                    >
+                                                        <X className="w-4 h-4" />
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
 
                             {/* Schedule & Publishing */}
@@ -464,14 +532,14 @@ export default function CreateAssignmentPage() {
                             <div className="flex items-center justify-end gap-3 pt-2">
                                 <Link
                                     href="/assignments"
-                                    className="px-5 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+                                    className="px-5 py-2.5 min-h-[44px] inline-flex items-center justify-center rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
                                 >
                                     Cancel
                                 </Link>
                                 <button
                                     type="submit"
                                     disabled={loading}
-                                    className={`px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-md transition flex items-center gap-2 ${
+                                    className={`px-6 py-2.5 min-h-[44px] rounded-xl text-xs font-bold text-white shadow-md transition flex items-center gap-2 ${
                                         publishNow
                                             ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-500/25'
                                             : 'bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 shadow-indigo-500/25'
@@ -590,11 +658,39 @@ export default function CreateAssignmentPage() {
                                         <span className="font-semibold truncate">{pdfFile.name}</span>
                                     </div>
                                 )}
+
+                                {/* Linked Office / Cloud Resources Preview */}
+                                {linkedFiles.length > 0 && (
+                                    <div className="space-y-1.5">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                            Linked Reference Files ({linkedFiles.length})
+                                        </span>
+                                        {linkedFiles.map((file) => (
+                                            <div key={`preview-${file.source || 'doc'}-${file.id}`} className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-indigo-800 dark:text-indigo-200 text-xs">
+                                                <Link2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                                <span className="font-semibold truncate">{file.name || file.title}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         </div>
                     </div>
                 </div>
             </main>
+
+            <OfficeCloudFileBrowserModal
+                isOpen={showLinkModal}
+                onClose={() => setShowLinkModal(false)}
+                mode="link"
+                multiple={true}
+                title="Link Office & Cloud Files to Assignment"
+                selectedIds={linkedFiles.map(f => f.id)}
+                onConfirmLinks={(files) => {
+                    setLinkedFiles(files || []);
+                    setShowLinkModal(false);
+                }}
+            />
         </div>
     );
 }

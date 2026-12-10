@@ -9,12 +9,12 @@ import {
     Users, Send, BarChart3, FileText, X, CheckSquare, Square,
     Edit3, Plus, LayoutGrid, List, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
     Wand2, ArrowUp, ArrowDown, Settings2, Filter, Layers, UserCheck, Database, Eye, Image as ImageIcon,
-    AlertTriangle, CheckCircle, Globe, ExternalLink
+    AlertTriangle, CheckCircle, Globe, ExternalLink, Link2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import QRCode from 'qrcode';
 import PageHeader from '@/components/PageHeader';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useAIStatusStore } from '@/lib/store';
 import { quizAPI, classesAPI } from '@/lib/api';
 import { formatDate } from '@/lib/dateUtils';
 import MathRenderer from '@/components/MathRenderer';
@@ -22,10 +22,19 @@ import QuizReviewModal from '@/components/QuizReviewModal';
 import QuestionDiagram, { DIAGRAM_PRESETS } from '@/components/QuestionDiagram';
 import ExamYearSelector from '@/components/ExamYearSelector';
 import QuizPreviewPalette from '@/components/QuizPreviewPalette';
+import OfficeCloudFileBrowserModal from '@/components/OfficeCloudFileBrowserModal';
 
 export default function QuizDashboardPage() {
     const router = useRouter();
     const { user, isAuthenticated, _hasHydrated } = useAuthStore();
+    const {
+        status: aiStatus,
+        activeProvider: aiProvider,
+        activeModel: aiModel,
+        message: aiStatusMessage,
+        isChecking: isCheckingAI,
+        checkModelAvailability
+    } = useAIStatusStore();
 
     const [activeTab, setActiveTab] = useState('created'); // 'created' | 'completed'
     const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -87,6 +96,7 @@ export default function QuizDashboardPage() {
     const [selectedExams, setSelectedExams] = useState(['GATE']);
     const [selectedYears, setSelectedYears] = useState(['2024']);
     const [questionFormat, setQuestionFormat] = useState('all');
+    const [selectedQuestionTypes, setSelectedQuestionTypes] = useState(['mcq', 'fill_in_the_blank']);
     const [customSource, setCustomSource] = useState('');
     const [noQuestionsNotice, setNoQuestionsNotice] = useState(null);
     const [difficulty, setDifficulty] = useState('medium');
@@ -99,6 +109,9 @@ export default function QuizDashboardPage() {
     const [quizTitle, setQuizTitle] = useState('');
     const [quizStatus, setQuizStatus] = useState('draft');
     const [isSaving, setIsSaving] = useState(false);
+    const [createLinkedFiles, setCreateLinkedFiles] = useState([]);
+    const [editLinkedFiles, setEditLinkedFiles] = useState([]);
+    const [linkPickerTarget, setLinkPickerTarget] = useState(null); // null | 'create' | 'edit'
 
     // Question Bank State
     const [bankQuestions, setBankQuestions] = useState([]);
@@ -410,6 +423,7 @@ export default function QuizDashboardPage() {
             status: quiz.status || 'published',
             questions: safeQuestions
         });
+        setEditLinkedFiles(Array.isArray(quiz.attachments) ? quiz.attachments : []);
         setExpandedQuestionIndices(new Set([0]));
         setShowAiAddPanel(false);
         setAiMoreKeywords(quiz.keywords || quiz.title || '');
@@ -613,7 +627,8 @@ export default function QuizDashboardPage() {
                 timeLimitMinutes: Math.max(parseInt(editFormData.timeLimitMinutes) || 10, 1),
                 maxAttempts: Math.max(parseInt(editFormData.maxAttempts) || 1, 1),
                 questions: editFormData.questions,
-                status: editFormData.status
+                status: editFormData.status,
+                attachments: editLinkedFiles
             });
             if (res.data.success) {
                 toast.success(`Quiz "${res.data.data.title}" updated successfully!`);
@@ -648,6 +663,20 @@ export default function QuizDashboardPage() {
         });
     };
 
+    // Toggle Question Type Checkbox
+    const toggleQuestionType = (typeKey) => {
+        setSelectedQuestionTypes(prev => {
+            if (prev.includes(typeKey)) {
+                if (prev.length === 1) {
+                    toast.error('Select at least one question type');
+                    return prev;
+                }
+                return prev.filter(t => t !== typeKey);
+            }
+            return [...prev, typeKey];
+        });
+    };
+
     // AI Generation inside Modal
     const handleGenerateAI = async () => {
         if (!keywords.trim()) {
@@ -666,7 +695,8 @@ export default function QuizDashboardPage() {
                 examType: selectedExams[0] || examType || '',
                 examYear: selectedYears[0] || examYear || '',
                 customSource: customSource.trim(),
-                questionFormat,
+                questionFormat: selectedQuestionTypes.length === 1 ? selectedQuestionTypes[0] : selectedQuestionTypes.join(','),
+                questionTypes: selectedQuestionTypes,
                 difficulty,
                 numberOfQuestions: questionCount,
                 timeLimitMinutes
@@ -735,13 +765,15 @@ export default function QuizDashboardPage() {
                 timeLimitMinutes,
                 maxAttempts: Math.max(parseInt(maxAttemptsInput) || 1, 1),
                 questions: generatedQuestions,
-                status: statusToSave
+                status: statusToSave,
+                attachments: createLinkedFiles
             });
             if (res.data.success) {
                 setShowCreateModal(false);
                 setShowPublishConfirmModal(false);
                 setPublishConfirmData(null);
                 setGeneratedQuestions([]);
+                setCreateLinkedFiles([]);
                 setKeywords('');
                 setMaxAttemptsInput(1);
                 fetchQuizzes();
@@ -1323,13 +1355,13 @@ export default function QuizDashboardPage() {
         : 'Take assigned quizzes and review your performance';
 
     return (
-        <div className="min-h-screen bg-[#F3F2EF] dark:bg-slate-950 pb-12">
+        <div className="min-h-[100dvh] bg-[#F3F2EF] dark:bg-slate-950 pb-[calc(3rem+env(safe-area-inset-bottom))]">
             {/* Standard Page Header */}
             <PageHeader title={pageTitle} titleHindi={isInstructorOrAdmin ? 'एआई क्विज़ मेकर' : 'क्विज़ और परीक्षाएं'}>
                 {isInstructorOrAdmin && (
                     <button
                         onClick={() => setShowCreateModal(true)}
-                        className="py-2 px-3.5 bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-bold text-xs shadow-sm transition flex items-center justify-center gap-1.5"
+                        className="py-2 px-3.5 min-h-[40px] bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-bold text-xs shadow-sm transition flex items-center justify-center gap-1.5"
                     >
                         <Sparkles className="w-4 h-4" />
                         Create AI Quiz
@@ -1625,6 +1657,12 @@ export default function QuizDashboardPage() {
                                                     <span className="font-medium text-[11px] text-slate-600 dark:text-slate-300">
                                                         Max Attempts: {quiz.maxAttempts || 1}
                                                     </span>
+                                                    {Array.isArray(quiz.attachments) && quiz.attachments.length > 0 && (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold border border-indigo-200/80 dark:border-indigo-800">
+                                                            <Link2 className="w-3 h-3" />
+                                                            {quiz.attachments.length} Ref{quiz.attachments.length > 1 ? 's' : ''}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             </div>
 
@@ -2755,6 +2793,43 @@ export default function QuizDashboardPage() {
                                             />
                                         </div>
                                     </div>
+
+                                    {/* Link Office & Cloud Reference Materials */}
+                                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                                <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+                                                Linked Office &amp; Cloud Reference Files (Zero Duplication)
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setLinkPickerTarget('edit')}
+                                                className="px-2.5 py-1.5 min-h-[34px] rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold hover:bg-indigo-100 transition flex items-center gap-1"
+                                            >
+                                                <Link2 className="w-3 h-3" /> Browse &amp; Link Files
+                                            </button>
+                                        </div>
+                                        {editLinkedFiles.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {editLinkedFiles.map((rf) => (
+                                                    <span
+                                                        key={`${rf.source || 'doc'}-${rf.id}`}
+                                                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200"
+                                                    >
+                                                        <FileText className="w-3 h-3 text-indigo-500 shrink-0" />
+                                                        <span className="max-w-[160px] truncate">{rf.name || rf.title}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditLinkedFiles(prev => prev.filter(item => item.id !== rf.id))}
+                                                            className="text-slate-400 hover:text-rose-500"
+                                                        >
+                                                            <X className="w-3 h-3" />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
 
                                 {/* 2. Questions Header & Action Bar */}
@@ -3146,7 +3221,7 @@ export default function QuizDashboardPage() {
                                     <button
                                         type="button"
                                         onClick={() => setEditingQuiz(null)}
-                                        className="py-2 px-4 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 transition"
+                                        className="py-2 px-4 min-h-[44px] bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 transition"
                                     >
                                         Cancel
                                     </button>
@@ -3154,7 +3229,7 @@ export default function QuizDashboardPage() {
                                         type="button"
                                         onClick={handleSaveEditedQuiz}
                                         disabled={isSavingEdit}
-                                        className="py-2 px-5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+                                        className="py-2 px-5 min-h-[44px] bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
                                     >
                                         {isSavingEdit ? (
                                             <>
@@ -3210,6 +3285,41 @@ export default function QuizDashboardPage() {
                             {/* 1. SELECTION FORM (when no questions generated yet) */}
                             {generatedQuestions.length === 0 ? (
                                 <div className="space-y-4">
+                                    {/* Live AI Model Availability Status Banner */}
+                                    <div className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs ${
+                                        isCheckingAI || aiStatus === 'checking'
+                                            ? 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                                            : aiStatus === 'available'
+                                            ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
+                                            : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300'
+                                    }`}>
+                                        <div className="flex items-center gap-2 min-w-0">
+                                            <span className={`w-2 h-2 rounded-full shrink-0 ${
+                                                isCheckingAI || aiStatus === 'checking'
+                                                    ? 'bg-amber-400 animate-pulse'
+                                                    : aiStatus === 'available'
+                                                    ? 'bg-emerald-500'
+                                                    : 'bg-rose-500'
+                                            }`} />
+                                            <span className="font-semibold truncate">
+                                                {isCheckingAI || aiStatus === 'checking'
+                                                    ? 'Checking AI model availability...'
+                                                    : aiStatus === 'available'
+                                                    ? `AI Model Available (${aiProvider}: ${aiModel})`
+                                                    : (aiStatusMessage || 'AI Model Unavailable — Check API keys or network')}
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => checkModelAvailability(true)}
+                                            disabled={isCheckingAI}
+                                            className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-800 border border-current/20 text-[10px] font-bold hover:opacity-80 transition shrink-0 flex items-center gap-1"
+                                        >
+                                            <RefreshCw className={`w-3 h-3 ${isCheckingAI ? 'animate-spin' : ''}`} />
+                                            Re-check
+                                        </button>
+                                    </div>
+
                                     <div>
                                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                                             Topic / Subject / Chapter <span className="text-rose-500">*</span>
@@ -3229,9 +3339,50 @@ export default function QuizDashboardPage() {
                                         onChangeExams={setSelectedExams}
                                         selectedYears={selectedYears}
                                         onChangeYears={setSelectedYears}
-                                        questionFormat={questionFormat}
-                                        onChangeFormat={setQuestionFormat}
+                                        topic={keywords}
                                     />
+
+                                    {/* Question Types Checkboxes */}
+                                    <div className="space-y-2">
+                                        <div className="flex items-center justify-between">
+                                            <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                                                Question Types (Select one or more)
+                                            </label>
+                                            <span className="text-[10px] text-slate-400">
+                                                {selectedQuestionTypes.length} selected
+                                            </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                            {[
+                                                { id: 'mcq', label: 'Multiple Choice (MCQ)', desc: '4 options (A–D)' },
+                                                { id: 'fill_in_the_blank', label: 'Fill in the Blank / NAT', desc: 'Numerical or short text' },
+                                                { id: 'true_false', label: 'True / False', desc: '2 options (True/False)' }
+                                            ].map((qt) => {
+                                                const checked = selectedQuestionTypes.includes(qt.id);
+                                                return (
+                                                    <label
+                                                        key={qt.id}
+                                                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition select-none ${
+                                                            checked
+                                                                ? 'bg-primary-50/80 dark:bg-primary-950/40 border-primary-400 dark:border-primary-700 text-primary-900 dark:text-primary-200'
+                                                                : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                                                        }`}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() => toggleQuestionType(qt.id)}
+                                                            className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-primary-600 focus:ring-primary-500 cursor-pointer"
+                                                        />
+                                                        <div className="min-w-0">
+                                                            <div className="text-xs font-bold leading-tight">{qt.label}</div>
+                                                            <div className="text-[10px] opacity-75 mt-0.5">{qt.desc}</div>
+                                                        </div>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
 
                                     {/* Manual Grounding Source / Domain */}
                                     <div>
@@ -3373,11 +3524,48 @@ export default function QuizDashboardPage() {
                                         </div>
                                     </div>
 
+                                    {/* Link Office & Cloud Reference Materials */}
+                                    <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                                <Link2 className="w-3.5 h-3.5 text-indigo-500" />
+                                                Link Office &amp; Cloud Reference Files (Optional)
+                                            </span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setLinkPickerTarget('create')}
+                                                className="px-2.5 py-1.5 min-h-[34px] rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 transition flex items-center gap-1"
+                                            >
+                                                <Link2 className="w-3 h-3" /> Browse &amp; Link Files
+                                            </button>
+                                        </div>
+                                        {createLinkedFiles.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {createLinkedFiles.map((rf) => (
+                                                    <span
+                                                        key={`c-${rf.source || 'doc'}-${rf.id}`}
+                                                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200"
+                                                    >
+                                                        <FileText className="w-3 h-3 text-indigo-500 shrink-0" />
+                                                        <span className="max-w-[160px] truncate">{rf.name || rf.title}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setCreateLinkedFiles(prev => prev.filter(item => item.id !== rf.id))}
+                                                            className="text-slate-400 hover:text-rose-500"
+                                                        >
+                                                            <X className="w-3 h-3" />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+
                                     <button
                                         type="button"
                                         onClick={handleGenerateAI}
                                         disabled={isGenerating || !keywords.trim()}
-                                        className="w-full py-2.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-sm"
+                                        className="w-full py-2.5 min-h-[44px] bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-sm"
                                     >
                                         <Sparkles className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
                                         {isGenerating ? 'Generating Authentic Questions...' : 'Generate Questions with AI'}
@@ -3401,11 +3589,19 @@ export default function QuizDashboardPage() {
                                         <div className="flex items-center gap-2 shrink-0">
                                             <button
                                                 type="button"
+                                                onClick={() => setLinkPickerTarget('create')}
+                                                className="px-3 py-2 min-h-[38px] bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 rounded-xl text-xs font-bold transition flex items-center gap-1"
+                                            >
+                                                <Link2 className="w-3.5 h-3.5" />
+                                                Refs ({createLinkedFiles.length})
+                                            </button>
+                                            <button
+                                                type="button"
                                                 onClick={() => {
                                                     setGeneratedQuestions([]);
                                                     setNoQuestionsNotice(null);
                                                 }}
-                                                className="px-3 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition"
+                                                className="px-3 py-2 min-h-[38px] bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition"
                                             >
                                                 ← Re-generate
                                             </button>
@@ -4871,6 +5067,23 @@ export default function QuizDashboardPage() {
                 )}
 
             </main>
+
+            <OfficeCloudFileBrowserModal
+                isOpen={Boolean(linkPickerTarget)}
+                onClose={() => setLinkPickerTarget(null)}
+                mode="link"
+                multiple={true}
+                title="Link Office & Cloud Reference Files to Quiz"
+                selectedIds={(linkPickerTarget === 'edit' ? editLinkedFiles : createLinkedFiles).map(f => f.id)}
+                onConfirmLinks={(files) => {
+                    if (linkPickerTarget === 'edit') {
+                        setEditLinkedFiles(files || []);
+                    } else {
+                        setCreateLinkedFiles(files || []);
+                    }
+                    setLinkPickerTarget(null);
+                }}
+            />
         </div>
     );
 }

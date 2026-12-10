@@ -20,7 +20,7 @@ import { useTranslation } from 'react-i18next';
 import api from '@/lib/api';
 import SessionSelector from './SessionSelector';
 import LanguageSelector from './LanguageSelector';
-import { useAuthStore, useThemeStore } from '@/lib/store';
+import { useAuthStore, useThemeStore, useAIStatusStore } from '@/lib/store';
 import { useEdgeHoverReveal } from '@/hooks/useEdgeHoverReveal';
 
 const CATEGORIES = [
@@ -95,6 +95,14 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
 
     // Global Theme Store
     const { theme, setTheme, initializeTheme } = useThemeStore();
+    const {
+        status: aiStatus,
+        activeProvider: aiProvider,
+        activeModel: aiModel,
+        message: aiStatusMessage,
+        isChecking: isCheckingAI,
+        checkModelAvailability
+    } = useAIStatusStore();
     const [isDark, setIsDark] = useState(false);
 
     useEffect(() => {
@@ -604,6 +612,44 @@ export default function UnifiedTopBar({ isLowMemory = false }) {
                     <div className="shrink-0" onPointerDown={(e) => e.stopPropagation()}>
                         <LanguageSelector compact dropDirection="down" />
                     </div>
+
+                    {/* Live AI Model Availability Indicator */}
+                    <button
+                        type="button"
+                        onClick={() => checkModelAvailability(true)}
+                        title={
+                            isCheckingAI
+                                ? 'Checking AI model availability...'
+                                : aiStatus === 'available'
+                                ? `AI Ready (${aiProvider}: ${aiModel}) — Click to re-check`
+                                : `${aiStatusMessage || 'AI Unavailable'} — Click to re-check`
+                        }
+                        aria-label="AI Model Availability Status"
+                        className={`h-8 px-2 rounded-full border flex items-center gap-1.5 shrink-0 text-[10px] font-bold transition-colors active:scale-95 cursor-pointer ${
+                            isCheckingAI || aiStatus === 'checking'
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
+                                : aiStatus === 'available'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60 hover:bg-emerald-100'
+                                : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800/60 hover:bg-rose-100'
+                        }`}
+                    >
+                        <span
+                            className={`w-2 h-2 rounded-full ${
+                                isCheckingAI || aiStatus === 'checking'
+                                    ? 'bg-amber-400 animate-pulse'
+                                    : aiStatus === 'available'
+                                    ? 'bg-emerald-500'
+                                    : 'bg-rose-500'
+                            }`}
+                        />
+                        <span className="hidden md:inline">
+                            {isCheckingAI || aiStatus === 'checking'
+                                ? 'AI...'
+                                : aiStatus === 'available'
+                                ? 'AI Ready'
+                                : 'AI Off'}
+                        </span>
+                    </button>
                 </header>
 
                 {/* Attached Categories & Search Results Panel (Directly underneath the minimal search bar) */}

@@ -11,13 +11,13 @@ const ACTIVE_ANTHROPIC_MODELS = ['claude-3-7-sonnet-20250219', 'claude-3-5-sonne
 const ACTIVE_DEEPSEEK_MODELS = ['deepseek-chat', 'deepseek-reasoner'];
 const ACTIVE_OPENROUTER_MODELS = ['openai/gpt-4o', 'anthropic/claude-3.5-sonnet', 'deepseek/deepseek-chat', 'meta-llama/llama-3.3-70b-instruct'];
 const ACTIVE_GEMINI_MODELS = [
-    'gemini-flash-lite-latest',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash',
+    'gemini-2.5-flash',
     'gemini-flash-latest',
+    'gemini-flash-lite-latest',
     'gemini-3-flash-preview',
-    'gemini-2.5-flash'
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite'
 ];
 const ACTIVE_GROQ_MODELS = [
     'openai/gpt-oss-120b',
@@ -75,7 +75,7 @@ class AIService {
 
         if (this.groqKey) {
             try {
-                this.groq = new Groq({ apiKey: this.groqKey });
+                this.groq = new Groq({ apiKey: this.groqKey, timeout: 15000, maxRetries: 0 });
                 console.log('[AIService] Groq initialized.');
             } catch (err) {
                 console.warn('[AIService] Groq init failed:', err.message);
@@ -180,6 +180,112 @@ class AIService {
                 }
             }
         };
+    }
+
+    /**
+     * Lightweight, zero-token live availability check for configured AI models.
+     * Cached for 60 seconds unless force=true.
+     */
+    async checkModelAvailability({ force = false } = {}) {
+        const now = Date.now();
+        if (!force && this._availabilityCache && this._availabilityCheckedAt && (now - this._availabilityCheckedAt < 60000)) {
+            return this._availabilityCache;
+        }
+
+        const providerResults = [];
+        let activeProvider = null;
+        let activeModel = null;
+
+        const checkProvider = async (id, name, configured, defaultModels, probeFn) => {
+            if (!configured) {
+                providerResults.push({ id, name, configured: false, available: false, model: null });
+                return;
+            }
+            try {
+                const liveModel = await probeFn();
+                const chosen = liveModel || defaultModels[0] || null;
+                providerResults.push({ id, name, configured: true, available: true, model: chosen });
+                if (!activeProvider) {
+                    activeProvider = id;
+                    activeModel = chosen;
+                }
+            } catch (err) {
+                providerResults.push({
+                    id,
+                    name,
+                    configured: true,
+                    available: false,
+                    model: null,
+                    error: err.response?.data?.error?.message || err.message || 'Unreachable'
+                });
+            }
+        };
+
+        await Promise.all([
+            checkProvider('gemini', 'Google Gemini', Boolean(this.geminiKey), ACTIVE_GEMINI_MODELS, async () => {
+                const res = await axios.get(
+                    `https://generativelanguage.googleapis.com/v1beta/models?key=${this.geminiKey.trim()}`,
+                    { timeout: 6000 }
+                );
+                const modelNames = (res.data?.models || []).map(m => (m.name || '').replace(/^models\//, ''));
+                return ACTIVE_GEMINI_MODELS.find(m => modelNames.includes(m)) || modelNames.find(m => m.includes('gemini')) || ACTIVE_GEMINI_MODELS[0];
+            }),
+            checkProvider('groq', 'Groq', Boolean(this.groqKey), ACTIVE_GROQ_MODELS, async () => {
+                const res = await axios.get('https://api.groq.com/openai/v1/models', {
+                    headers: { Authorization: `Bearer ${this.groqKey.trim()}` },
+                    timeout: 5000
+                });
+                const modelIds = (res.data?.data || []).map(m => m.id);
+                return ACTIVE_GROQ_MODELS.find(m => modelIds.includes(m)) || modelIds[0] || ACTIVE_GROQ_MODELS[0];
+            }),
+            checkProvider('openai', 'OpenAI', Boolean(this.openAIKey), ACTIVE_OPENAI_MODELS, async () => {
+                await axios.get('https://api.openai.com/v1/models', {
+                    headers: { Authorization: `Bearer ${this.openAIKey.trim()}` },
+                    timeout: 5000
+                });
+                return ACTIVE_OPENAI_MODELS[0];
+            }),
+            checkProvider('sambanova', 'SambaNova', Boolean(this.sambaNovaKey), ACTIVE_SAMBANOVA_MODELS, async () => {
+                await axios.get('https://api.sambanova.ai/v1/models', {
+                    headers: { Authorization: `Bearer ${this.sambaNovaKey.trim()}` },
+                    timeout: 5000
+                });
+                return ACTIVE_SAMBANOVA_MODELS[0];
+            })
+        ]);
+
+        // Also include other configured-only providers if none of the probed ones succeeded
+        const extraConfigured = [
+            { id: 'anthropic', name: 'Anthropic Claude', key: this.anthropicKey, models: ACTIVE_ANTHROPIC_MODELS },
+            { id: 'deepseek', name: 'DeepSeek', key: this.deepSeekKey, models: ACTIVE_DEEPSEEK_MODELS },
+            { id: 'openrouter', name: 'OpenRouter', key: this.openRouterKey, models: ACTIVE_OPENROUTER_MODELS },
+            { id: 'nvidia', name: 'NVIDIA NIM', key: this.nvidiaKey, models: ACTIVE_NVIDIA_MODELS }
+        ];
+        for (const p of extraConfigured) {
+            if (p.key) {
+                providerResults.push({ id: p.id, name: p.name, configured: true, available: true, model: p.models[0] });
+                if (!activeProvider) {
+                    activeProvider = p.id;
+                    activeModel = p.models[0];
+                }
+            }
+        }
+
+        const available = Boolean(activeProvider);
+        const result = {
+            available,
+            activeProvider,
+            activeModel,
+            checkedAt: new Date().toISOString(),
+            providers: providerResults,
+            message: available
+                ? `AI model ready (${activeProvider}: ${activeModel})`
+                : 'No reachable AI model found. Please check API keys or network connection.'
+        };
+
+        this._availabilityCache = result;
+        this._availabilityCheckedAt = now;
+        return result;
     }
 
     // ═══ PAID & FAST PROVIDER CALLERS ═══
@@ -436,7 +542,7 @@ class AIService {
                 });
                 const result = await Promise.race([
                     geminiModel.generateContent(contents),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error(`Gemini SDK timed out after 120s for ${m}`)), 120000))
+                    new Promise((_, reject) => setTimeout(() => reject(new Error(`Gemini SDK timed out after 15s for ${m}`)), 15000))
                 ]);
                 const text = (await result.response).text();
                 return { text, model: m, provider: 'gemini' };
@@ -836,7 +942,8 @@ class AIService {
                             return await this.callGroq({ messages: fullMessages, model: m, temperature, max_tokens: maxTokens, jsonMode });
                         } catch (mErr) {
                             attemptErrors.push({ provider: 'groq', model: m, error: mErr.message, isQuota: mErr.isQuotaError });
-                            if (mErr.isQuotaError) break;
+                            const isConnErr = /connection error|econnrefused|etimedout|enotfound|fetch failed|socket/i.test(mErr.message || '');
+                            if (mErr.isQuotaError || isConnErr) break;
                         }
                     }
                 } else if (prov === 'gemini') {
@@ -908,11 +1015,97 @@ class AIService {
 
 
     /**
-     * Extract structured assignment list from syllabus / program list image
+     * Extract structured assignment list from syllabus / program list PDF or image via Global Gemini
+     */
+    async extractAssignmentsFromDocument(buffer, mimeType, customPrompt = '') {
+        if (mimeType === 'application/pdf') {
+            if (!this.genAI) {
+                throw new Error('Google Gemini API key is required for PDF assignment extraction.');
+            }
+            const MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024;
+            const systemPrompt = `You are an expert educational AI assistant.
+Analyze the provided PDF (lab manual, syllabus, assignment sheet, or question bank) and extract EVERY distinct programming task, lab experiment, or assignment.
+
+Return ONLY a valid JSON array of assignments matching this schema:
+[
+  {
+    "title": "Short title of the task/experiment",
+    "description": "Full problem statement and requirements",
+    "aim": "Aim of the experiment (e.g. To write a program that...)",
+    "programmingLanguage": "python" | "cpp" | "c" | "java" | "html" | "sql" | "other",
+    "assignmentType": "program" | "experiment" | "project" | "observation",
+    "experimentNumber": "1",
+    "suggestedSubject": "Computer Science" or detected subject name,
+    "referenceCode": "Provide a complete, correct sample solution/code when applicable."
+  }
+]
+
+Additional instructions from instructor: ${customPrompt || 'None'}
+
+RULES:
+1. Extract ALL distinct tasks/questions listed in the PDF.
+2. Output MUST be ONLY a valid JSON array starting with '[' and ending with ']'. No markdown fences or extra text.`;
+
+            if (buffer.length <= MAX_INLINE_PDF_BYTES) {
+                const base64Data = buffer.toString('base64');
+                for (const modelName of ACTIVE_GEMINI_MODELS) {
+                    try {
+                        console.log(`[AIService] Extracting assignments from PDF (${(buffer.length / (1024 * 1024)).toFixed(1)} MB) via Gemini (${modelName})...`);
+                        const model = this.genAI.getGenerativeModel({ model: modelName });
+                        const result = await model.generateContent([
+                            { inlineData: { data: base64Data, mimeType: 'application/pdf' } },
+                            systemPrompt
+                        ]);
+                        const parsed = this.parseJSONResponse(result.response.text());
+                        if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
+                    } catch (err) {
+                        console.warn(`[AIService] Gemini ${modelName} PDF extraction failed:`, err.message);
+                    }
+                }
+            }
+
+            // Text fallback for 18MB–40MB PDFs using pdf-parse -> Gemini
+            try {
+                const pdfPkg = require('pdf-parse');
+                let rawText = '';
+                if (typeof pdfPkg === 'function') {
+                    const parsedPdf = await pdfPkg(buffer);
+                    rawText = parsedPdf?.text || '';
+                } else if (pdfPkg?.PDFParse) {
+                    const parser = new pdfPkg.PDFParse({ data: buffer });
+                    await parser.load();
+                    const res = await parser.getText();
+                    rawText = res?.text || (Array.isArray(res?.pages) ? res.pages.map(p => p.text).join('\n') : '');
+                }
+                const trimmed = String(rawText || '').slice(0, 180000).trim();
+                if (trimmed) {
+                    for (const modelName of ACTIVE_GEMINI_MODELS) {
+                        try {
+                            console.log(`[AIService] Extracting assignments from large PDF text via Gemini (${modelName})...`);
+                            const model = this.genAI.getGenerativeModel({ model: modelName });
+                            const result = await model.generateContent(`${systemPrompt}\n\nEXTRACTED PDF CONTENT:\n${trimmed}`);
+                            const parsed = this.parseJSONResponse(result.response.text());
+                            if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
+                        } catch (err) {
+                            console.warn(`[AIService] Gemini ${modelName} large PDF text failed:`, err.message);
+                        }
+                    }
+                }
+            } catch (pdfErr) {
+                console.warn('[AIService] Large PDF parse warning:', pdfErr.message);
+            }
+
+            throw new Error('Gemini failed to extract assignments from PDF. Please ensure GEMINI_API_KEY is valid.');
+        }
+
+        return this.extractAssignmentsFromImage(buffer, mimeType, customPrompt, 'gemini');
+    }
+
+    /**
+     * Extract structured assignment list from syllabus / program list image via Global Gemini
      */
     async extractAssignmentsFromImage(buffer, mimeType, customPrompt = '', preferredProvider = 'gemini') {
         const base64Data = buffer.toString('base64');
-        const dataUrl = `data:${mimeType};base64,${base64Data}`;
 
         const systemPrompt = `You are an expert computer science educational AI assistant.
 Your task is to analyze the provided image (photo of textbook, syllabus, lab manual, or handwritten list of programs) and extract every distinct programming task/experiment.
@@ -939,10 +1132,8 @@ RULES:
 3. Set experimentNumber sequentially ("1", "2", "3"...) if not explicitly numbered in the image.
 4. Output MUST be ONLY valid JSON array starting with '[' and ending with ']'. No markdown formatting or extra text.`;
 
-        // 1. Try Gemini (Primary Default)
-        if ((preferredProvider === 'gemini' || preferredProvider === 'auto') && this.genAI) {
-            const geminiModels = ACTIVE_GEMINI_MODELS;
-            for (const modelName of geminiModels) {
+        if (this.genAI) {
+            for (const modelName of ACTIVE_GEMINI_MODELS) {
                 try {
                     console.log(`[AIService] Extracting assignments via Gemini (${modelName})...`);
                     const model = this.genAI.getGenerativeModel({ model: modelName });
@@ -963,54 +1154,7 @@ RULES:
             }
         }
 
-        // 2. Try Groq (Fallback)
-        if (this.groq) {
-            try {
-                console.log('[AIService] Extracting assignments via Groq (llama-3.2-11b-vision-preview)...');
-                const completion = await this.groq.chat.completions.create({
-                    model: 'llama-3.2-11b-vision-preview',
-                    messages: [
-                        {
-                            role: 'user',
-                            content: [
-                                { type: 'text', text: systemPrompt },
-                                { type: 'image_url', image_url: { url: dataUrl } }
-                            ]
-                        }
-                    ],
-                    temperature: 0.2
-                });
-
-                let responseText = completion.choices[0]?.message?.content || '';
-                const parsed = this.parseJSONResponse(responseText);
-                if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
-            } catch (err) {
-                console.warn(`[AIService] Groq extraction failed (${err.message}).`);
-            }
-        }
-
-        // Secondary Gemini retry if preferredProvider was groq
-        if (preferredProvider === 'groq' && this.genAI) {
-            const geminiModels = ACTIVE_GEMINI_MODELS;
-            for (const modelName of geminiModels) {
-                try {
-                    const model = this.genAI.getGenerativeModel({ model: modelName });
-                    const result = await model.generateContent([
-                        {
-                            inlineData: {
-                                data: base64Data,
-                                mimeType: mimeType
-                            }
-                        },
-                        systemPrompt
-                    ]);
-                    const parsed = this.parseJSONResponse(result.response.text());
-                    if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
-                } catch (err) {
-                    console.warn(`[AIService] Secondary Gemini extraction (${modelName}) failed:`, err.message);
-                }
-            }
-        }
+        throw new Error('Global Gemini AI model failed or GEMINI_API_KEY is not configured.');
 
         throw new Error('No AI provider configured or all providers failed. Please set GROQ_API_KEY or GEMINI_API_KEY.');
     }
@@ -1228,10 +1372,9 @@ RULES:
 3. Set experimentNumber sequentially ("1", "2"...) for generated tasks.
 4. Output MUST be ONLY valid JSON array starting with '[' and ending with ']'. No markdown formatting or extra text.`;
 
-        // 1. Try Gemini (Primary Default)
-        if ((preferredProvider === 'gemini' || preferredProvider === 'auto') && this.genAI) {
-            const geminiModels = ACTIVE_GEMINI_MODELS;
-            for (const modelName of geminiModels) {
+        // Use Global Gemini exclusively for Assignment Generation
+        if (this.genAI) {
+            for (const modelName of ACTIVE_GEMINI_MODELS) {
                 try {
                     console.log(`[AIService] Generating assignments from text via Gemini (${modelName})...`);
                     const model = this.genAI.getGenerativeModel({ model: modelName });
@@ -1244,48 +1387,14 @@ RULES:
             }
         }
 
-        // 2. Try Groq (Fallback)
-        if (this.groq) {
-            const groqModels = ACTIVE_GROQ_MODELS;
-            for (const modelName of groqModels) {
-                try {
-                    console.log(`[AIService] Generating assignments from text via Groq (${modelName})...`);
-                    const completion = await this.groq.chat.completions.create({
-                        model: modelName,
-                        messages: [{ role: 'user', content: systemPrompt }],
-                        temperature: 0.3
-                    });
-                    const parsed = this.parseJSONResponse(completion.choices[0]?.message?.content || '');
-                    if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
-                } catch (err) {
-                    console.warn(`[AIService] Groq ${modelName} failed (${err.message}). Trying next...`);
-                }
-            }
-        }
-
-        // Secondary Gemini retry if preferredProvider was groq
-        if (preferredProvider === 'groq' && this.genAI) {
-            const geminiModels = ACTIVE_GEMINI_MODELS;
-            for (const modelName of geminiModels) {
-                try {
-                    const model = this.genAI.getGenerativeModel({ model: modelName });
-                    const result = await model.generateContent(systemPrompt);
-                    const parsed = this.parseJSONResponse(result.response.text());
-                    if (parsed && Array.isArray(parsed) && parsed.length > 0) return parsed;
-                } catch (err) {
-                    console.warn(`[AIService] Secondary Gemini text extraction (${modelName}) failed:`, err.message);
-                }
-            }
-        }
-
-        throw new Error('No AI provider configured or all providers failed. Please set GROQ_API_KEY or GEMINI_API_KEY.');
+        throw new Error('Global Gemini AI model failed or GEMINI_API_KEY is not configured.');
     }
 
     /**
      * Parse natural language instructions for target entities (Classes, Groups, Students),
-     * subject matching, and publish / due date flags.
+     * subject matching, and publish / due date flags via Global Gemini.
      */
-    async parseAssignmentTargets(prompt, availableContext, preferredProvider = 'groq') {
+    async parseAssignmentTargets(prompt, availableContext, preferredProvider = 'gemini') {
         const { classes = [], groups = [], students = [], subjects = [] } = availableContext;
 
         const systemPrompt = `You are an AI entity resolution assistant for an educational management app.
@@ -1320,28 +1429,9 @@ RULES:
 5. If the prompt specifies an absolute date (e.g. "1st sep 2026"), calculate and set dueDateISO based on the CURRENT DATE. If relative (e.g. "in 3 days"), set dueDateHoursFromNow. Default to 24 hours if neither.
 6. Output MUST be valid JSON only.`;
 
-        // 1. Try Groq (Primary)
-        if ((preferredProvider === 'groq' || preferredProvider === 'auto') && this.groq) {
-            const groqModels = ACTIVE_GROQ_MODELS;
-            for (const modelName of groqModels) {
-                try {
-                    const completion = await this.groq.chat.completions.create({
-                        model: modelName,
-                        messages: [{ role: 'user', content: systemPrompt }],
-                        temperature: 0.1
-                    });
-                    return this.parseJSONResponse(completion.choices[0]?.message?.content || '{}');
-                } catch (err) {
-                    console.warn(`[AIService] Groq ${modelName} target parsing failed (${err.message}). Trying next...`);
-                    if (err.status === 429) await new Promise(r => setTimeout(r, 1000));
-                }
-            }
-        }
-
-        // 2. Try Gemini (Fallback)
+        // Use Global Gemini exclusively
         if (this.genAI) {
-            const geminiModels = ACTIVE_GEMINI_MODELS;
-            for (const modelName of geminiModels) {
+            for (const modelName of ACTIVE_GEMINI_MODELS) {
                 try {
                     const model = this.genAI.getGenerativeModel({ model: modelName });
                     const result = await model.generateContent(systemPrompt);

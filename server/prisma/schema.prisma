@@ -2557,6 +2557,7 @@ model Quiz {
   timeLimitMinutes Int              @default(10) @map("time_limit_minutes")
   maxAttempts      Int              @default(1) @map("max_attempts")
   questions        Json             @default("[]")
+  attachments      Json?            @default("[]")
   status           String           @default("published") @db.VarChar(50)
   createdById      String?          @map("created_by_id") @db.Uuid
   schoolId         String?          @map("school_id") @db.Uuid

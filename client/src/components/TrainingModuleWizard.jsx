@@ -7,11 +7,12 @@ import {
     ArrowRight, ArrowLeft, Plus, Trash2, Edit3, ShieldAlert,
     Clock, Award, Lock, Send, Users, Calendar, Trophy,
     AlertTriangle, X, Check, HelpCircle, Eye, EyeOff, CheckSquare, FileText,
-    ChevronDown, ChevronUp
+    ChevronDown, ChevronUp, Link2, Save
 } from 'lucide-react';
 import api, { trainingAPI, classesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import MathRenderer from '@/components/MathRenderer';
+import OfficeCloudFileBrowserModal from './OfficeCloudFileBrowserModal';
 import { formatAndStyleDocumentText, getTextStats } from '@/lib/textUtils';
 import { formatTime } from '@/lib/dateUtils';
 import { formatTimeLocale } from '@/lib/localeUtils';
@@ -42,6 +43,7 @@ export default function TrainingModuleWizard({
     const [wizardInlineAiOutlinePrompt, setWizardInlineAiOutlinePrompt] = useState('');
     const [wizardInlineAiOutlineProvider, setWizardInlineAiOutlineProvider] = useState('gemini');
     const [wizardInlineAiOutlineLoading, setWizardInlineAiOutlineLoading] = useState(false);
+    const [showLinkModal, setShowLinkModal] = useState(false);
 
     // Step 1 AI & RAG Grounding Studio State
     const [step1AiMode, setStep1AiMode] = useState('topic'); // 'topic' | 'rag'
@@ -65,10 +67,12 @@ export default function TrainingModuleWizard({
         boardAligned: initialData?.boardAligned || 'PSEB',
         classLevel: initialData?.classLevel || 11,
         isPublished: initialData?.isPublished || false,
-        pedagogyConfig: initialData?.pedagogyConfig || {
+        pedagogyConfig: {
             useBlooms: true,
             useObjectives: true,
-            useTimeLimit: false
+            useTimeLimit: false,
+            linkedResources: [],
+            ...(initialData?.pedagogyConfig || {})
         }
     });
 
@@ -1744,8 +1748,8 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-5xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92vh] overflow-hidden">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-2 sm:p-4">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-5xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[92dvh] overflow-hidden">
                 
                 {/* Top Stepper Bar */}
                 <div className="p-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 flex items-center justify-between">
@@ -3348,6 +3352,56 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                                             <div className="text-[11px] text-slate-500">Enforce speed-challenge timers.</div>
                                         </div>
                                     </label>
+
+                                    {/* Link Office & Cloud Reference Materials (Zero Duplication) */}
+                                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/50 space-y-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                                                    <Link2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                                                    Linked Office &amp; Cloud Reference Files
+                                                </div>
+                                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                                    Attach slides, docs, sheets, or PDFs by link only (view access granted on assign).
+                                                </div>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowLinkModal(true)}
+                                                className="px-3 py-2 min-h-[40px] rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 flex items-center gap-1.5 transition"
+                                            >
+                                                <Link2 className="w-3.5 h-3.5" /> Browse &amp; Link Files
+                                            </button>
+                                        </div>
+
+                                        {Array.isArray(moduleForm.pedagogyConfig?.linkedResources) && moduleForm.pedagogyConfig.linkedResources.length > 0 && (
+                                            <div className="flex flex-wrap gap-2">
+                                                {moduleForm.pedagogyConfig.linkedResources.map((rf) => (
+                                                    <span
+                                                        key={`${rf.source || 'file'}-${rf.id}`}
+                                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
+                                                    >
+                                                        <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                                        <span className="max-w-[180px] truncate font-medium">{rf.name || rf.title}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setModuleForm(f => ({
+                                                                ...f,
+                                                                pedagogyConfig: {
+                                                                    ...f.pedagogyConfig,
+                                                                    linkedResources: (f.pedagogyConfig?.linkedResources || []).filter(item => item.id !== rf.id)
+                                                                }
+                                                            }))}
+                                                            className="p-0.5 text-slate-400 hover:text-rose-500 transition"
+                                                            title="Unlink file"
+                                                        >
+                                                            <X className="w-3.5 h-3.5" />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -3838,7 +3892,7 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                                         )}
                                         <button
                                             onClick={() => handleAttemptNavigateStep(currentStep + 1)}
-                                            className="btn btn-primary text-xs flex items-center gap-1.5 font-bold shadow-md shadow-indigo-600/20"
+                                            className="btn btn-primary text-xs min-h-[44px] flex items-center gap-1.5 font-bold shadow-md shadow-indigo-600/20"
                                         >
                                             {currentStep === 5 ? 'Next: Deploy & Assign' : 'Next Step'} <ArrowRight className="w-4 h-4" />
                                         </button>
@@ -3849,7 +3903,7 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                                             type="button"
                                             onClick={() => handleFinalDeploy(false)}
                                             disabled={isSubmitting}
-                                            className="btn btn-secondary text-xs font-bold flex items-center gap-1.5"
+                                            className="btn btn-secondary text-xs min-h-[44px] font-bold flex items-center gap-1.5"
                                         >
                                             {isSavingDraft ? (
                                                 <>
@@ -3863,7 +3917,7 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                                         <button
                                             onClick={() => handleFinalDeploy(true)}
                                             disabled={isSubmitting}
-                                            className="btn bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 text-white text-xs font-bold py-2.5 px-6 rounded-xl shadow-lg shadow-indigo-500/25 flex items-center gap-2"
+                                            className="btn bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 text-white text-xs font-bold min-h-[44px] py-2.5 px-6 rounded-xl shadow-lg shadow-indigo-500/25 flex items-center gap-2"
                                         >
                                             {isSubmitting ? 'Deploying Course...' : '🚀 Publish & Enter Builder'}
                                         </button>
@@ -3948,6 +4002,24 @@ debugData: currentType === 'code_debug' && typeof aiEx.testCases === 'object' ? 
                     </div>
                 </div>
             )}
+            <OfficeCloudFileBrowserModal
+                isOpen={showLinkModal}
+                onClose={() => setShowLinkModal(false)}
+                mode="link"
+                multiple={true}
+                title="Link Office & Cloud Files to Training Module"
+                selectedIds={(moduleForm.pedagogyConfig?.linkedResources || []).map(f => f.id)}
+                onConfirmLinks={(files) => {
+                    setModuleForm(f => ({
+                        ...f,
+                        pedagogyConfig: {
+                            ...f.pedagogyConfig,
+                            linkedResources: files || []
+                        }
+                    }));
+                    setShowLinkModal(false);
+                }}
+            />
         </div>
     );
 }

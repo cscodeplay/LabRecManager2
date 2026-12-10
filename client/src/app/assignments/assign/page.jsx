@@ -3,7 +3,7 @@
 import { useEffect, useState, Suspense, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { Send, Users, UsersRound, User, Search, Check, ArrowLeft, BookOpen, Calendar, Target, ChevronDown, X } from 'lucide-react';
+import { Send, Users, UsersRound, User, Search, Check, ArrowLeft, BookOpen, Calendar, Target, ChevronDown, X, Link2, FileText } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import { assignmentsAPI, classesAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
@@ -248,7 +248,7 @@ function AssignWorkContent() {
     const selectedClassData = classes.find(c => c.id === selectedClass);
 
     return (
-        <div className="min-h-screen bg-slate-50">
+        <div className="min-h-[100dvh] bg-slate-50 pb-[calc(3rem+env(safe-area-inset-bottom))]">
             <PageHeader title="Assign Practical Work" backLink="/assignments" />
 
             <main className="max-w-4xl mx-auto px-4 py-6">
@@ -345,6 +345,25 @@ function AssignWorkContent() {
                                                 Published
                                             </span>
                                         </div>
+                                        {Array.isArray(selectedAssignmentData.attachments) && selectedAssignmentData.attachments.length > 0 && (
+                                            <div className="mt-3 pt-2.5 border-t border-slate-200/70">
+                                                <p className="text-[11px] font-semibold text-indigo-700 flex items-center gap-1 mb-1.5">
+                                                    <Link2 className="w-3.5 h-3.5" />
+                                                    Linked Reference Files ({selectedAssignmentData.attachments.length}) — View access will be shared automatically
+                                                </p>
+                                                <div className="flex flex-wrap gap-1.5">
+                                                    {selectedAssignmentData.attachments.map((rf, idx) => (
+                                                        <span
+                                                            key={rf.id || idx}
+                                                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-indigo-200 text-[11px] text-slate-700 font-medium"
+                                                        >
+                                                            <FileText className="w-3 h-3 text-indigo-500" />
+                                                            <span className="max-w-[180px] truncate">{rf.name || rf.title}</span>
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -635,13 +654,13 @@ function AssignWorkContent() {
 
                     {/* Submit */}
                     <div className="flex justify-end gap-3 pt-4">
-                        <Link href="/assignments" className="p-3 text-slate-500 hover:bg-slate-200 bg-slate-100 rounded-xl transition" title="Cancel">
+                        <Link href="/assignments" className="px-4 py-3 min-h-[44px] inline-flex items-center justify-center text-slate-600 hover:bg-slate-200 bg-slate-100 rounded-xl transition font-medium text-sm" title="Cancel">
                             <X className="w-5 h-5" />
                         </Link>
                         <button
                             type="submit"
                             disabled={saving || !selectedAssignment || !selectedClass || (targetType !== 'class' && selectedTargets.length === 0)}
-                            className="p-3 bg-primary-600 hover:bg-primary-700 text-white rounded-xl transition shadow-sm disabled:opacity-50 disabled:hover:bg-primary-600"
+                            className="px-5 py-3 min-h-[44px] inline-flex items-center justify-center gap-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl transition shadow-sm disabled:opacity-50 disabled:hover:bg-primary-600 font-semibold text-sm"
                             title="Assign Work"
                         >
                             {saving ? (

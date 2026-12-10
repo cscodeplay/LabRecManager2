@@ -244,3 +244,46 @@ export const useVoiceStore = create(
         { name: 'ai-voice-storage' }
     )
 );
+
+export const useAIStatusStore = create((set, get) => ({
+    status: 'checking', // 'checking' | 'available' | 'unavailable'
+    available: false,
+    activeProvider: null,
+    activeModel: null,
+    providers: [],
+    message: 'Checking AI model availability...',
+    checkedAt: null,
+    isChecking: false,
+    checkModelAvailability: async (force = false) => {
+        if (get().isChecking && !force) return;
+        set({ isChecking: true, ...(get().checkedAt ? {} : { status: 'checking' }) });
+        try {
+            const { aiAPI } = await import('./api');
+            const res = await aiAPI.getStatus(force);
+            const data = res.data?.data || {};
+            const isAvail = Boolean(data.available);
+            set({
+                status: isAvail ? 'available' : 'unavailable',
+                available: isAvail,
+                activeProvider: data.activeProvider || null,
+                activeModel: data.activeModel || null,
+                providers: Array.isArray(data.providers) ? data.providers : [],
+                message: data.message || (isAvail ? 'AI model ready' : 'No AI model available'),
+                checkedAt: data.checkedAt || new Date().toISOString(),
+                isChecking: false
+            });
+            return data;
+        } catch (err) {
+            set({
+                status: 'unavailable',
+                available: false,
+                activeProvider: null,
+                activeModel: null,
+                message: err.response?.data?.message || err.message || 'Unable to reach AI service',
+                checkedAt: new Date().toISOString(),
+                isChecking: false
+            });
+            return null;
+        }
+    }
+}));

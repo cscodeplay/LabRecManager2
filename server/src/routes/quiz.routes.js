@@ -6,6 +6,10 @@ const prisma = require('../config/database');
 const { authenticate, optionalAuth, authorize } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 const aiService = require('../services/ai.service');
+const { grantLinkedResourcesAccess } = require('../utils/linkedResourceShare');
+
+// Ensure quizzes.attachments column exists gracefully without destructive migrations
+prisma.$executeRawUnsafe(`ALTER TABLE "quizzes" ADD COLUMN IF NOT EXISTS "attachments" JSONB DEFAULT '[]'::jsonb`).catch(() => null);
 
 // Web search context fetcher for exam questions grounding with domain/source provenance
 // Web search context fetcher for exam questions grounding with domain/source provenance and optional custom source
@@ -683,7 +687,8 @@ router.post('/generate', authenticate, asyncHandler(async (req, res) => {
         examYear = '',
         examYears = [],
         customSource = '',
-        questionFormat = 'all', // 'all' | 'mcq' | 'fill_in_the_blank' | 'true_false'
+        questionFormat = 'all', // 'all' | 'mcq' | 'fill_in_the_blank' | 'true_false' | 'configured_counts' | comma-separated
+        questionTypes = [], // optional array of ['mcq', 'fill_in_the_blank', 'true_false']
         difficulty = 'medium',
         numberOfQuestions = 5,
         mcqCount = null,
@@ -711,6 +716,26 @@ router.post('/generate', authenticate, asyncHandler(async (req, res) => {
     const mCount = !isNaN(parsedMcq) ? Math.max(0, parsedMcq) : 0;
     const fCount = !isNaN(parsedFill) ? Math.max(0, parsedFill) : 0;
     const tCount = !isNaN(parsedTf) ? Math.max(0, parsedTf) : 0;
+
+    // Normalize selectedQuestionTypes from questionTypes array or questionFormat string
+    const VALID_Q_TYPES = ['mcq', 'fill_in_the_blank', 'true_false'];
+    let selectedQuestionTypes = [];
+    if (Array.isArray(questionTypes) && questionTypes.length > 0) {
+        selectedQuestionTypes = questionTypes
+            .map(t => String(t).trim().toLowerCase())
+            .filter(t => VALID_Q_TYPES.includes(t));
+    } else if (typeof questionFormat === 'string' && questionFormat.includes(',')) {
+        selectedQuestionTypes = questionFormat
+            .split(',')
+            .map(t => t.trim().toLowerCase())
+            .filter(t => VALID_Q_TYPES.includes(t));
+    } else if (VALID_Q_TYPES.includes(String(questionFormat).toLowerCase())) {
+        selectedQuestionTypes = [String(questionFormat).toLowerCase()];
+    }
+    if (selectedQuestionTypes.length === 0) {
+        selectedQuestionTypes = ['mcq', 'fill_in_the_blank'];
+    }
+    selectedQuestionTypes = Array.from(new Set(selectedQuestionTypes));
 
     const count = hasExplicitTypeCounts && (mCount + fCount + tCount > 0)
         ? Math.min(30, mCount + fCount + tCount)
@@ -806,12 +831,23 @@ router.post('/generate', authenticate, asyncHandler(async (req, res) => {
         }
 
         // Format filter
-        if (questionFormat === 'mcq') {
-            queryParams.push('mcq');
-            whereClauses.push(`("question_type" = $${queryParams.length} OR "question_type" IS NULL)`);
-        } else if (questionFormat === 'fill_in_the_blank') {
-            queryParams.push('fill_in_the_blank');
-            whereClauses.push(`"question_type" = $${queryParams.length}`);
+        if (selectedQuestionTypes.length === 1) {
+            const singleType = selectedQuestionTypes[0];
+            if (singleType === 'mcq') {
+                queryParams.push('mcq');
+                whereClauses.push(`("question_type" = $${queryParams.length} OR "question_type" IS NULL)`);
+            } else {
+                queryParams.push(singleType);
+                whereClauses.push(`"question_type" = $${queryParams.length}`);
+            }
+        } else if (selectedQuestionTypes.length > 1) {
+            const typeConds = selectedQuestionTypes.map(qt => {
+                queryParams.push(qt);
+                return qt === 'mcq'
+                    ? `("question_type" = $${queryParams.length} OR "question_type" IS NULL)`
+                    : `"question_type" = $${queryParams.length}`;
+            }).join(' OR ');
+            whereClauses.push(`(${typeConds})`);
         }
 
         // Topic keywords match
@@ -868,10 +904,17 @@ router.post('/generate', authenticate, asyncHandler(async (req, res) => {
         });
     }
 
-    // If explicit type counts with non-MCQ types (Fill-in-the-blank or True/False) are requested,
-    // the bank cannot fulfill them because bank only stores MCQs. Clear bankQuestions so AI generates the full set.
-    if (hasExplicitTypeCounts && (fCount > 0 || tCount > 0)) {
-        bankQuestions = [];
+    // If explicit type counts or multiple question types with non-MCQ types are requested,
+    // check if bank actually covers non-MCQ types; if not, let AI generate the full set.
+    const needsNonMcq = (hasExplicitTypeCounts && (fCount > 0 || tCount > 0)) || selectedQuestionTypes.some(t => t !== 'mcq');
+    if (needsNonMcq) {
+        const hasRequestedNonMcqInBank = bankQuestions.some(q => {
+            const qt = (q.questionType || 'mcq').toLowerCase();
+            return qt !== 'mcq' && selectedQuestionTypes.includes(qt);
+        });
+        if (!hasRequestedNonMcqInBank || (hasExplicitTypeCounts && (fCount > 0 || tCount > 0))) {
+            bankQuestions = [];
+        }
     }
 
     // 3. STRICT AUTHENTICITY GUARD (NO FICTIONAL QUESTIONS)
@@ -965,8 +1008,35 @@ router.post('/generate', authenticate, asyncHandler(async (req, res) => {
     }
 
     // 5. CONSTRUCT AI GENERATION PROMPT
-    const allowFillInBlank = questionFormat === 'all' || questionFormat === 'fill_in_the_blank';
-    const forceFillInBlank = questionFormat === 'fill_in_the_blank';
+    const formatInstructionText = (() => {
+        if (hasExplicitTypeCounts && (mCount + fCount + tCount > 0)) {
+            return `  * EXACT QUESTION BREAKDOWN REQUIRED:
+    - Generate EXACTLY ${mCount} Multiple Choice Questions (type: "mcq", with 4 distinct options A, B, C, D in "options" array with { "key": "A", "text": "..." }, and "correctOption": "A"|"B"|"C"|"D").
+    - Generate EXACTLY ${fCount} Fill-in-the-blank questions (type: "fill_in_the_blank", "options": [], and "correctOption": "<exact answer string/number>").
+    - Generate EXACTLY ${tCount} True/False questions (type: "true_false", with 2 options: [{ "key": "A", "text": "True" }, { "key": "B", "text": "False" }], and "correctOption": "A" for True or "B" for False).`;
+        }
+        if (selectedQuestionTypes.length === 1) {
+            const only = selectedQuestionTypes[0];
+            if (only === 'fill_in_the_blank') {
+                return '  * ALL questions must be Numerical Answer Type (NAT) / Fill-in-the-blank. Set "type": "fill_in_the_blank", "options": [], and "correctOption" to the exact numerical or text answer.';
+            }
+            if (only === 'true_false') {
+                return '  * ALL questions must be True/False questions. Set "type": "true_false", "options": [{ "key": "A", "text": "True" }, { "key": "B", "text": "False" }], and "correctOption" to "A" (True) or "B" (False).';
+            }
+            return '  * ALL questions must be Multiple Choice Questions with EXACTLY 4 choices (type: "mcq").';
+        }
+        const typeDescriptions = [];
+        if (selectedQuestionTypes.includes('mcq')) {
+            typeDescriptions.push('Multiple Choice Questions (type: "mcq" with 4 distinct options A-D)');
+        }
+        if (selectedQuestionTypes.includes('fill_in_the_blank')) {
+            typeDescriptions.push('Numerical Answer Type / Fill-in-the-blank (type: "fill_in_the_blank", options: [], exact answer in correctOption)');
+        }
+        if (selectedQuestionTypes.includes('true_false')) {
+            typeDescriptions.push('True/False questions (type: "true_false", options: [{"key":"A","text":"True"},{"key":"B","text":"False"}], correctOption: "A" or "B")');
+        }
+        return `  * Generate a balanced mix ONLY from these selected question types: ${typeDescriptions.join('; ')}. Do NOT include any other question types.`;
+    })();
 
     let examSpecificGuidelines = `
 EXAM TARGET: ${selectedExams.join(', ') || 'General Examination'}
@@ -981,16 +1051,7 @@ ${customSource ? `CUSTOM SOURCE REQUIREMENT: Questions MUST be strictly derived 
   * "isMock": Set to false if this is an authentic, officially conducted past exam paper question (PYQ). Set to true if this is an unofficial practice/mock test question.
   * "webSource": Set to the EXACT direct web link / URL where this problem was accessed (e.g. from the [Direct Verification Link: ...] entries provided in the web context) so examiners can manually click and verify the question.
 - QUESTION FORMATS:
-${hasExplicitTypeCounts && (mCount + fCount + tCount > 0)
-    ? `  * EXACT QUESTION BREAKDOWN REQUIRED:
-    - Generate EXACTLY ${mCount} Multiple Choice Questions (type: "mcq", with 4 distinct options A, B, C, D in "options" array with { "key": "A", "text": "..." }, and "correctOption": "A"|"B"|"C"|"D").
-    - Generate EXACTLY ${fCount} Fill-in-the-blank questions (type: "fill_in_the_blank", "options": [], and "correctOption": "<exact answer string/number>").
-    - Generate EXACTLY ${tCount} True/False questions (type: "true_false", with 2 options: [{ "key": "A", "text": "True" }, { "key": "B", "text": "False" }], and "correctOption": "A" for True or "B" for False).`
-    : forceFillInBlank
-    ? '  * ALL questions must be Numerical Answer Type (NAT) / Fill-in-the-blank. Set "type": "fill_in_the_blank", "options": [], and "correctOption" to the exact numerical or text answer.'
-    : allowFillInBlank
-    ? '  * Generate a realistic mix of Multiple Choice Questions (type: "mcq" with 4 options A-D) and Numerical Answer Type (type: "fill_in_the_blank" with options: [] and exact numerical answer in correctOption).'
-    : '  * ALL questions must be Multiple Choice Questions with EXACTLY 4 choices (type: "mcq").'}
+${formatInstructionText}
 - DIAGRAM GENERATION:
   * If the question involves digital logic gates, circuits, geometry, force diagrams, or biology diagrams, generate a crisp, self-contained SVG element in "diagramSvg" (with viewBox, strokes, clear labels, and viewBox="0 0 500 180").
 - MULTI-EXAM OCCURRENCES:
@@ -1094,7 +1155,7 @@ NEVER generate placeholder options like "Option A", "Option B", "Option C", "Opt
 TOPIC: "${detectedTopic}"
 EXAMS: ${selectedExams.join(', ') || 'General'}
 YEARS: ${selectedYears.join(', ') || 'Any'}
-FORMAT: ${hasExplicitTypeCounts ? `${mCount} MCQs, ${fCount} Fill-in-the-blank, ${tCount} True/False` : questionFormat}
+FORMAT: ${hasExplicitTypeCounts ? `${mCount} MCQs, ${fCount} Fill-in-the-blank, ${tCount} True/False` : selectedQuestionTypes.join(', ')}
 DIFFICULTY: ${validDifficulty}
 ${breakdownInstruction}
 ${customInstructions ? `ADDITIONAL INSTRUCTIONS: ${customInstructions}` : ''}
@@ -1344,9 +1405,11 @@ Escape backslashes in JSON strings (\\\\). Return ONLY valid JSON array.`;
     // 7. Combine Question Bank items with newly generated items
     const combined = [
         ...bankQuestions.map(q => {
-            const isFillInBlank = q.questionType === 'fill_in_the_blank' || (!q.options || q.options.length === 0);
+            const rawQType = (q.questionType || '').toLowerCase();
+            const isFillInBlank = rawQType === 'fill_in_the_blank' || (!q.options || q.options.length === 0);
+            const isTrueFalse = rawQType === 'true_false';
             return {
-                type: isFillInBlank ? 'fill_in_the_blank' : 'mcq',
+                type: isFillInBlank ? 'fill_in_the_blank' : (isTrueFalse ? 'true_false' : 'mcq'),
                 question: cleanLatexChemistry(q.question),
                 diagramSvg: q.diagramSvg || null,
                 diagramUrl: q.diagramUrl || null,
@@ -1743,6 +1806,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
         timeLimitMinutes = 10,
         maxAttempts = 1,
         questions = [],
+        attachments = [],
         status = 'published'
     } = req.body;
 
@@ -1776,6 +1840,7 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
             timeLimitMinutes: Math.max(parseInt(timeLimitMinutes) || 10, 1),
             maxAttempts: Math.max(parseInt(maxAttempts) || 1, 1),
             questions: sanitizedQuestions,
+            ...(Array.isArray(attachments) ? { attachments } : {}),
             status: status === 'draft' ? 'draft' : 'published',
             createdById: req.user.id,
             schoolId: req.user.schoolId || null
@@ -1804,6 +1869,7 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
         timeLimitMinutes,
         maxAttempts,
         questions,
+        attachments,
         status
     } = req.body;
 
@@ -1834,6 +1900,7 @@ router.put('/:id', authenticate, asyncHandler(async (req, res) => {
             ...(timeLimitMinutes !== undefined ? { timeLimitMinutes: Math.max(parseInt(timeLimitMinutes) || 10, 1) } : {}),
             ...(maxAttempts !== undefined ? { maxAttempts: Math.max(parseInt(maxAttempts) || 1, 1) } : {}),
             ...(Array.isArray(questions) ? { questions: sanitizedQuestions, totalQuestions: sanitizedQuestions.length } : {}),
+            ...(Array.isArray(attachments) ? { attachments } : {}),
             ...(status !== undefined ? { status } : {}),
             updatedAt: new Date()
         }
@@ -2682,6 +2749,15 @@ router.post('/:id/assign', authenticate, asyncHandler(async (req, res) => {
         targetStudentIds,
         assignedById: req.user.id
     });
+
+    if (Array.isArray(quiz.attachments) && quiz.attachments.length > 0) {
+        await grantLinkedResourcesAccess(quiz.attachments, {
+            sharedById: req.user.id,
+            classIds: [...(targetClassId ? [targetClassId] : []), ...(Array.isArray(targetClassIds) ? targetClassIds : [])],
+            groupIds: [...(targetGroupId ? [targetGroupId] : []), ...(Array.isArray(targetGroupIds) ? targetGroupIds : [])],
+            studentIds: [...(targetStudentId ? [targetStudentId] : []), ...(Array.isArray(targetStudentIds) ? targetStudentIds : [])]
+        }).catch((err) => console.warn('[QuizAssign] Linked resources share warning:', err.message));
+    }
 
     res.json({
         success: true,

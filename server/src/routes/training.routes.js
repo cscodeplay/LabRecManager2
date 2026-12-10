@@ -14,6 +14,7 @@ const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { spawnSync } = require('child_process');
 const aiService = require('../services/ai.service');
 const workspaceService = require('../services/workspace.service');
+const { grantLinkedResourcesAccess } = require('../utils/linkedResourceShare');
 const multer = require('multer');
 const { PDFParse } = require('pdf-parse');
 const upload = multer({
@@ -2333,6 +2334,15 @@ router.post('/modules/:id/assign', authenticate, authorize('admin', 'principal',
 
     if (targets.length > 0) {
         await Promise.all(targets);
+    }
+
+    if (Array.isArray(mod.pedagogyConfig?.linkedResources) && mod.pedagogyConfig.linkedResources.length > 0) {
+        await grantLinkedResourcesAccess(mod.pedagogyConfig.linkedResources, {
+            sharedById: req.user.id,
+            classIds: Array.isArray(classIds) ? classIds : [],
+            groupIds: Array.isArray(groupIds) ? groupIds : [],
+            studentIds: Array.isArray(studentIds) ? studentIds : []
+        }).catch((err) => console.warn('[TrainingAssign] Linked resources share warning:', err.message));
     }
 
     res.status(201).json({

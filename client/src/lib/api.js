@@ -910,6 +910,7 @@ export const aiAPI = {
     voiceCommand: (data) => api.post('/ai/voice-command', data),
     generateImage: (data) => api.post('/ai/generate-image', data),
     generateDiagram: (data) => api.post('/ai/generate-diagram', data),
+    getStatus: (force = false) => api.get('/ai/status', { params: force ? { force: 'true' } : {} }),
     getConfig: () => api.get('/ai/config'),
     saveConfig: (data) => api.post('/ai/config', data),
     testProvider: (data) => api.post('/ai/test-provider', data),

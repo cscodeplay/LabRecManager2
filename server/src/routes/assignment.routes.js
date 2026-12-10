@@ -8,6 +8,7 @@ const { uploadMultiple } = require('../middleware/upload');
 const { asyncHandler } = require('../middleware/errorHandler');
 const cloudinary = require('../services/cloudinary');
 const notificationService = require('../services/notificationService');
+const { grantLinkedResourcesAccess } = require('../utils/linkedResourceShare');
 
 // Configure multer for memory storage (for PDF uploads to Cloudinary)
 const pdfUpload = multer({
@@ -557,7 +558,7 @@ router.post('/', authenticate, authorize('instructor', 'lab_assistant', 'admin',
         procedure, procedureHindi, expectedOutput, referenceCode,
         maxMarks, passingMarks, vivaMarks, practicalMarks, outputMarks,
         lateSubmissionAllowed, latePenaltyPercent,
-        status, trainingModuleId
+        status, trainingModuleId, attachments
     } = req.body;
 
     // Use X-Academic-Session header as fallback for academicYearId
@@ -595,7 +596,8 @@ router.post('/', authenticate, authorize('instructor', 'lab_assistant', 'admin',
             lateSubmissionAllowed: lateSubmissionAllowed !== false,
             latePenaltyPercent: latePenaltyPercent || 10,
             status: status || 'draft',
-            trainingModuleId: trainingModuleId === "" ? null : trainingModuleId
+            trainingModuleId: trainingModuleId === "" ? null : trainingModuleId,
+            ...(Array.isArray(attachments) ? { attachments } : {})
         },
         include: {
             subject: true,
@@ -664,7 +666,7 @@ router.put('/:id', authenticate, authorize('instructor', 'lab_assistant', 'admin
             'expectedOutput', 'referenceCode', 'programmingLanguage',
             'maxMarks', 'passingMarks', 'vivaMarks', 'practicalMarks', 'outputMarks',
             'lateSubmissionAllowed', 'latePenaltyPercent', 'status',
-            'subjectId', 'labId', 'trainingModuleId'
+            'subjectId', 'labId', 'trainingModuleId', 'attachments'
         ];
 
         for (const field of allowedFields) {
@@ -783,7 +785,7 @@ router.post('/:id/targets', authenticate, authorize('instructor', 'lab_assistant
     // Get assignment details for logging
     const assignment = await prisma.assignment.findUnique({
         where: { id: req.params.id },
-        select: { id: true, title: true, schoolId: true }
+        select: { id: true, title: true, schoolId: true, attachments: true }
     });
 
     if (!assignment) {
@@ -829,6 +831,17 @@ router.post('/:id/targets', authenticate, authorize('instructor', 'lab_assistant
     });
 
     // Log the assignment action (wrapped in try-catch)
+    try {
+        await grantLinkedResourcesAccess(assignment.attachments, {
+            sharedById: req.user.id,
+            classIds: targetType === 'class' ? [targetId] : [],
+            groupIds: targetType === 'group' ? [targetId] : [],
+            studentIds: targetType === 'student' ? [targetId] : []
+        });
+    } catch (shareErr) {
+        console.warn('[AssignmentTarget] Auto-share linked resources warning:', shareErr.message);
+    }
+
     try {
         await prisma.activityLog.create({
             data: {

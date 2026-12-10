@@ -131,7 +131,7 @@ export default function AdminTrainingModules() {
     }
 
     return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+        <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 pb-[calc(3rem+env(safe-area-inset-bottom))]">
             <PageHeader title="Training Module Builder" titleHindi="प्रशिक्षण मॉड्यूल निर्माता">
                 <div className="flex items-center gap-3">
                     <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -155,7 +155,7 @@ export default function AdminTrainingModules() {
 
                     <button 
                         onClick={() => setShowWizard(true)} 
-                        className="btn bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold shadow-lg shadow-indigo-600/20 text-xs py-2 px-4 rounded-xl flex items-center gap-2 transition"
+                        className="btn bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold shadow-lg shadow-indigo-600/20 text-xs py-2.5 px-4 min-h-[44px] rounded-xl flex items-center gap-2 transition"
                     >
                         <Sparkles className="w-4 h-4" /> ✨ Create Course Module
                     </button>
@@ -515,17 +515,17 @@ export default function AdminTrainingModules() {
 
             {/* Quick Edit Module Metadata Modal */}
             {showEditModal && (
-                <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center z-50 p-4">
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-lg shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-                        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md flex items-center justify-center z-50 p-3 sm:p-4">
+                    <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-lg max-h-[90dvh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                        <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
                             <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
                                 <Edit3 className="w-4 h-4 text-indigo-500" /> Edit Course Settings
                             </h3>
-                            <button onClick={() => setShowEditModal(false)} className="p-1.5 text-slate-400 hover:text-slate-600">
+                            <button onClick={() => setShowEditModal(false)} className="p-1.5 min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600">
                                 ✕
                             </button>
                         </div>
-                        <form onSubmit={handleSaveModule} className="p-6 space-y-4">
+                        <form onSubmit={handleSaveModule} className="p-6 space-y-4 overflow-y-auto">
                             <div>
                                 <label className="label">Course Title *</label>
                                 <input
@@ -599,10 +599,10 @@ export default function AdminTrainingModules() {
                                 </div>
                             </div>
                             <div className="pt-2 flex justify-end gap-2">
-                                <button type="button" onClick={() => setShowEditModal(false)} className="btn btn-secondary text-xs">
+                                <button type="button" onClick={() => setShowEditModal(false)} className="btn btn-secondary text-xs min-h-[44px] px-4">
                                     Cancel
                                 </button>
-                                <button type="submit" className="btn btn-primary text-xs font-bold">
+                                <button type="submit" className="btn btn-primary text-xs font-bold min-h-[44px] px-5">
                                     Save Changes
                                 </button>
                             </div>

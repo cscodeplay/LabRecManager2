@@ -4,18 +4,22 @@ import { useState, useEffect } from 'react';
 import {
     Sparkles, Upload, FileText, CheckCircle2, AlertCircle, X,
     Loader2, Trash2, Plus, Edit2, Check, Calendar, Users, Award,
-    Code, ArrowRight, ArrowLeft, RefreshCw, Cpu
+    Code, ArrowRight, ArrowLeft, RefreshCw, Cpu, Link2
 } from 'lucide-react';
 import { subjectsAPI, aiAPI } from '@/lib/api';
 import toast from 'react-hot-toast';
 import { formatDateTime } from '@/lib/dateUtils';
+import OfficeCloudFileBrowserModal from './OfficeCloudFileBrowserModal';
+
+const MAX_ASSIGNMENT_FILE_BYTES = 40 * 1024 * 1024; // 40MB
 
 export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
     const [step, setStep] = useState(1); // 1: Upload & Input, 2: Loading, 3: Draft Review, 4: Success
-    const [imageFile, setImageFile] = useState(null);
-    const [imagePreview, setImagePreview] = useState(null);
+    const [uploadedFile, setUploadedFile] = useState(null);
+    const [filePreview, setFilePreview] = useState(null);
     const [prompt, setPrompt] = useState('');
-    const [provider, setProvider] = useState('groq'); // 'groq' | 'gemini'
+    const [linkedFiles, setLinkedFiles] = useState([]);
+    const [showLinkModal, setShowLinkModal] = useState(false);
     
     // Marks Breakdown
     const [practicalMarks, setPracticalMarks] = useState(60);
@@ -65,24 +69,44 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
         }
     };
 
-    const handleImageChange = (e) => {
+    const handleFileChange = (e) => {
         const file = e.target.files?.[0];
-        if (file) {
-            if (!file.type.startsWith('image/')) {
-                toast.error('Please upload a valid image file (PNG, JPG, JPEG)');
-                return;
-            }
-            setImageFile(file);
+        if (!file) return;
+
+        const isPdf = file.type === 'application/pdf' || file.name?.toLowerCase().endsWith('.pdf');
+        const isImage = file.type.startsWith('image/');
+        if (!isPdf && !isImage) {
+            toast.error('Please upload a PDF file (max 40MB) or image (PNG, JPG, JPEG, WebP)');
+            return;
+        }
+        if (file.size > MAX_ASSIGNMENT_FILE_BYTES) {
+            toast.error('File exceeds the 40MB maximum limit');
+            return;
+        }
+
+        setUploadedFile(file);
+        if (isPdf) {
+            setFilePreview({
+                kind: 'pdf',
+                name: file.name,
+                size: file.size
+            });
+        } else {
             const reader = new FileReader();
-            reader.onloadend = () => setImagePreview(reader.result);
+            reader.onloadend = () => setFilePreview({
+                kind: 'image',
+                url: reader.result,
+                name: file.name,
+                size: file.size
+            });
             reader.readAsDataURL(file);
         }
     };
 
     const handleParse = async (e) => {
         e?.preventDefault();
-        if (!imageFile && !prompt.trim()) {
-            toast.error('Please upload an image OR enter a prompt instruction!');
+        if (!uploadedFile && !prompt.trim()) {
+            toast.error('Please upload a PDF or image OR enter a prompt instruction!');
             return;
         }
 
@@ -91,9 +115,11 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
 
         try {
             const formData = new FormData();
-            formData.append('image', imageFile);
+            if (uploadedFile) {
+                formData.append('file', uploadedFile);
+            }
             formData.append('prompt', prompt);
-            formData.append('provider', provider);
+            formData.append('provider', 'gemini');
             formData.append('subjectId', selectedSubjectId);
 
             const res = await aiAPI.parseAssignments(formData);
@@ -181,7 +207,8 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                 dueDate: dueDate ? new Date(dueDate).toISOString() : undefined,
                 targetClassIds,
                 targetGroupIds,
-                targetStudentIds
+                targetStudentIds,
+                attachments: linkedFiles
             });
 
             toast.success(`Created & assigned ${extractedAssignments.length} lab tasks successfully! 🎉`);
@@ -197,9 +224,10 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
 
     const resetState = () => {
         setStep(1);
-        setImageFile(null);
-        setImagePreview(null);
+        setUploadedFile(null);
+        setFilePreview(null);
         setPrompt('');
+        setLinkedFiles([]);
         setExtractedAssignments([]);
         setTargetResolution(null);
     };
@@ -207,8 +235,8 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-4xl max-h-[92dvh] flex flex-col overflow-hidden">
                 
                 {/* Modal Header */}
                 <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-gradient-to-r from-primary-500/10 via-purple-500/5 to-transparent">
@@ -221,7 +249,7 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                 AI Assignment Generator & Assigner
                             </h2>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                                Extract assignments from textbook images & assign via natural language
+                                Extract assignments from PDF manuals (max 40MB) or images &amp; assign via natural language (Global Gemini AI)
                             </p>
                         </div>
                     </div>
@@ -246,34 +274,56 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                 {/* Upload Box */}
                                 <div className="space-y-3">
                                     <label className="block text-sm font-semibold text-slate-900 dark:text-white">
-                                        1. Upload Syllabus / Program List Image <span className="text-slate-400 font-normal">(Optional)</span>
+                                        1. Upload Syllabus / Lab Manual (PDF max 40MB or Image) <span className="text-slate-400 font-normal">(Optional)</span>
                                     </label>
                                     <div className="relative border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-primary-500 rounded-2xl p-6 text-center transition-colors bg-slate-50 dark:bg-slate-800/50 flex flex-col items-center justify-center min-h-[220px]">
-                                        {imagePreview ? (
-                                            <div className="relative w-full h-48 group">
-                                                <img src={imagePreview} alt="Syllabus Preview" className="w-full h-full object-contain rounded-xl" />
-                                                <button
-                                                    type="button"
-                                                    onClick={() => { setImageFile(null); setImagePreview(null); }}
-                                                    className="absolute top-2 right-2 p-2 bg-red-600 text-white rounded-xl shadow hover:bg-red-700 transition"
-                                                    title="Remove Image"
-                                                >
-                                                    <Trash2 className="w-4 h-4" />
-                                                </button>
-                                            </div>
+                                        {filePreview ? (
+                                            filePreview.kind === 'pdf' ? (
+                                                <div className="relative w-full py-6 px-4 flex flex-col items-center justify-center rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm">
+                                                    <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 flex items-center justify-center mb-3">
+                                                        <FileText className="w-6 h-6" />
+                                                    </div>
+                                                    <p className="text-sm font-semibold text-slate-900 dark:text-white max-w-full truncate px-6">
+                                                        {filePreview.name}
+                                                    </p>
+                                                    <p className="text-xs text-slate-500 mt-1">
+                                                        PDF Document • {(filePreview.size / (1024 * 1024)).toFixed(2)} MB (Max 40 MB)
+                                                    </p>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setUploadedFile(null); setFilePreview(null); }}
+                                                        className="absolute top-2 right-2 p-2 bg-red-600 text-white rounded-xl shadow hover:bg-red-700 transition min-h-[36px] min-w-[36px] flex items-center justify-center"
+                                                        title="Remove PDF"
+                                                    >
+                                                        <Trash2 className="w-4 h-4" />
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <div className="relative w-full h-48 group">
+                                                    <img src={filePreview.url} alt="Syllabus Preview" className="w-full h-full object-contain rounded-xl" />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setUploadedFile(null); setFilePreview(null); }}
+                                                        className="absolute top-2 right-2 p-2 bg-red-600 text-white rounded-xl shadow hover:bg-red-700 transition min-h-[36px] min-w-[36px] flex items-center justify-center"
+                                                        title="Remove Image"
+                                                    >
+                                                        <Trash2 className="w-4 h-4" />
+                                                    </button>
+                                                </div>
+                                            )
                                         ) : (
                                             <>
                                                 <div className="w-12 h-12 rounded-2xl bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 flex items-center justify-center mb-3">
                                                     <Upload className="w-6 h-6" />
                                                 </div>
                                                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                                                    Click or Drag & Drop photo of textbook/syllabus
+                                                    Click or tap to upload a syllabus PDF or photo
                                                 </p>
-                                                <p className="text-xs text-slate-400 mt-1">PNG, JPG, JPEG up to 10MB</p>
+                                                <p className="text-xs text-slate-400 mt-1">PDF (up to 40MB) or PNG, JPG, JPEG, WebP</p>
                                                 <input
                                                     type="file"
-                                                    accept="image/*"
-                                                    onChange={handleImageChange}
+                                                    accept=".pdf,application/pdf,image/*"
+                                                    onChange={handleFileChange}
                                                     className="absolute inset-0 opacity-0 cursor-pointer"
                                                 />
                                             </>
@@ -304,14 +354,15 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                 AI Engine
                                             </label>
-                                            <select
-                                                value={provider}
-                                                onChange={(e) => setProvider(e.target.value)}
-                                                className="w-full p-2.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none font-medium"
-                                            >
-                                                <option value="groq">Groq (Llama 3.2 Vision - Default)</option>
-                                                <option value="gemini">Google Gemini 2.0 Flash</option>
-                                            </select>
+                                            <div className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 flex items-center justify-between gap-2 min-h-[38px]">
+                                                <span className="font-semibold flex items-center gap-1.5 truncate">
+                                                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                                    Global Gemini AI
+                                                </span>
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300 shrink-0">
+                                                    PDF 40MB
+                                                </span>
+                                            </div>
                                         </div>
                                         <div>
                                             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -388,10 +439,10 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                 <Sparkles className="w-6 h-6 text-purple-500 absolute -top-2 -right-2 animate-bounce" />
                             </div>
                             <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                                Extracting Tasks with {provider === 'groq' ? 'Groq Llama Vision' : 'Google Gemini 2.0'}...
+                                Extracting Tasks with Global Gemini AI...
                             </h3>
                             <p className="text-xs text-slate-500 max-w-md mx-auto">
-                                Analyzing image content, extracting problem statements, aims, and resolving target classes/groups from your prompt...
+                                Analyzing PDF/image content, extracting problem statements, aims, and resolving target classes/groups from your prompt...
                             </p>
                         </div>
                     )}
@@ -520,6 +571,49 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                     </select>
                                 </div>
                             </div>
+
+                            {/* Link Office / Cloud Files (Reference-Only, Zero Duplication) */}
+                            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                                            <Link2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                                            Link Office &amp; Cloud Reference Files (Optional)
+                                        </h4>
+                                        <p className="text-[11px] text-slate-500 mt-0.5">
+                                            Linked by reference only with automatic read-only access for assigned students.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLinkModal(true)}
+                                        className="px-3 py-2 min-h-[38px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5 transition shadow-xs"
+                                    >
+                                        <Link2 className="w-3.5 h-3.5" /> Browse &amp; Link Files
+                                    </button>
+                                </div>
+                                {linkedFiles.length > 0 && (
+                                    <div className="flex flex-wrap gap-2">
+                                        {linkedFiles.map((rf) => (
+                                            <span
+                                                key={`${rf.source || 'file'}-${rf.id}`}
+                                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs text-slate-700 dark:text-slate-200"
+                                            >
+                                                <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                                <span className="max-w-[180px] truncate font-medium">{rf.name || rf.title}</span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setLinkedFiles(prev => prev.filter(item => item.id !== rf.id))}
+                                                    className="p-0.5 text-slate-400 hover:text-red-500 transition"
+                                                    title="Unlink file"
+                                                >
+                                                    <X className="w-3.5 h-3.5" />
+                                                </button>
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
                         </div>
                     )}
 
@@ -540,21 +634,21 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                 </div>
 
                 {/* Modal Footer Controls */}
-                <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+                <div className="px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:py-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3">
                     {step === 1 && (
                         <>
                             <button
                                 type="button"
                                 onClick={() => { resetState(); onClose(); }}
-                                className="px-4 py-2.5 text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl transition"
+                                className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl transition"
                             >
                                 Cancel
                             </button>
                             <button
                                 type="button"
                                 onClick={handleParse}
-                                disabled={(!imageFile && !prompt.trim()) || loading}
-                                className="px-6 py-2.5 bg-gradient-to-r from-primary-600 to-purple-600 hover:from-primary-700 hover:to-purple-700 text-white font-semibold rounded-xl transition shadow-md flex items-center gap-2 text-sm disabled:opacity-50"
+                                disabled={(!uploadedFile && !prompt.trim()) || loading}
+                                className="px-6 py-2.5 min-h-[44px] bg-gradient-to-r from-primary-600 to-purple-600 hover:from-primary-700 hover:to-purple-700 text-white font-semibold rounded-xl transition shadow-md flex items-center gap-2 text-sm disabled:opacity-50"
                             >
                                 <Sparkles className="w-4 h-4" /> Extract Tasks with AI
                             </button>
@@ -566,7 +660,7 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                             <button
                                 type="button"
                                 onClick={() => setStep(1)}
-                                className="px-4 py-2.5 text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl transition flex items-center gap-1"
+                                className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-xl transition flex items-center gap-1"
                             >
                                 <ArrowLeft className="w-4 h-4" /> Back to Upload
                             </button>
@@ -574,10 +668,10 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                                 type="button"
                                 onClick={handleBatchCreate}
                                 disabled={submitting || extractedAssignments.length === 0}
-                                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl transition shadow-md flex items-center gap-2 text-sm disabled:opacity-50"
+                                className="px-6 py-2.5 min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl transition shadow-md flex items-center gap-2 text-sm disabled:opacity-50"
                             >
                                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                                Confirm & Publish All ({extractedAssignments.length})
+                                Confirm &amp; Publish All ({extractedAssignments.length})
                             </button>
                         </>
                     )}
@@ -586,7 +680,7 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                         <button
                             type="button"
                             onClick={() => { resetState(); onClose(); }}
-                            className="ml-auto px-6 py-2.5 bg-primary-600 hover:bg-primary-700 text-white font-semibold rounded-xl transition shadow-md text-sm"
+                            className="ml-auto px-6 py-2.5 min-h-[44px] bg-primary-600 hover:bg-primary-700 text-white font-semibold rounded-xl transition shadow-md text-sm"
                         >
                             Done
                         </button>
@@ -594,6 +688,19 @@ export default function AIAssignmentGenerator({ isOpen, onClose, onSuccess }) {
                 </div>
 
             </div>
+
+            <OfficeCloudFileBrowserModal
+                isOpen={showLinkModal}
+                onClose={() => setShowLinkModal(false)}
+                mode="link"
+                multiple={true}
+                title="Link Reference Files to AI Assignments"
+                selectedIds={linkedFiles.map(f => f.id)}
+                onConfirmLinks={(files) => {
+                    setLinkedFiles(files || []);
+                    setShowLinkModal(false);
+                }}
+            />
         </div>
     );
 }

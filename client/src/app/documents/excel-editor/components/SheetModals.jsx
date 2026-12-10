@@ -17,6 +17,7 @@ import {
     formatCellDisplayValue
 } from '../utils/sheetHelpers';
 import api from '@/lib/api';
+import OfficeCloudFileBrowserModal from '@/components/OfficeCloudFileBrowserModal';
 
 /**
  * Unified container for LabSheets modals & floating overlays:
@@ -244,47 +245,6 @@ export default function SheetModals({
 
     const [resizePxDraft, setResizePxDraft] = useState('');
     const [showResizeBox, setShowResizeBox] = useState(false);
-
-    const [cloudDocsList, setCloudDocsList] = useState([]);
-    const [cloudDocsLoading, setCloudDocsLoading] = useState(false);
-    const [cloudDocsQuery, setCloudDocsQuery] = useState('');
-
-    useEffect(() => {
-        if (!showCloudOpenModal) return;
-        let cancelled = false;
-        setCloudDocsLoading(true);
-        Promise.all([
-            api.get('/office/documents?limit=40').catch(() => ({ data: { data: [] } })),
-            api.get('/documents?limit=50').catch(() => ({ data: { data: { documents: [] } } }))
-        ]).then(([offRes, docRes]) => {
-            if (cancelled) return;
-            const offList = Array.isArray(offRes.data?.data) ? offRes.data.data : [];
-            const rawDocs = Array.isArray(docRes.data?.data?.documents)
-                ? docRes.data.data.documents
-                : Array.isArray(docRes.data?.data) ? docRes.data.data : [];
-            const excelDocs = rawDocs.filter((d) => {
-                const name = String(d.name || d.fileName || '').toLowerCase();
-                return /\.(xlsx|xls|csv)$/i.test(name) || String(d.fileType || '').toLowerCase().includes('sheet');
-            }).map((d) => ({
-                id: d.id,
-                title: d.name || d.fileName || 'Spreadsheet',
-                updated_at: d.updatedAt || d.createdAt,
-                source: 'CloudVault'
-            }));
-            const officeExcels = offList
-                .filter((d) => String(d.doc_type || '').toLowerCase() === 'excel')
-                .map((d) => ({
-                    id: d.id,
-                    title: d.title || 'Workbook',
-                    updated_at: d.updated_at,
-                    source: 'Office Cloud'
-                }));
-            setCloudDocsList([...officeExcels, ...excelDocs]);
-        }).finally(() => {
-            if (!cancelled) setCloudDocsLoading(false);
-        });
-        return () => { cancelled = true; };
-    }, [showCloudOpenModal]);
 
     useEffect(() => {
         setShowResizeBox(false);
@@ -1561,58 +1521,15 @@ export default function SheetModals({
                 );
             })()}
 
-            {/* 15. Inline Open Cloud Workbook Dialog (without leaving LabSheets) */}
-            {showCloudOpenModal && (
-                <div className={overlayCls} onClick={(e) => e.target === e.currentTarget && onCloseCloudOpenModal?.()}>
-                    <div className={`${cardCls} max-w-lg p-5 space-y-3 text-xs`}>
-                        <div className="flex items-center justify-between font-bold text-sm">
-                            <span className="flex items-center gap-2"><Cloud size={15} className="text-sky-500" /> Open Cloud Spreadsheet</span>
-                            <button type="button" onClick={onCloseCloudOpenModal}><X size={15} /></button>
-                        </div>
-                        <div className="relative">
-                            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
-                            <input
-                                type="text"
-                                value={cloudDocsQuery}
-                                onChange={(e) => setCloudDocsQuery(e.target.value)}
-                                placeholder="Search workbooks & uploaded .xlsx / .csv files..."
-                                className={`${inputCls} pl-8`}
-                                autoFocus
-                            />
-                        </div>
-                        <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
-                            {cloudDocsLoading ? (
-                                <div className="py-10 text-center opacity-60">Loading Cloud spreadsheets...</div>
-                            ) : cloudDocsList.filter((d) => !cloudDocsQuery.trim() || String(d.title || '').toLowerCase().includes(cloudDocsQuery.trim().toLowerCase())).length === 0 ? (
-                                <div className="py-10 text-center opacity-60">No matching Cloud spreadsheets found.</div>
-                            ) : (
-                                cloudDocsList
-                                    .filter((d) => !cloudDocsQuery.trim() || String(d.title || '').toLowerCase().includes(cloudDocsQuery.trim().toLowerCase()))
-                                    .map((item) => (
-                                        <button
-                                            key={`${item.source}-${item.id}`}
-                                            type="button"
-                                            onClick={() => onOpenCloudDoc?.(item)}
-                                            className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
-                                                isDark ? 'border-slate-800 bg-slate-950 hover:border-emerald-500' : 'border-slate-200 bg-slate-50 hover:border-emerald-500'
-                                            }`}
-                                        >
-                                            <div className="min-w-0 flex-1">
-                                                <div className="font-semibold truncate">{item.title}</div>
-                                                <div className="text-[10px] opacity-60">
-                                                    {item.source}{item.updated_at ? ` • ${new Date(item.updated_at).toLocaleDateString()}` : ''}
-                                                </div>
-                                            </div>
-                                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-semibold text-[10px] shrink-0">
-                                                Open Tab
-                                            </span>
-                                        </button>
-                                    ))
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
+            {/* 15. Inline OS-Style Open Cloud Workbook Dialog (without leaving LabSheets) */}
+            <OfficeCloudFileBrowserModal
+                isOpen={Boolean(showCloudOpenModal)}
+                onClose={() => onCloseCloudOpenModal?.()}
+                mode="open"
+                appType="excel"
+                title="Open Spreadsheet from Cloud"
+                onSelectFile={(item) => onOpenCloudDoc?.(item)}
+            />
         </>
     );
 }

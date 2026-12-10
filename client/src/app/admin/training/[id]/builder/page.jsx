@@ -8,7 +8,7 @@ import {
     Lightbulb, Trash2, Edit3, Lock, Trophy, CheckCircle,
     AlertTriangle, XCircle, Sparkles, FlaskConical, Eye,
     GripVertical, Send, Users, Calendar, Globe, Settings, Clock,
-    CheckSquare, FileText, Code2, RefreshCw, X, UserCheck, GraduationCap, BarChart2
+    CheckSquare, FileText, Code2, RefreshCw, X, UserCheck, GraduationCap, BarChart2, Link2, ExternalLink
 } from 'lucide-react';
 import { useAuthStore } from '@/lib/store';
 import api, { trainingAPI, classesAPI } from '@/lib/api';
@@ -22,6 +22,7 @@ import StudentTheoryViewer from '@/components/StudentTheoryViewer';
 import ModuleAssignmentModal from '@/components/ModuleAssignmentModal';
 import AdminTrainingProgressModal from '@/components/AdminTrainingProgressModal';
 import GreenSegmentedSpinner from '@/components/GreenSegmentedSpinner';
+import OfficeCloudFileBrowserModal from '@/components/OfficeCloudFileBrowserModal';
 
 // --- Pedagogy Score Engine ---
 function computePedagogyScore(moduleData) {
@@ -247,7 +248,8 @@ export default function PedagogyBuilderPage() {
 
     // Config Modal
     const [showConfigModal, setShowConfigModal] = useState(false);
-    const [configForm, setConfigForm] = useState({ useBlooms: false, useObjectives: false, useTimeLimit: false });
+    const [configForm, setConfigForm] = useState({ useBlooms: false, useObjectives: false, useTimeLimit: false, linkedResources: [] });
+    const [showLinkModal, setShowLinkModal] = useState(false);
 
     // Editing State Trackers
     const [editingUnitId, setEditingUnitId] = useState(null);
@@ -337,6 +339,7 @@ export default function PedagogyBuilderPage() {
         setShowEditModuleModal(false);
         setShowDeleteModuleModal(false);
         setShowProgressModal(false);
+        setShowLinkModal(false);
     };
 
     const handleDeleteEntireModule = async () => {
@@ -497,7 +500,7 @@ export default function PedagogyBuilderPage() {
             ]);
             const mod = modRes.data.data.module;
             setModuleData(mod);
-            setConfigForm(mod.pedagogyConfig || { useBlooms: false, useObjectives: false, useTimeLimit: false });
+            setConfigForm({ useBlooms: false, useObjectives: false, useTimeLimit: false, linkedResources: [], ...(mod.pedagogyConfig || {}) });
             setClasses(classesRes.data?.data?.classes || []);
             setUnitForm(f => ({ ...f, unitNumber: (mod.units?.length || 0) + 1 }));
             if (!activeUnitId && mod.units?.length > 0) {
@@ -995,11 +998,11 @@ export default function PedagogyBuilderPage() {
     };
 
     return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+        <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 pb-[calc(3rem+env(safe-area-inset-bottom))]">
             {/* Top Bar */}
             <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30">
                 <div className="max-w-[1600px] mx-auto px-4 sm:px-6 py-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
                             <button onClick={() => router.push('/admin/training')} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition">
                                 <ArrowLeft className="w-5 h-5 text-slate-500" />
@@ -1088,10 +1091,21 @@ export default function PedagogyBuilderPage() {
                                 </div>
                             </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                                onClick={() => setShowLinkModal(true)}
+                                className="btn btn-secondary text-xs min-h-[40px] py-2 px-3 rounded-xl flex items-center gap-1.5 font-bold text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
+                                title="Link Office & Cloud Reference Materials"
+                            >
+                                <Link2 className="w-4 h-4 text-indigo-500" />
+                                <span className="hidden sm:inline">Linked Files</span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/60 text-[10px] font-extrabold">
+                                    {(moduleData?.pedagogyConfig?.linkedResources || []).length}
+                                </span>
+                            </button>
                             <button
                                 onClick={() => { closeAllModals(); setShowProgressModal(true); }}
-                                className="btn btn-secondary text-xs py-2 px-3 rounded-xl flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400"
+                                className="btn btn-secondary text-xs min-h-[40px] py-2 px-3 rounded-xl flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400"
                                 title="View Student Training Progress Dashboard"
                             >
                                 <BarChart2 className="w-4 h-4 text-emerald-500" />
@@ -2295,9 +2309,59 @@ export default function PedagogyBuilderPage() {
                                     <div className="text-xs text-slate-500 mt-0.5">Add hard or soft time limits to practice exercises.</div>
                                 </div>
                             </label>
+
+                            {/* Linked Office & Cloud Reference Files */}
+                            <div className="p-3 bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-800 rounded-xl space-y-2.5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <div className="font-semibold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                                            <Link2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                                            Linked Office &amp; Cloud Files
+                                        </div>
+                                        <div className="text-[11px] text-slate-500 mt-0.5">
+                                            Reference-only linking; students get read access when assigned.
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLinkModal(true)}
+                                        className="px-3 py-1.5 min-h-[36px] rounded-lg text-xs font-bold bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 transition"
+                                    >
+                                        Browse Files
+                                    </button>
+                                </div>
+                                {Array.isArray(configForm.linkedResources) && configForm.linkedResources.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {configForm.linkedResources.map((rf) => (
+                                            <span
+                                                key={`${rf.source || 'file'}-${rf.id}`}
+                                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
+                                            >
+                                                <FileText className="w-3 h-3 text-indigo-500 shrink-0" />
+                                                <span className="max-w-[160px] truncate font-medium">{rf.name || rf.title}</span>
+                                                {(rf.viewerUrl || rf.url) && (
+                                                    <a href={rf.viewerUrl || rf.url} target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:text-indigo-600">
+                                                        <ExternalLink className="w-3 h-3" />
+                                                    </a>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setConfigForm(f => ({
+                                                        ...f,
+                                                        linkedResources: (f.linkedResources || []).filter(item => item.id !== rf.id)
+                                                    }))}
+                                                    className="text-slate-400 hover:text-rose-500"
+                                                >
+                                                    <X className="w-3 h-3" />
+                                                </button>
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
                         </div>
                         <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex gap-3 rounded-b-2xl">
-                            <button onClick={() => setShowConfigModal(false)} className="btn btn-secondary flex-1">Cancel</button>
+                            <button onClick={() => setShowConfigModal(false)} className="btn btn-secondary flex-1 min-h-[44px]">Cancel</button>
                             <button 
                                 onClick={async () => {
                                     try {
@@ -2309,8 +2373,9 @@ export default function PedagogyBuilderPage() {
                                         toast.error('Failed to save configuration');
                                     }
                                 }} 
-                                className="btn btn-primary flex-1"
+                                className="btn btn-primary flex-1 min-h-[44px] font-bold"
                             >
+                                Save Configuration
                             </button>
                         </div>
                     </div>
@@ -2796,6 +2861,31 @@ export default function PedagogyBuilderPage() {
                 confirmText="Delete Module"
                 type="danger"
                 loading={isDeletingModule}
+            />
+            <OfficeCloudFileBrowserModal
+                isOpen={showLinkModal}
+                onClose={() => setShowLinkModal(false)}
+                mode="link"
+                multiple={true}
+                title="Link Office & Cloud Files to Training Module"
+                selectedIds={(configForm.linkedResources || []).map(f => f.id)}
+                onConfirmLinks={async (files) => {
+                    const nextConfig = {
+                        ...configForm,
+                        linkedResources: files || []
+                    };
+                    setConfigForm(nextConfig);
+                    setShowLinkModal(false);
+                    if (!showConfigModal) {
+                        try {
+                            await trainingAPI.updatePedagogyConfig(id, nextConfig);
+                            setModuleData(prev => ({ ...prev, pedagogyConfig: nextConfig }));
+                            toast.success(`Linked ${(files || []).length} reference file(s)`);
+                        } catch {
+                            toast.error('Failed to save linked files');
+                        }
+                    }
+                }}
             />
         </div>
     );
