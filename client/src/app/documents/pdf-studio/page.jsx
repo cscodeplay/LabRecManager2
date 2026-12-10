@@ -647,7 +647,7 @@ function PdfPageCanvas({
                     <RefreshCw size={14} className="animate-spin text-slate-400" />
                 </div>
             )}
-            <canvas ref={canvasRef} className="w-full h-full block shadow-sm rounded-sm" />
+            <canvas ref={canvasRef} data-pdf-render="true" className="w-full h-full block shadow-sm rounded-sm" />
         </div>
     );
 }
@@ -4859,7 +4859,7 @@ export default function PdfStudioPage() {
 
     // Marquee Area Selection (Select OCR & Copy Select)
     const handleMarqueeAreaSelect = async (pageIdx, normX1, normY1, normX2, normY2, mode) => {
-        const targetPage = pages[pageIdx];
+        const targetPage = activePages[pageIdx] || pages[pageIdx];
         if (!targetPage) return;
 
         let extractedText = '';
@@ -4962,7 +4962,7 @@ export default function PdfStudioPage() {
         if (!extractedText) {
             try {
                 const container = document.getElementById(`pdf-page-${pageIdx}`);
-                const canvas = container ? container.querySelector('canvas') : null;
+                const canvas = container ? (container.querySelector('canvas[data-pdf-render="true"]') || container.querySelector('canvas')) : null;
                 if (canvas) {
                     const x = Math.min(normX1, normX2) * canvas.width;
                     const y = Math.min(normY1, normY2) * canvas.height;
@@ -5017,7 +5017,7 @@ export default function PdfStudioPage() {
 
     const handleCanvasMouseDown = async (e, pageIdx) => {
         if (sourceDocs.length === 0) return;
-        const targetPage = pages[pageIdx];
+        const targetPage = activePages[pageIdx] || pages[pageIdx];
         if (!targetPage) return;
         setSelectedAnnotationPageIndex(pageIdx);
 
@@ -5405,7 +5405,9 @@ export default function PdfStudioPage() {
 
     const handleCanvasMouseUp = (e, pageIdx) => {
         if (!isDrawingRef.current) return;
-        const activeIdx = pageIdx !== undefined ? pageIdx : activeDrawPageRef.current;
+        const activeIdx = (activeDrawPageRef.current !== null && activeDrawPageRef.current !== undefined)
+            ? activeDrawPageRef.current
+            : pageIdx;
         isDrawingRef.current = false;
         activeDrawPageRef.current = null;
 
@@ -5415,7 +5417,7 @@ export default function PdfStudioPage() {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
         }
 
-        const targetPage = pages[activeIdx];
+        const targetPage = activePages[activeIdx] || pages[activeIdx];
         if (!targetPage) return;
 
         // Complete Marquee Area Selection (Select OCR & Copy Select)
@@ -7963,11 +7965,20 @@ return (
                                                                 onMouseMove={(e) => handleCanvasMouseMove(e, idx)}
                                                                 onMouseUp={(e) => handleCanvasMouseUp(e, idx)}
                                                                 onTouchStart={(e) => {
+                                                                    if (activeTool !== 'select' || selectSubMode !== 'pointer') {
+                                                                        e.preventDefault();
+                                                                    }
                                                                     setSelectedAnnotationPageIndex(idx);
                                                                     handleCanvasMouseDown(e, idx);
                                                                 }}
-                                                                onTouchMove={(e) => handleCanvasMouseMove(e, idx)}
-                                                                onTouchEnd={(e) => handleCanvasMouseUp(e, idx)}
+                                                                onTouchMove={(e) => {
+                                                                    if (isDrawingRef.current) e.preventDefault();
+                                                                    handleCanvasMouseMove(e, idx);
+                                                                }}
+                                                                onTouchEnd={(e) => {
+                                                                    if (isDrawingRef.current) e.preventDefault();
+                                                                    handleCanvasMouseUp(e, idx);
+                                                                }}
                                                             />
 
                                                             {/* Interactive Draggable, Resizable & Deletable Stamps */}
