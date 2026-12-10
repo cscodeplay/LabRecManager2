@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import React, { useMemo, useRef, useState, useCallback, useEffect, useLayoutEffect } from 'react';
 import { Filter, Plus, Sparkles } from 'lucide-react';
 import GridCell from './GridCell';
 import {
@@ -490,8 +490,8 @@ export default function SpreadsheetGrid({
     const matchSet = useMemo(() => new Set(findMatches || []), [findMatches]);
     const currentMatchCoord = findMatches?.[activeMatchIdx] || null;
 
-    // Selection perimeter box
-    const selRect = useMemo(() => {
+    // Selection perimeter box (geometry baseline + exact DOM td measurement for wrapped/resized cells)
+    const geomSelRect = useMemo(() => {
         if (selBounds) {
             return getRangePixelRect(selBounds.minC, selBounds.maxC, selBounds.minR, selBounds.maxR);
         }
@@ -508,6 +508,76 @@ export default function SpreadsheetGrid({
         }
         return null;
     }, [selBounds, selectedParsed, activeSheet?.cells, selectedCell, getRangePixelRect]);
+
+    const [domSelRect, setDomSelRect] = useState(null);
+
+    useLayoutEffect(() => {
+        const wrapper = gridWrapperRef.current;
+        if (!wrapper || !geomSelRect) {
+            setDomSelRect(null);
+            return;
+        }
+        const minC = selBounds ? selBounds.minC : selectedParsed?.col;
+        const maxC = selBounds ? selBounds.maxC : (selectedParsed ? selectedParsed.col + Math.max(1, Number(activeSheet?.cells?.[selectedCell]?.colSpan) || 1) - 1 : undefined);
+        const minR = selBounds ? selBounds.minR : selectedParsed?.row;
+        const maxR = selBounds ? selBounds.maxR : (selectedParsed ? selectedParsed.row + Math.max(1, Number(activeSheet?.cells?.[selectedCell]?.rowSpan) || 1) - 1 : undefined);
+        if (minC === undefined || maxC === undefined || minR === undefined || maxR === undefined) {
+            setDomSelRect(null);
+            return;
+        }
+        // Keep CSS sticky-var rect for frozen panes so scroll pinning stays exact
+        const touchesFrozen =
+            frozenColOffsets[minC] !== undefined ||
+            frozenColOffsets[maxC] !== undefined ||
+            frozenRowOffsets[minR] !== undefined ||
+            frozenRowOffsets[maxR] !== undefined;
+        if (touchesFrozen) {
+            setDomSelRect(null);
+            return;
+        }
+        const startCoord = `${colToLetter(minC)}${minR}`;
+        const endCoord = `${colToLetter(maxC)}${maxR}`;
+        const startTd = wrapper.querySelector(`td[data-cell-coord="${startCoord}"]`);
+        const endTd = startCoord === endCoord ? startTd : wrapper.querySelector(`td[data-cell-coord="${endCoord}"]`);
+        if (!startTd || !endTd) {
+            setDomSelRect(null);
+            return;
+        }
+        const wRect = wrapper.getBoundingClientRect();
+        const sRect = startTd.getBoundingClientRect();
+        const eRect = endTd.getBoundingClientRect();
+        const left = (sRect.left - wRect.left) / scale;
+        const top = (sRect.top - wRect.top) / scale;
+        const right = (eRect.right - wRect.left) / scale;
+        const bottom = (eRect.bottom - wRect.top) / scale;
+        setDomSelRect({
+            ...geomSelRect,
+            left,
+            top,
+            width: Math.max(4, right - left),
+            height: Math.max(4, bottom - top),
+            leftCss: `${left}px`,
+            topCss: `${top}px`,
+            widthCss: `${Math.max(4, right - left)}px`,
+            heightCss: `${Math.max(4, bottom - top)}px`
+        });
+    }, [
+        geomSelRect,
+        selBounds,
+        selectedParsed,
+        selectedCell,
+        activeSheet?.cells,
+        colWidths,
+        rowHeights,
+        densityMode,
+        scale,
+        frozenColOffsets,
+        frozenRowOffsets,
+        viewportSize.width,
+        viewportSize.height
+    ]);
+
+    const selRect = domSelRect || geomSelRect;
 
     // Copy / Cut animated marching-ants rectangle
     const clipboardRect = useMemo(() => {
