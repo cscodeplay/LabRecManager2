@@ -786,7 +786,12 @@ export function cloneSheetsShallow(sheetsArr = []) {
         rowHeights: { ...(sh.rowHeights || {}) },
         hiddenRows: normalizeHiddenIndices(sh.hiddenRows),
         hiddenCols: normalizeHiddenIndices(sh.hiddenCols),
-        charts: Array.isArray(sh.charts) ? sh.charts.map(ch => ({ ...ch })) : []
+        charts: Array.isArray(sh.charts) ? sh.charts.map(ch => ({ ...ch })) : [],
+        pageBreaks: sh.pageBreaks ? {
+            rows: Array.isArray(sh.pageBreaks.rows) ? [...sh.pageBreaks.rows] : [],
+            cols: Array.isArray(sh.pageBreaks.cols) ? [...sh.pageBreaks.cols] : []
+        } : undefined,
+        headerFooter: sh.headerFooter ? normalizeHeaderFooterConfig(sh.headerFooter, sh.name || '') : undefined
     }));
 }
 

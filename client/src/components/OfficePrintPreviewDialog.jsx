@@ -1,20 +1,27 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     X, Printer, Download, LayoutTemplate, ZoomIn, ZoomOut,
-    FileSpreadsheet, FileText, Presentation, Grid, Rows
+    FileSpreadsheet, FileText, Presentation, Grid, Rows, Sliders, Ruler
 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { formatDateLocale } from '@/lib/localeUtils';
 import {
+    MM_TO_PX,
+    MARGIN_PRESETS_MM,
     createDefaultPrintSettings,
     normalizeHeaderFooterConfig,
     parsePageRange,
+    resolveEffectiveMarginsMm,
+    getPaperDimensionsPx,
+    computeSheetPrintPages,
+    getEffectiveSheetHeaderFooter,
     resolvePageHeaderFooterBands,
     isLightHexColor
 } from '@/lib/officePrintShareUtils';
+import InteractiveMarginsOverlay from '@/app/documents/excel-editor/components/SheetRulersAndMarginsOverlay';
 
 export default function OfficePrintPreviewDialog({
     isOpen,
@@ -29,10 +36,20 @@ export default function OfficePrintPreviewDialog({
     onExportPdf,
     exportingPdf = false,
     isDark = false,
-    previewMeta = {}
+    previewMeta = {},
+    initialShowMargins = false,
+    onSwitchViewMode,
+    onDragExcelColWidth
 }) {
     const { t } = useTranslation(['office', 'common']);
     const [previewZoom, setPreviewZoom] = useState(0.85);
+    const [showMarginsView, setShowMarginsView] = useState(() => Boolean(initialShowMargins || printSettings?.showMarginsOverlay));
+
+    useEffect(() => {
+        if (isOpen) {
+            setShowMarginsView(Boolean(initialShowMargins || printSettings?.showMarginsOverlay));
+        }
+    }, [isOpen, initialShowMargins, printSettings?.showMarginsOverlay]);
 
     const settings = useMemo(
         () => ({ ...createDefaultPrintSettings(appType), ...(printSettings || {}) }),
@@ -47,10 +64,23 @@ export default function OfficePrintPreviewDialog({
         onChangePrintSettings?.({ ...settings, ...patch });
     };
 
-    const marginCssMap = { narrow: '8mm', normal: '14mm', wide: '24mm' };
-    const marginPadPx = settings.margins === 'narrow' ? 20 : settings.margins === 'wide' ? 48 : 32;
+    const marginsMm = useMemo(() => resolveEffectiveMarginsMm(settings), [settings]);
+    const marginCssMap = {
+        narrow: '10mm',
+        normal: '18mm',
+        wide: '25mm',
+        custom: `${Math.round(marginsMm.topMm)}mm ${Math.round(marginsMm.rightMm)}mm ${Math.round(marginsMm.bottomMm)}mm ${Math.round(marginsMm.leftMm)}mm`
+    };
+    const marginPadPx = {
+        top: Math.round(marginsMm.topMm * MM_TO_PX),
+        bottom: Math.round(marginsMm.bottomMm * MM_TO_PX),
+        left: Math.round(marginsMm.leftMm * MM_TO_PX),
+        right: Math.round(marginsMm.rightMm * MM_TO_PX),
+        header: Math.round(marginsMm.headerMm * MM_TO_PX),
+        footer: Math.round(marginsMm.footerMm * MM_TO_PX)
+    };
 
-    // Excel grid calculation for preview
+    // Excel paginated calculation using shared computeSheetPrintPages engine (1:1 with Page Layout View)
     const excelPreviewSheets = useMemo(() => {
         if (appType !== 'excel') return [];
         const allSheets = Array.isArray(previewMeta.sheets) ? previewMeta.sheets : [];
@@ -60,56 +90,22 @@ export default function OfficePrintPreviewDialog({
             ? allSheets.filter((s) => !s.hidden)
             : [allSheets[activeIdx] || allSheets[0]];
 
-        return list.map((sheet) => {
-            const cells = sheet.cells || {};
-            let maxRow = 1;
-            let maxCol = 1;
-
-            if (settings.scope === 'selection' && previewMeta.selectionRange) {
-                const m = String(previewMeta.selectionRange).match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
-                if (m) {
-                    const colToIdx = (c) => c.split('').reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
-                    const c1 = colToIdx(m[1]);
-                    const r1 = parseInt(m[2], 10);
-                    const c2 = colToIdx(m[3] || m[1]);
-                    const r2 = parseInt(m[4] || m[2], 10);
-                    const minC = Math.min(c1, c2);
-                    const maxC = Math.max(c1, c2);
-                    const minR = Math.min(r1, r2);
-                    const maxR = Math.max(r1, r2);
-                    return {
-                        name: sheet.name || 'Sheet1',
-                        cells,
-                        startRow: minR,
-                        endRow: Math.min(minR + 60, maxR),
-                        startCol: minC,
-                        endCol: Math.min(minC + 20, maxC)
-                    };
-                }
-            }
-
-            Object.keys(cells).forEach((ref) => {
-                const m = ref.match(/^([A-Z]+)(\d+)$/);
-                if (!m) return;
-                const cIdx = m[1].split('').reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0);
-                const rIdx = parseInt(m[2], 10);
-                const cell = cells[ref];
-                if (cell && (cell.val !== '' || cell.formula || cell.bg)) {
-                    if (cIdx > maxCol) maxCol = cIdx;
-                    if (rIdx > maxRow) maxRow = rIdx;
-                }
+        const outPages = [];
+        list.forEach((sheet) => {
+            const plan = computeSheetPrintPages(sheet, settings, { selectionRange: previewMeta.selectionRange });
+            plan.pages.forEach((pg) => {
+                outPages.push({
+                    sheet,
+                    name: sheet.name || 'Sheet1',
+                    cells: sheet.cells || {},
+                    colWidths: sheet.colWidths || {},
+                    rowHeights: sheet.rowHeights || {},
+                    ...pg
+                });
             });
-
-            return {
-                name: sheet.name || 'Sheet1',
-                cells,
-                startRow: 1,
-                endRow: Math.min(Math.max(maxRow, 10), 80),
-                startCol: 0,
-                endCol: Math.min(Math.max(maxCol - 1, 5), 18)
-            };
         });
-    }, [appType, previewMeta.sheets, previewMeta.activeSheetIndex, previewMeta.selectionRange, settings.scope]);
+        return outPages;
+    }, [appType, previewMeta.sheets, previewMeta.activeSheetIndex, previewMeta.selectionRange, settings]);
 
     // Word segments for preview
     const wordSegments = useMemo(() => {
@@ -157,10 +153,10 @@ export default function OfficePrintPreviewDialog({
     const panelCls = isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200';
     const inputCls = isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900';
     const mutedCls = isDark ? 'text-slate-400' : 'text-slate-500';
-    const isLandscape = settings.orientation === 'landscape';
+    const paperDims = getPaperDimensionsPx(settings.pageSize || 'A4', settings.orientation || 'landscape');
     const pageAspectStyle = {
-        width: isLandscape ? (settings.pageSize === 'Letter' ? 792 : 842) : (settings.pageSize === 'Letter' ? 612 : 595),
-        minHeight: isLandscape ? (settings.pageSize === 'Letter' ? 612 : 595) : (settings.pageSize === 'Letter' ? 792 : 842)
+        width: paperDims.widthPx,
+        minHeight: paperDims.heightPx
     };
 
     const colLetter = (idx) => {
@@ -185,10 +181,54 @@ export default function OfficePrintPreviewDialog({
     const AppBadgeIcon = appType === 'excel' ? FileSpreadsheet : appType === 'slides' ? Presentation : FileText;
 
     return (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs">
-            <div className={`w-full max-w-6xl h-[92vh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${surfaceCls}`}>
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-xs office-print-dialog-backdrop">
+            {appType === 'excel' && (
+                <style>{`
+                    @media print {
+                        @page { size: ${settings.pageSize || 'A4'} ${settings.orientation || 'landscape'}; margin: 0; }
+                        body * { visibility: hidden !important; }
+                        .office-excel-print-stage, .office-excel-print-stage * { visibility: visible !important; }
+                        .office-print-dialog-backdrop, .office-print-dialog-shell {
+                            position: static !important;
+                            inset: auto !important;
+                            width: auto !important;
+                            height: auto !important;
+                            max-width: none !important;
+                            max-height: none !important;
+                            overflow: visible !important;
+                            background: transparent !important;
+                            border: none !important;
+                            box-shadow: none !important;
+                            padding: 0 !important;
+                            display: block !important;
+                        }
+                        .office-excel-print-stage {
+                            position: absolute !important;
+                            left: 0 !important;
+                            top: 0 !important;
+                            width: 100% !important;
+                            overflow: visible !important;
+                            padding: 0 !important;
+                            background: #ffffff !important;
+                            display: block !important;
+                        }
+                        .office-excel-print-card {
+                            transform: none !important;
+                            margin: 0 auto !important;
+                            box-shadow: none !important;
+                            page-break-after: always;
+                            break-after: page;
+                        }
+                        .office-excel-print-card:last-child {
+                            page-break-after: auto;
+                            break-after: auto;
+                        }
+                    }
+                `}</style>
+            )}
+            <div className={`office-print-dialog-shell w-full max-w-6xl h-[92dvh] rounded-2xl border shadow-2xl overflow-hidden flex flex-col ${surfaceCls}`}>
                 {/* Dialog Header */}
-                <div className={`px-5 py-3 border-b flex items-center justify-between gap-3 ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'}`}>
+                <div className={`px-4 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2.5 ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'}`}>
                     <div className="flex items-center gap-2.5 min-w-0">
                         <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                             appType === 'excel' ? 'bg-emerald-500/15 text-emerald-500' : appType === 'slides' ? 'bg-amber-500/15 text-amber-500' : 'bg-blue-500/15 text-blue-500'
@@ -198,17 +238,46 @@ export default function OfficePrintPreviewDialog({
                         <div className="min-w-0">
                             <h3 className="text-sm font-bold truncate">{t('print.title', { ns: 'office', defaultValue: 'Print Preview & Page Setup' })} — {title}</h3>
                             <p className={`text-[11px] truncate ${mutedCls}`}>
-                                {settings.pageSize} • {settings.orientation} • {settings.margins} margins
+                                {settings.pageSize} • {settings.orientation} • {settings.margins === 'custom' ? `Custom (${Math.round(marginsMm.leftMm)}/${Math.round(marginsMm.topMm)}mm)` : `${settings.margins} margins`}
                             </p>
                         </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <div className={`flex items-center rounded-lg border px-1 py-0.5 text-xs ${inputCls}`}>
-                            <button type="button" onClick={() => setPreviewZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))} className="p-1 hover:opacity-75" title="Zoom Out"><ZoomOut size={13} /></button>
+                            <button type="button" onClick={() => setPreviewZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))} className="p-1 hover:opacity-75" title="Zoom Out"><ZoomOut size={13} /></button>
                             <span className="px-2 font-mono text-[11px]">{Math.round(previewZoom * 100)}%</span>
                             <button type="button" onClick={() => setPreviewZoom((z) => Math.min(1.3, Number((z + 0.1).toFixed(2))))} className="p-1 hover:opacity-75" title="Zoom In"><ZoomIn size={13} /></button>
                         </div>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const nextVal = !showMarginsView;
+                                setShowMarginsView(nextVal);
+                                updateSetting({ showMarginsOverlay: nextVal });
+                            }}
+                            aria-pressed={showMarginsView}
+                            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${
+                                showMarginsView
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                    : `${inputCls} hover:border-indigo-500`
+                            }`}
+                            title="Toggle interactive draggable Margin & Column guides (Show Margins)"
+                        >
+                            <Sliders size={13} />
+                            Show Margins
+                        </button>
+                        {appType === 'excel' && onSwitchViewMode && (
+                            <button
+                                type="button"
+                                onClick={() => { onSwitchViewMode('page_layout'); onClose?.(); }}
+                                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${inputCls} hover:border-emerald-500`}
+                                title="Edit headers, footers & cells directly in Excel Page Layout View"
+                            >
+                                <Ruler size={13} className="text-emerald-500" />
+                                Page Layout View
+                            </button>
+                        )}
                         {onOpenHeaderFooter && (
                             <button
                                 type="button"
@@ -219,15 +288,17 @@ export default function OfficePrintPreviewDialog({
                                 Headers &amp; Footers
                             </button>
                         )}
-                        <button
-                            type="button"
-                            onClick={() => onExportPdf?.(settings)}
-                            disabled={exportingPdf}
-                            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${isDark ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-100' : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-800'} disabled:opacity-50`}
-                        >
-                            <Download size={13} />
-                            {exportingPdf ? 'Building PDF...' : 'Export PDF'}
-                        </button>
+                        {onExportPdf && (
+                            <button
+                                type="button"
+                                onClick={() => onExportPdf?.(settings)}
+                                disabled={exportingPdf}
+                                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${isDark ? 'bg-slate-800 border-slate-700 hover:bg-slate-700 text-slate-100' : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-800'} disabled:opacity-50`}
+                            >
+                                <Download size={13} />
+                                {exportingPdf ? 'Building PDF...' : 'Export PDF'}
+                            </button>
+                        )}
                         <button
                             type="button"
                             onClick={triggerSystemPrint}
@@ -312,21 +383,112 @@ export default function OfficePrintPreviewDialog({
 
                         <div>
                             <label className={`block text-[10px] font-bold uppercase tracking-wider mb-1 ${mutedCls}`}>Margins</label>
-                            <select value={settings.margins} onChange={(e) => updateSetting({ margins: e.target.value })} className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}>
+                            <select
+                                value={settings.margins}
+                                onChange={(e) => {
+                                    const preset = MARGIN_PRESETS_MM[e.target.value];
+                                    updateSetting({
+                                        margins: e.target.value,
+                                        ...(preset ? { customMargins: { ...preset } } : {})
+                                    });
+                                }}
+                                className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                            >
                                 <option value="normal">Normal (Standard)</option>
                                 <option value="narrow">Narrow (More Content)</option>
                                 <option value="wide">Wide (Letterhead / Binding)</option>
+                                <option value="custom">Custom (Dragged / Numeric)</option>
                             </select>
+                            <div className="grid grid-cols-2 gap-1.5 mt-2">
+                                {[
+                                    { key: 'topMm', label: 'Top (mm)' },
+                                    { key: 'bottomMm', label: 'Bottom (mm)' },
+                                    { key: 'leftMm', label: 'Left (mm)' },
+                                    { key: 'rightMm', label: 'Right (mm)' }
+                                ].map((f) => (
+                                    <label key={f.key} className="text-[10px] block">
+                                        <span className={mutedCls}>{f.label}</span>
+                                        <input
+                                            type="number"
+                                            min={4}
+                                            max={60}
+                                            value={Math.round(marginsMm[f.key] || 18)}
+                                            onChange={(e) => updateSetting({
+                                                margins: 'custom',
+                                                customMargins: { ...marginsMm, [f.key]: Math.max(4, Math.min(60, Number(e.target.value) || 4)) }
+                                            })}
+                                            className={`w-full mt-0.5 px-2 py-1 rounded border text-[11px] ${inputCls}`}
+                                        />
+                                    </label>
+                                ))}
+                            </div>
                         </div>
 
                         {/* App-Specific Print Options */}
                         {appType === 'excel' && (
                             <div className="space-y-2.5 pt-2 border-t border-slate-500/20">
-                                <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedCls}`}>Sheet Scaling &amp; Grid</div>
+                                <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedCls}`}>Sheet Scaling, Titles &amp; Layout</div>
                                 <select value={settings.scaleMode} onChange={(e) => updateSetting({ scaleMode: e.target.value })} className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}>
-                                    <option value="fitCols">Fit All Columns on 1 Page Wide</option>
-                                    <option value="fitPage">Fit Sheet on 1 Page</option>
                                     <option value="actual">Actual Size (100%)</option>
+                                    <option value="fitCols">Fit All Columns on 1 Page Wide</option>
+                                    <option value="fitRows">Fit All Rows on 1 Page Tall</option>
+                                    <option value="fitPage">Fit Sheet on 1 Page</option>
+                                    <option value="custom">Custom Scale %</option>
+                                </select>
+                                {settings.scaleMode === 'custom' && (
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            type="range"
+                                            min={25}
+                                            max={200}
+                                            step={5}
+                                            value={Number(settings.scalePercent) || 100}
+                                            onChange={(e) => updateSetting({ scalePercent: Number(e.target.value) })}
+                                            className="flex-1 accent-emerald-600"
+                                        />
+                                        <span className="font-mono text-[11px] w-10 text-right">{settings.scalePercent || 100}%</span>
+                                    </div>
+                                )}
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                        <label className={`block text-[10px] ${mutedCls}`}>Repeat Top Rows</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            max={10}
+                                            value={Number(settings.repeatRowsCount ?? (settings.repeatHeaderRow ? 1 : 0)) || 0}
+                                            onChange={(e) => {
+                                                const v = Math.max(0, Math.min(10, Number(e.target.value) || 0));
+                                                updateSetting({ repeatRowsCount: v, repeatHeaderRow: v > 0 });
+                                            }}
+                                            className={`w-full mt-0.5 px-2 py-1 rounded border text-[11px] ${inputCls}`}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className={`block text-[10px] ${mutedCls}`}>Repeat Left Cols</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            max={5}
+                                            value={Number(settings.repeatColsCount) || 0}
+                                            onChange={(e) => updateSetting({ repeatColsCount: Math.max(0, Math.min(5, Number(e.target.value) || 0)) })}
+                                            className={`w-full mt-0.5 px-2 py-1 rounded border text-[11px] ${inputCls}`}
+                                        />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className={`block text-[10px] ${mutedCls}`}>Print Area (Optional)</label>
+                                    <input
+                                        type="text"
+                                        placeholder="e.g., A1:G25"
+                                        value={settings.printArea || ''}
+                                        onChange={(e) => updateSetting({ printArea: e.target.value.toUpperCase() })}
+                                        className={`w-full mt-0.5 px-2 py-1 rounded border text-[11px] font-mono ${inputCls}`}
+                                    />
+                                </div>
+                                <select value={settings.pageOrder || 'downThenOver'} onChange={(e) => updateSetting({ pageOrder: e.target.value })} className={`w-full px-2 py-1.5 rounded-lg border text-xs ${inputCls}`}>
+                                    <option value="downThenOver">Page Order: Down, then over</option>
+                                    <option value="overThenDown">Page Order: Over, then down</option>
                                 </select>
                                 <label className="flex items-center gap-2 cursor-pointer">
                                     <input type="checkbox" checked={Boolean(settings.printGridlines)} onChange={(e) => updateSetting({ printGridlines: e.target.checked })} className="rounded text-emerald-600" />
@@ -336,9 +498,19 @@ export default function OfficePrintPreviewDialog({
                                     <input type="checkbox" checked={Boolean(settings.printRowColHeaders)} onChange={(e) => updateSetting({ printRowColHeaders: e.target.checked })} className="rounded text-emerald-600" />
                                     <Rows size={12} className="text-emerald-500" /> Print Row &amp; Col Headings (A, B, 1)
                                 </label>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                                        <input type="checkbox" checked={Boolean(settings.centerHorizontally)} onChange={(e) => updateSetting({ centerHorizontally: e.target.checked })} className="rounded text-emerald-600" />
+                                        Center Horiz.
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                                        <input type="checkbox" checked={Boolean(settings.centerVertically)} onChange={(e) => updateSetting({ centerVertically: e.target.checked })} className="rounded text-emerald-600" />
+                                        Center Vert.
+                                    </label>
+                                </div>
                                 <label className="flex items-center gap-2 cursor-pointer">
-                                    <input type="checkbox" checked={Boolean(settings.repeatHeaderRow)} onChange={(e) => updateSetting({ repeatHeaderRow: e.target.checked })} className="rounded text-emerald-600" />
-                                    Repeat Row 1 on Each PDF Page
+                                    <input type="checkbox" checked={Boolean(settings.blackAndWhite)} onChange={(e) => updateSetting({ blackAndWhite: e.target.checked })} className="rounded text-emerald-600" />
+                                    Black &amp; White (Ink Saver)
                                 </label>
                             </div>
                         )}
@@ -397,99 +569,193 @@ export default function OfficePrintPreviewDialog({
                     </aside>
 
                     {/* Live Sheet Preview Pane */}
-                    <div className={`flex-1 overflow-auto p-6 flex flex-col items-center gap-6 ${isDark ? 'bg-slate-800/70' : 'bg-slate-200/80'}`}>
-                        {appType === 'excel' && excelPreviewSheets.map((sheet, sIdx) => {
+                    <div className={`office-excel-print-stage flex-1 overflow-auto p-6 flex flex-col items-center gap-6 ${isDark ? 'bg-slate-800/70' : 'bg-slate-200/80'}`}>
+                        {appType === 'excel' && excelPreviewSheets.map((page, pIdx) => {
+                            const pageHf = getEffectiveSheetHeaderFooter({ title, headerFooter }, page.sheet);
                             const bands = settings.includeHeaderFooter
-                                ? resolvePageHeaderFooterBands(hf, sIdx + 1, excelPreviewSheets.length, {
+                                ? resolvePageHeaderFooterBands(pageHf, page.pageNumber || pIdx + 1, excelPreviewSheets.length, {
                                     title,
-                                    sheetName: sheet.name,
+                                    sheetName: page.name,
                                     schoolName: previewMeta.schoolName,
                                     authorName: previewMeta.authorName
                                 })
                                 : { showHeader: false, showFooter: false };
+                            const unit = settings.rulerUnit === 'in' ? 'in' : 'cm';
+                            const colTicksMeta = (page.colIndices || []).map((cIdx) => {
+                                const rawW = Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96);
+                                return {
+                                    colIdx: cIdx,
+                                    label: colLetter(cIdx),
+                                    rawWidthPx: rawW,
+                                    widthPx: rawW * page.effectiveScale
+                                };
+                            });
 
                             return (
                                 <div
-                                    key={sheet.name + sIdx}
+                                    key={`${page.name}_${pIdx}`}
                                     style={{
                                         width: pageAspectStyle.width,
                                         minHeight: pageAspectStyle.minHeight,
-                                        padding: marginPadPx,
                                         transform: `scale(${previewZoom})`,
                                         transformOrigin: 'top center',
                                         marginBottom: `${(previewZoom - 1) * pageAspectStyle.minHeight}px`
                                     }}
-                                    className="bg-white text-slate-900 shadow-2xl rounded-xs flex flex-col justify-between shrink-0"
+                                    className={`office-excel-print-card relative bg-white text-slate-900 shadow-2xl rounded-xs flex flex-col justify-between shrink-0 overflow-hidden ${
+                                        settings.blackAndWhite ? 'grayscale' : ''
+                                    }`}
                                 >
-                                    <div>
+                                    {showMarginsView && (
+                                        <div className="print:hidden">
+                                            <InteractiveMarginsOverlay
+                                                paperWidthPx={pageAspectStyle.width}
+                                                paperHeightPx={pageAspectStyle.minHeight}
+                                                marginsMm={marginsMm}
+                                                unit={unit}
+                                                scale={previewZoom}
+                                                onChangeMargins={(nextM) => updateSetting({ margins: 'custom', customMargins: nextM })}
+                                                showColumnTicks={true}
+                                                colWidthsPx={colTicksMeta}
+                                                onDragColumnWidth={onDragExcelColWidth ? (cIdx, w) => onDragExcelColWidth(page.name, cIdx, w) : undefined}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {/* Top Running Header Band */}
+                                    <div
+                                        style={{
+                                            minHeight: `${marginPadPx.top}px`,
+                                            paddingTop: `${marginPadPx.header}px`,
+                                            paddingLeft: pageHf.alignWithMargins !== false ? `${marginPadPx.left}px` : '14px',
+                                            paddingRight: pageHf.alignWithMargins !== false ? `${marginPadPx.right}px` : '14px'
+                                        }}
+                                        onClick={() => onOpenHeaderFooter?.()}
+                                        title={onOpenHeaderFooter ? 'Click to edit Header & Footer' : undefined}
+                                        className="relative z-10 flex flex-col justify-start cursor-pointer"
+                                    >
                                         {bands.showHeader && (
-                                            <div className="flex justify-between text-[10px] text-slate-500 border-b border-slate-200 pb-1.5 mb-3">
-                                                <span>{bands.header.left}</span>
-                                                <span className="font-semibold">{bands.header.center}</span>
-                                                <span>{bands.header.right}</span>
+                                            <div
+                                                style={{
+                                                    fontFamily: pageHf.style?.fontFamily || undefined,
+                                                    fontSize: `${Math.max(7, (Number(pageHf.style?.fontSizePt) || 9) * (pageHf.scaleWithDoc !== false ? page.effectiveScale : 1)) * 1.15}px`,
+                                                    fontWeight: pageHf.style?.bold ? 700 : 400,
+                                                    fontStyle: pageHf.style?.italic ? 'italic' : 'normal',
+                                                    color: pageHf.style?.color || '#64748b'
+                                                }}
+                                                className="flex justify-between border-b border-slate-200 pb-1 gap-2"
+                                            >
+                                                <span className="flex-1 text-left whitespace-pre-wrap">{bands.header.left}</span>
+                                                <span className="flex-1 text-center font-semibold whitespace-pre-wrap">{bands.header.center}</span>
+                                                <span className="flex-1 text-right whitespace-pre-wrap">{bands.header.right}</span>
                                             </div>
                                         )}
-                                        <div className="text-[11px] font-bold text-slate-700 mb-2">
-                                            {sheet.name}
-                                        </div>
-                                        <div className="overflow-hidden">
-                                            <table className="w-full border-collapse text-[9px] table-fixed">
+                                    </div>
+
+                                    {/* Main Excel Cells Area */}
+                                    <div
+                                        style={{
+                                            paddingLeft: `${marginPadPx.left}px`,
+                                            paddingRight: `${marginPadPx.right}px`
+                                        }}
+                                        className={`flex-1 overflow-hidden flex ${
+                                            settings.centerHorizontally ? 'justify-center' : 'justify-start'
+                                        } ${
+                                            settings.centerVertically ? 'items-center' : 'items-start'
+                                        }`}
+                                    >
+                                        <div
+                                            style={{
+                                                transform: page.effectiveScale !== 1 ? `scale(${page.effectiveScale})` : undefined,
+                                                transformOrigin: 'top left'
+                                            }}
+                                        >
+                                            <div className="text-[10px] font-bold text-slate-600 mb-1">
+                                                {page.name} — Page {pIdx + 1} of {excelPreviewSheets.length}
+                                            </div>
+                                            <table className="border-collapse text-[9px] table-fixed">
                                                 {settings.printRowColHeaders && (
                                                     <thead>
                                                         <tr className="bg-slate-100 text-slate-600">
                                                             <th className="w-7 border border-slate-300 py-0.5">#</th>
-                                                            {Array.from({ length: sheet.endCol - sheet.startCol + 1 }, (_, ci) => (
-                                                                <th key={ci} className="border border-slate-300 py-0.5 font-semibold">
-                                                                    {colLetter(sheet.startCol + ci)}
+                                                            {(page.colIndices || []).map((cIdx, ci) => (
+                                                                <th
+                                                                    key={ci}
+                                                                    style={{ width: `${Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96)}px` }}
+                                                                    className="border border-slate-300 py-0.5 font-semibold"
+                                                                >
+                                                                    {colLetter(cIdx)}
                                                                 </th>
                                                             ))}
                                                         </tr>
                                                     </thead>
                                                 )}
                                                 <tbody>
-                                                    {Array.from({ length: sheet.endRow - sheet.startRow + 1 }, (_, ri) => {
-                                                        const rNum = sheet.startRow + ri;
-                                                        return (
-                                                            <tr key={rNum}>
-                                                                {settings.printRowColHeaders && (
-                                                                    <td className="border border-slate-300 bg-slate-100 text-center font-semibold text-slate-600">{rNum}</td>
-                                                                )}
-                                                                {Array.from({ length: sheet.endCol - sheet.startCol + 1 }, (_, ci) => {
-                                                                    const ref = `${colLetter(sheet.startCol + ci)}${rNum}`;
-                                                                    const cell = sheet.cells?.[ref] || {};
-                                                                    const disp = cell.val ?? '';
-                                                                    const textColor = cell.color || (isLightHexColor(cell.bg) ? '#0f172a' : (cell.bg ? '#ffffff' : '#0f172a'));
-                                                                    return (
-                                                                        <td
-                                                                            key={ref}
-                                                                            style={{
-                                                                                backgroundColor: cell.bg || '#ffffff',
-                                                                                color: textColor,
-                                                                                fontWeight: cell.bold ? 700 : 400,
-                                                                                fontStyle: cell.italic ? 'italic' : 'normal',
-                                                                                textAlign: cell.align || (typeof disp === 'number' ? 'right' : 'left')
-                                                                            }}
-                                                                            className={`px-1 py-0.5 truncate ${settings.printGridlines ? 'border border-slate-300' : ''}`}
-                                                                        >
-                                                                            {String(disp)}
-                                                                        </td>
-                                                                    );
-                                                                })}
-                                                            </tr>
-                                                        );
-                                                    })}
+                                                    {(page.rowNumbers || []).map((rNum, rPos) => (
+                                                        <tr key={`${rNum}_${rPos}`} style={{ height: `${Math.max(18, Number(page.rowHeights?.[rNum]) || 26)}px` }}>
+                                                            {settings.printRowColHeaders && (
+                                                                <td className="border border-slate-300 bg-slate-100 text-center font-semibold text-slate-600">{rNum}</td>
+                                                            )}
+                                                            {(page.colIndices || []).map((cIdx, ci) => {
+                                                                const ref = `${colLetter(cIdx)}${rNum}`;
+                                                                const cell = page.cells?.[ref] || {};
+                                                                if (cell.isMergedChild) return null;
+                                                                const disp = cell.val ?? '';
+                                                                const textColor = cell.color || (isLightHexColor(cell.bg) ? '#0f172a' : (cell.bg ? '#ffffff' : '#0f172a'));
+                                                                return (
+                                                                    <td
+                                                                        key={`${ref}_${ci}`}
+                                                                        colSpan={cell.colSpan > 1 ? Math.min(cell.colSpan, page.colIndices.length - ci) : undefined}
+                                                                        rowSpan={cell.rowSpan > 1 ? Math.min(cell.rowSpan, page.rowNumbers.length - rPos) : undefined}
+                                                                        style={{
+                                                                            width: `${Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96)}px`,
+                                                                            backgroundColor: cell.bg || '#ffffff',
+                                                                            color: textColor,
+                                                                            fontWeight: cell.bold ? 700 : 400,
+                                                                            fontStyle: cell.italic ? 'italic' : 'normal',
+                                                                            textAlign: cell.align || (typeof disp === 'number' ? 'right' : 'left')
+                                                                        }}
+                                                                        className={`px-1 py-0.5 truncate ${settings.printGridlines ? 'border border-slate-300' : ''}`}
+                                                                    >
+                                                                        {String(disp)}
+                                                                    </td>
+                                                                );
+                                                            })}
+                                                        </tr>
+                                                    ))}
                                                 </tbody>
                                             </table>
                                         </div>
                                     </div>
 
-                                    {bands.showFooter && (
-                                        <div className="flex justify-between text-[10px] text-slate-500 border-t border-slate-200 pt-1.5 mt-4">
-                                            <span>{bands.footer.left}</span>
-                                            <span>{bands.footer.center}</span>
-                                            <span>{bands.footer.right}</span>
-                                        </div>
-                                    )}
+                                    {/* Bottom Running Footer Band */}
+                                    <div
+                                        style={{
+                                            minHeight: `${marginPadPx.bottom}px`,
+                                            paddingBottom: `${marginPadPx.footer}px`,
+                                            paddingLeft: pageHf.alignWithMargins !== false ? `${marginPadPx.left}px` : '14px',
+                                            paddingRight: pageHf.alignWithMargins !== false ? `${marginPadPx.right}px` : '14px'
+                                        }}
+                                        onClick={() => onOpenHeaderFooter?.()}
+                                        title={onOpenHeaderFooter ? 'Click to edit Header & Footer' : undefined}
+                                        className="relative z-10 flex flex-col justify-end cursor-pointer"
+                                    >
+                                        {bands.showFooter && (
+                                            <div
+                                                style={{
+                                                    fontFamily: pageHf.style?.fontFamily || undefined,
+                                                    fontSize: `${Math.max(7, (Number(pageHf.style?.fontSizePt) || 9) * (pageHf.scaleWithDoc !== false ? page.effectiveScale : 1)) * 1.15}px`,
+                                                    fontWeight: pageHf.style?.bold ? 700 : 400,
+                                                    fontStyle: pageHf.style?.italic ? 'italic' : 'normal',
+                                                    color: pageHf.style?.color || '#64748b'
+                                                }}
+                                                className="flex justify-between border-t border-slate-200 pt-1 gap-2"
+                                            >
+                                                <span className="flex-1 text-left whitespace-pre-wrap">{bands.footer.left}</span>
+                                                <span className="flex-1 text-center whitespace-pre-wrap">{bands.footer.center}</span>
+                                                <span className="flex-1 text-right whitespace-pre-wrap">{bands.footer.right}</span>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
                             );
                         })}
@@ -510,13 +776,26 @@ export default function OfficePrintPreviewDialog({
                                     style={{
                                         width: pageAspectStyle.width,
                                         minHeight: pageAspectStyle.minHeight,
-                                        padding: marginPadPx,
+                                        paddingTop: marginPadPx.top,
+                                        paddingBottom: marginPadPx.bottom,
+                                        paddingLeft: marginPadPx.left,
+                                        paddingRight: marginPadPx.right,
                                         transform: `scale(${previewZoom})`,
                                         transformOrigin: 'top center',
                                         marginBottom: `${(previewZoom - 1) * pageAspectStyle.minHeight}px`
                                     }}
-                                    className="bg-white text-slate-900 shadow-2xl rounded-xs flex flex-col justify-between shrink-0"
+                                    className="relative bg-white text-slate-900 shadow-2xl rounded-xs flex flex-col justify-between shrink-0 overflow-hidden"
                                 >
+                                    {showMarginsView && (
+                                        <InteractiveMarginsOverlay
+                                            paperWidthPx={pageAspectStyle.width}
+                                            paperHeightPx={pageAspectStyle.minHeight}
+                                            marginsMm={marginsMm}
+                                            unit={settings.rulerUnit || 'cm'}
+                                            scale={previewZoom}
+                                            onChangeMargins={(nextM) => updateSetting({ margins: 'custom', customMargins: nextM })}
+                                        />
+                                    )}
                                     <div>
                                         {bands.showHeader && (
                                             <div className="flex justify-between text-[10px] text-slate-500 border-b border-slate-200 pb-1.5 mb-4">
@@ -557,7 +836,10 @@ export default function OfficePrintPreviewDialog({
                                     style={{
                                         width: pageAspectStyle.width,
                                         minHeight: pageAspectStyle.minHeight,
-                                        padding: marginPadPx,
+                                        paddingTop: marginPadPx.top,
+                                        paddingBottom: marginPadPx.bottom,
+                                        paddingLeft: marginPadPx.left,
+                                        paddingRight: marginPadPx.right,
                                         transform: `scale(${previewZoom})`,
                                         transformOrigin: 'top center',
                                         marginBottom: `${(previewZoom - 1) * pageAspectStyle.minHeight}px`

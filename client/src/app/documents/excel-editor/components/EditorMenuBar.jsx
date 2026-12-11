@@ -10,7 +10,8 @@ import {
     AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
     WrapText, Combine, Sparkles, PaintBucket, Type, ArrowUpAZ, ArrowDownZA, Filter,
     ShieldCheck, Tags, ScissorsLineDashed, EyeOff, Database, RefreshCw, HelpCircle,
-    Keyboard, BookOpen, Check, ChevronRight, Sun, Moon, Layers, Upload, FileText, Pencil
+    Keyboard, BookOpen, Check, ChevronRight, Sun, Moon, Layers, Upload, FileText, Pencil,
+    LayoutTemplate, Ruler, Sliders, Table2
 } from 'lucide-react';
 
 /**
@@ -38,6 +39,9 @@ export default function EditorMenuBar({
     zoomLevel,
     freezeRows,
     freezeCols,
+    viewMode = 'normal',
+    showRulers = true,
+    showPageBreaksOverlay = false,
     activeCellData,
     formatPainterActive,
     // Menu Actions
@@ -84,6 +88,11 @@ export default function EditorMenuBar({
     onFreezeToSelection,
     onToggleFullscreen,
     onToggleTheme,
+    onSetViewMode,
+    onToggleRulers,
+    onTogglePageBreaksOverlay,
+    onOpenHeaderFooter,
+    onOpenPrintMarginsView,
     // Insert actions
     onInsertRow,
     onInsertCol,
@@ -202,6 +211,8 @@ export default function EditorMenuBar({
                     ]
                 },
                 { id: 'print', label: 'Print Preview & Page Setup...', shortcut: 'Ctrl+P', icon: Printer, onClick: onOpenPrintPreview },
+                { id: 'print-margins', label: 'Print Margins View...', icon: Sliders, onClick: onOpenPrintMarginsView },
+                { id: 'file-hf', label: 'Headers & Footers...', icon: LayoutTemplate, onClick: onOpenHeaderFooter },
                 { type: 'sep' },
                 { id: 'close-tab', label: 'Close Active Workbook Tab', onClick: onCloseActiveTab }
             ]
@@ -240,9 +251,17 @@ export default function EditorMenuBar({
             key: 'view',
             label: 'View',
             items: [
+                { id: 'view-normal', label: 'Normal View', shortcut: 'Ctrl+Alt+1', role: 'menuitemcheckbox', checked: viewMode === 'normal', icon: Table2, onClick: () => onSetViewMode?.('normal') },
+                { id: 'view-page-layout', label: 'Page Layout View (Rulers, Margins, H/F)', shortcut: 'Ctrl+Alt+2', role: 'menuitemcheckbox', checked: viewMode === 'page_layout', icon: LayoutTemplate, onClick: () => onSetViewMode?.('page_layout') },
+                { id: 'view-page-break', label: 'Page Break Preview', shortcut: 'Ctrl+Alt+3', role: 'menuitemcheckbox', checked: viewMode === 'page_break', icon: Scissors, onClick: () => onSetViewMode?.('page_break') },
+                { id: 'view-print-margins', label: 'Print Margins View...', icon: Sliders, onClick: onOpenPrintMarginsView },
+                { type: 'sep' },
+                { id: 'view-rulers', label: 'Show Rulers', role: 'menuitemcheckbox', checked: Boolean(showRulers), icon: Ruler, onClick: onToggleRulers },
+                { id: 'view-page-breaks-grid', label: 'Show Page Break Lines', role: 'menuitemcheckbox', checked: Boolean(showPageBreaksOverlay), onClick: onTogglePageBreaksOverlay },
                 { id: 'gridlines', label: 'Show Gridlines', role: 'menuitemcheckbox', checked: showGridlines, icon: Grid, onClick: onToggleGridlines },
                 { id: 'formula-bar', label: 'Show Formula Bar', role: 'menuitemcheckbox', checked: showFormulaBar, icon: Eye, onClick: onToggleFormulaBar },
                 { id: 'hf-guides', label: 'Show Header & Footer', role: 'menuitemcheckbox', checked: showHeaderFooterGuides, onClick: onToggleHeaderFooterGuides },
+                { id: 'edit-hf', label: 'Customize Headers & Footers...', icon: LayoutTemplate, onClick: onOpenHeaderFooter },
                 { id: 'hl-formulas', label: 'Highlight Formula Cells', role: 'menuitemcheckbox', checked: highlightFormulas, onClick: onToggleHighlightFormulas },
                 { id: 'auto-filter-view', label: 'Row 1 AutoFilter Arrows', shortcut: 'Ctrl+Shift+L', role: 'menuitemcheckbox', checked: autoFilterActive, icon: Filter, onClick: onToggleAutoFilter },
                 { type: 'sep' },
@@ -308,7 +327,9 @@ export default function EditorMenuBar({
                 { type: 'sep' },
                 { id: 'ins-autosum', label: 'AutoSum Formula (SUM)', shortcut: 'Alt+=', icon: Sigma, disabled: !canEdit, onClick: onAutoSum },
                 { id: 'ins-date', label: 'Current Date Stamp', shortcut: 'Ctrl+;', icon: Calendar, disabled: !canEdit, onClick: () => onInsertStamp('date') },
-                { id: 'ins-time', label: 'Current Time Stamp', shortcut: 'Ctrl+Shift+;', icon: Clock3, disabled: !canEdit, onClick: () => onInsertStamp('time') }
+                { id: 'ins-time', label: 'Current Time Stamp', shortcut: 'Ctrl+Shift+;', icon: Clock3, disabled: !canEdit, onClick: () => onInsertStamp('time') },
+                { type: 'sep' },
+                { id: 'ins-hf', label: 'Header & Footer...', icon: LayoutTemplate, disabled: !canEdit, onClick: onOpenHeaderFooter }
             ]
         },
         {

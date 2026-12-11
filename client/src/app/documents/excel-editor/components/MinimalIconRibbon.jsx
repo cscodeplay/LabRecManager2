@@ -7,7 +7,8 @@ import {
     AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd,
     WrapText, Combine, Hash, Snowflake, Filter, ArrowUpAZ, ArrowDownZA,
     Sigma, BarChart2, Link2, Image as ImageIcon, MessageSquare, Layers,
-    ShieldCheck, MoreHorizontal, ChevronDown, Eye, Sparkles, Type
+    ShieldCheck, MoreHorizontal, ChevronDown, Eye, Sparkles, Type,
+    LayoutTemplate, Sliders, Scissors, Table2, Ruler
 } from 'lucide-react';
 import { EXCEL_FONT_FAMILIES } from '../utils/sheetHelpers';
 
@@ -135,6 +136,12 @@ export default function MinimalIconRibbon({
     hasDocId,
     ribbonMode = 'simplified',
     onToggleRibbonMode,
+    viewMode = 'normal',
+    showRulers = true,
+    onSetViewMode,
+    onToggleRulers,
+    onOpenPrintMargins,
+    onOpenHeaderFooter,
     // Callbacks
     onUndo,
     onRedo,
@@ -331,6 +338,103 @@ export default function MinimalIconRibbon({
             >
                 <Eye size={14} />
             </button>
+
+            {/* Workbook Views & Print Setup Popover */}
+            {onSetViewMode && (
+                <div className="relative">
+                    <button
+                        ref={(el) => { triggerRefs.current.wbview = el; }}
+                        type="button"
+                        aria-label="Workbook views, margins and headers"
+                        aria-expanded={openPop === 'wbview'}
+                        title="Workbook Views, Rulers, Print Margins & Headers/Footers"
+                        onClick={() => setOpenPop(openPop === 'wbview' ? null : 'wbview')}
+                        className={`${btnBase} ${viewMode !== 'normal' ? btnActive : ''}`}
+                    >
+                        <LayoutTemplate size={14} />
+                        <ChevronDown size={10} />
+                    </button>
+                    <ToolbarPopover
+                        isOpen={openPop === 'wbview'}
+                        onClose={closePop}
+                        triggerRef={{ current: triggerRefs.current.wbview }}
+                        isDark={isDark}
+                        widthClass="w-56"
+                    >
+                        <div className="space-y-0.5 text-xs">
+                            <div className="text-[10px] font-bold uppercase opacity-60 px-2 py-0.5">Workbook Views</div>
+                            <button
+                                type="button"
+                                onClick={() => { onSetViewMode('normal'); closePop(); }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                                    viewMode === 'normal'
+                                        ? 'bg-emerald-600 text-white font-semibold'
+                                        : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                }`}
+                            >
+                                <Table2 size={13} /> Normal View
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onSetViewMode('page_layout'); closePop(); }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                                    viewMode === 'page_layout'
+                                        ? 'bg-emerald-600 text-white font-semibold'
+                                        : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                }`}
+                            >
+                                <LayoutTemplate size={13} /> Page Layout View
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onSetViewMode('page_break'); closePop(); }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                                    viewMode === 'page_break'
+                                        ? 'bg-emerald-600 text-white font-semibold'
+                                        : isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                }`}
+                            >
+                                <Scissors size={13} /> Page Break Preview
+                            </button>
+                            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                            {onToggleRulers && (
+                                <button
+                                    type="button"
+                                    onClick={() => { onToggleRulers(); closePop(); }}
+                                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md ${
+                                        isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                    }`}
+                                >
+                                    <span className="flex items-center gap-2"><Ruler size={13} /> Show Rulers</span>
+                                    {showRulers && <span className="text-[10px] font-bold text-emerald-500">ON</span>}
+                                </button>
+                            )}
+                            {onOpenPrintMargins && (
+                                <button
+                                    type="button"
+                                    onClick={() => { onOpenPrintMargins(); closePop(); }}
+                                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                                        isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                    }`}
+                                >
+                                    <Sliders size={13} className="text-indigo-500" /> Print Margins View...
+                                </button>
+                            )}
+                            {onOpenHeaderFooter && (
+                                <button
+                                    type="button"
+                                    onClick={() => { onOpenHeaderFooter(); closePop(); }}
+                                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md ${
+                                        isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'
+                                    }`}
+                                >
+                                    <LayoutTemplate size={13} className="text-sky-500" /> Headers &amp; Footers...
+                                </button>
+                            )}
+                        </div>
+                    </ToolbarPopover>
+                </div>
+            )}
 
             {/* AutoFilter toggle + active filter clear pill */}
             <button

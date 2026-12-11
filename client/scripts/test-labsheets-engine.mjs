@@ -39,6 +39,14 @@ const {
     buildChartDataFromCells
 } = await import('../src/app/documents/excel-editor/utils/sheetHelpers.js');
 const { executeOfficeIntelPlan } = await import('../src/app/documents/excel-editor/utils/officeIntelExecutor.js');
+const {
+    resolveEffectiveMarginsMm,
+    getPaperDimensionsPx,
+    normalizeHeaderFooterConfig,
+    getEffectiveSheetHeaderFooter,
+    resolveHeaderFooterToken,
+    computeSheetPrintPages
+} = await import('../src/lib/officePrintShareUtils.js');
 
 test('excelFormulaEngine: ignores blank cells in MIN/MAX/AVERAGE/COUNT and whole col/row ranges', () => {
     const cells = {
@@ -370,4 +378,111 @@ test('excelFormulaEngine: evaluates RANK, RANK.EQ, and RANK.AVG accurately', asy
     assert.equal(evaluateCellFormula('=RANK.EQ(H2, $H$2:$H$5)', cells), 3);
     assert.equal(evaluateCellFormula('=RANK(H4, $H$2:$H$5, 1)', cells), 1);
     assert.equal(evaluateCellFormula('=RANK.AVG(H3, $H$2:$H$5)', cells), 1.5);
+});
+
+test('officePrintShareUtils: resolves margin presets, custom clamps, and A4 vs Letter dimensions', () => {
+    const narrow = resolveEffectiveMarginsMm({ margins: 'narrow' });
+    assert.equal(narrow.topMm, 12);
+    assert.equal(narrow.leftMm, 10);
+
+    const custom = resolveEffectiveMarginsMm({
+        margins: 'custom',
+        customMargins: { topMm: 1, bottomMm: 30, leftMm: 45, rightMm: 120, headerMm: 1, footerMm: 9 }
+    });
+    assert.equal(custom.topMm, 4);
+    assert.equal(custom.leftMm, 45);
+    assert.equal(custom.rightMm, 70);
+    assert.equal(custom.headerMm, 2);
+
+    const a4Portrait = getPaperDimensionsPx('A4', 'portrait');
+    const a4Landscape = getPaperDimensionsPx('A4', 'landscape');
+    const letterPortrait = getPaperDimensionsPx('Letter', 'portrait');
+    assert.ok(a4Portrait.heightPx > a4Portrait.widthPx);
+    assert.equal(a4Landscape.widthPx, a4Portrait.heightPx);
+    assert.ok(letterPortrait.widthPx > a4Portrait.widthPx);
+});
+
+test('officePrintShareUtils: paginates Excel sheets with manual breaks, repeat titles, and pageOrder', () => {
+    const cells = {};
+    // 10 columns x 40 rows
+    for (let r = 1; r <= 40; r++) {
+        for (let c = 0; c < 10; c++) {
+            const colL = String.fromCharCode(65 + c);
+            cells[`${colL}${r}`] = { val: r === 1 ? `Header ${colL}` : `R${r}C${c}` };
+        }
+    }
+    const sheet = {
+        name: 'Marks',
+        cells,
+        pageBreaks: { cols: [4], rows: [20] }
+    };
+
+    const downPlan = computeSheetPrintPages(sheet, {
+        pageSize: 'A4',
+        orientation: 'portrait',
+        margins: 'normal',
+        repeatRowsCount: 1,
+        repeatColsCount: 1,
+        pageOrder: 'downThenOver'
+    }, { defaultColW: 110, defaultRowH: 30 });
+
+    assert.ok(downPlan.totalPages >= 4);
+    assert.deepEqual(downPlan.manualColBreaks, [4]);
+    assert.deepEqual(downPlan.manualRowBreaks, [20]);
+    // Second vertical chunk must repeat Row 1 title
+    const secondRowPage = downPlan.pages.find((p) => p.rowGridIndex === 1 && p.colGridIndex === 0);
+    assert.ok(secondRowPage);
+    assert.equal(secondRowPage.rowNumbers[0], 1);
+    assert.deepEqual(secondRowPage.repeatRows, [1]);
+
+    // Over then Down puts colGridIndex=1 on page 2 when there are multiple colChunks
+    const overPlan = computeSheetPrintPages(sheet, {
+        pageSize: 'A4',
+        orientation: 'portrait',
+        margins: 'normal',
+        pageOrder: 'overThenDown'
+    }, { defaultColW: 110, defaultRowH: 30 });
+    assert.equal(overPlan.pages[1].rowGridIndex, 0);
+    assert.equal(overPlan.pages[1].colGridIndex, 1);
+
+    // Tightening custom margins reduces inner area and stays deterministic
+    const wideMargins = computeSheetPrintPages(sheet, {
+        pageSize: 'A4',
+        orientation: 'portrait',
+        margins: 'custom',
+        customMargins: { topMm: 45, bottomMm: 45, leftMm: 45, rightMm: 45 }
+    }, { defaultColW: 110, defaultRowH: 30 });
+    assert.ok(wideMargins.totalPages >= downPlan.totalPages);
+});
+
+test('officePrintShareUtils: normalizes legacy/sheet H/F and resolves File, Path, Date, and Page+N tokens', () => {
+    const legacy = normalizeHeaderFooterConfig({
+        headerLeft: '&[School]',
+        firstHeader: { center: 'Cover Sheet' },
+        footerRight: 'Page &[Page]+2 of &[Pages]',
+        dateFormat: 'YYYY-MM-DD'
+    }, 'Physics Lab');
+    assert.equal(legacy.header.left, '&[School]');
+    assert.equal(legacy.firstPageHeader.center, 'Cover Sheet');
+    assert.equal(legacy.firstHeader.center, 'Cover Sheet');
+
+    const sheetOverride = getEffectiveSheetHeaderFooter(
+        { title: 'Book', headerFooter: legacy },
+        { name: 'Sheet2', headerFooter: { applyToAllSheets: false, header: { left: 'Sheet2 Only', center: '', right: '' } } }
+    );
+    assert.equal(sheetOverride.header.left, 'Sheet2 Only');
+    assert.equal(sheetOverride.applyToAllSheets, false);
+
+    const rendered = resolveHeaderFooterToken('&[File] (&[Path]) • &[Page]+2/&[Pages] • &[Date]', {
+        title: 'Physics Lab',
+        folderPath: '/Grade12/Term1',
+        pageNumber: 2,
+        totalPages: 5,
+        dateFormat: 'YYYY-MM-DD',
+        now: new Date('2026-10-05T10:00:00Z')
+    });
+    assert.ok(rendered.includes('Physics Lab'));
+    assert.ok(rendered.includes('/Grade12/Term1'));
+    assert.ok(rendered.includes('4/5'));
+    assert.ok(rendered.includes('2026-10-05'));
 });

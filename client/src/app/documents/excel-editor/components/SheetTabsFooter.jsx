@@ -3,7 +3,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
     Plus, List, ChevronDown, Minus, Maximize2, Minimize2,
-    Eye, Trash2, Copy, Edit3, Palette, Users, Rows
+    Eye, Trash2, Copy, Edit3, Palette, Users, Rows,
+    Table2, LayoutTemplate, Scissors, Sliders
 } from 'lucide-react';
 import { TAB_COLORS } from '../utils/sheetHelpers';
 
@@ -29,6 +30,9 @@ export default function SheetTabsFooter({
     collaboratorCount = 0,
     densityMode = 'comfortable',
     onToggleDensity,
+    viewMode = 'normal',
+    onSetViewMode,
+    onOpenPrintMargins,
     zoomLevel = 100,
     onSetZoom,
     isFullscreen,
@@ -292,6 +296,72 @@ export default function SheetTabsFooter({
                     <Rows size={11} />
                     <span className="capitalize">{densityMode}</span>
                 </button>
+
+                {onSetViewMode && (
+                    <div
+                        role="group"
+                        aria-label="Workbook views"
+                        className={`flex items-center gap-0.5 px-1 py-0.5 rounded border ${
+                            isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'
+                        }`}
+                    >
+                        <button
+                            type="button"
+                            onClick={() => onSetViewMode('normal')}
+                            aria-label="Normal View"
+                            aria-pressed={viewMode === 'normal'}
+                            title="Normal View (Ctrl+Alt+1)"
+                            className={`p-1 rounded transition ${
+                                viewMode === 'normal'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                        >
+                            <Table2 size={11} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => onSetViewMode('page_layout')}
+                            aria-label="Page Layout View"
+                            aria-pressed={viewMode === 'page_layout'}
+                            title="Page Layout View — Rulers, Margins, Headers & Footers (Ctrl+Alt+2)"
+                            className={`p-1 rounded transition ${
+                                viewMode === 'page_layout'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                        >
+                            <LayoutTemplate size={11} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => onSetViewMode('page_break')}
+                            aria-label="Page Break Preview"
+                            aria-pressed={viewMode === 'page_break'}
+                            title="Page Break Preview (Ctrl+Alt+3)"
+                            className={`p-1 rounded transition ${
+                                viewMode === 'page_break'
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                        >
+                            <Scissors size={11} />
+                        </button>
+                        {onOpenPrintMargins && (
+                            <button
+                                type="button"
+                                onClick={onOpenPrintMargins}
+                                aria-label="Print Margins View"
+                                title="Print Margins View..."
+                                className={`p-1 rounded transition ${
+                                    isDark ? 'text-indigo-400 hover:bg-slate-800' : 'text-indigo-600 hover:bg-indigo-50'
+                                }`}
+                            >
+                                <Sliders size={11} />
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 <div className="flex items-center gap-1">
                     <button

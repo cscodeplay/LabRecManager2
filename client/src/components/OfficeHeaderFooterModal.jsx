@@ -4,10 +4,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     X, LayoutTemplate, Calendar, Hash, FileText, Sparkles,
-    Check, Trash2, Copy, AlignLeft, AlignCenter, AlignRight
+    Check, Trash2, AlignLeft, AlignCenter, AlignRight, Image as ImageIcon,
+    Bold, Italic, Underline
 } from 'lucide-react';
 import {
     DEFAULT_HEADER_FOOTER_CONFIG,
+    EXCEL_HF_PRESETS,
     normalizeHeaderFooterConfig,
     resolveHeaderFooterToken
 } from '@/lib/officePrintShareUtils';
@@ -17,38 +19,16 @@ const QUICK_TOKENS = [
     { token: '&[Pages]', label: 'Total Pages', desc: 'Total page/sheet count' },
     { token: '&[Date]', label: 'Date', desc: 'Current formatted date' },
     { token: '&[Time]', label: 'Time', desc: 'Current time' },
+    { token: '&[File]', label: 'File Name', desc: 'Workbook / document file name' },
+    { token: '&[Path]', label: 'Cloud Path', desc: 'Office Cloud folder path' },
     { token: '&[Title]', label: 'Doc Title', desc: 'Document/Deck/Workbook title' },
     { token: '&[Sheet]', label: 'Sheet / Tab', desc: 'Active sheet or section name' },
     { token: '&[School]', label: 'School', desc: 'Institution code or name' },
-    { token: '&[Author]', label: 'Author', desc: 'Document author name' }
+    { token: '&[Author]', label: 'Author', desc: 'Document author name' },
+    { token: '&[Logo]', label: 'Logo Crest', desc: 'Insert School or Custom Logo image' }
 ];
 
-const ACADEMIC_PRESETS = [
-    {
-        id: 'classic',
-        label: 'Academic Standard',
-        header: { left: '&[School]', center: '', right: '&[Title]' },
-        footer: { left: 'Prepared by &[Author] • &[Date]', center: '', right: 'Page &[Page] of &[Pages]' }
-    },
-    {
-        id: 'exam',
-        label: 'Exam / Question Paper',
-        header: { left: '&[School] Practical Examination', center: '&[Sheet]', right: 'Max Marks: ___' },
-        footer: { left: 'Confidential — Instructor Copy', center: '&[Date]', right: 'Page &[Page] / &[Pages]' }
-    },
-    {
-        id: 'clean_num',
-        label: 'Centered Page Numbers Only',
-        header: { left: '', center: '', right: '' },
-        footer: { left: '', center: '— &[Page] —', right: '' }
-    },
-    {
-        id: 'letterhead',
-        label: 'Official School Letterhead',
-        header: { left: '', center: '&[School] • Department of Computer Science', right: '' },
-        footer: { left: '&[Title]', center: '&[Date]', right: 'Page &[Page] of &[Pages]' }
-    }
-];
+const ACADEMIC_PRESETS = EXCEL_HF_PRESETS;
 
 export default function OfficeHeaderFooterModal({
     isOpen,
@@ -61,18 +41,22 @@ export default function OfficeHeaderFooterModal({
     title = 'Untitled Document',
     sheetName = 'Sheet1',
     schoolName = 'LabSuite',
-    authorName = 'Instructor'
+    authorName = 'Instructor',
+    schoolLogoUrl = ''
 }) {
     const { t } = useTranslation(['office', 'common']);
     const [draft, setDraft] = useState(() => normalizeHeaderFooterConfig(value, title));
     const [activeBandTab, setActiveBandTab] = useState('default'); // 'default' | 'first' | 'even'
     const [pptTab, setPptTab] = useState('slide'); // 'slide' | 'handout'
     const [focusedField, setFocusedField] = useState({ zone: 'header', slot: 'right' });
+    const [applyScopeExcel, setApplyScopeExcel] = useState('workbook'); // 'sheet' | 'workbook'
     const inputRefs = useRef({});
 
     useEffect(() => {
         if (isOpen) {
-            setDraft(normalizeHeaderFooterConfig(value, title));
+            const norm = normalizeHeaderFooterConfig(value, title);
+            setDraft(norm);
+            setApplyScopeExcel(norm.applyToAllSheets === false ? 'sheet' : 'workbook');
             setActiveBandTab('default');
             setPptTab('slide');
         }
@@ -139,7 +123,11 @@ export default function OfficeHeaderFooterModal({
         pageNumber: activeBandTab === 'even' ? 2 : 1,
         totalPages: 4,
         pageNumberFormat: draft.pageNumberFormat || '1',
+        dateFormat: draft.dateFormat || 'DD MMM YYYY',
+        timeFormat: draft.timeFormat || '12h',
         title,
+        fileName: draft.fileName || title,
+        folderPath: draft.folderPath || '',
         sheetName,
         schoolName,
         authorName
@@ -150,17 +138,33 @@ export default function OfficeHeaderFooterModal({
     const curFooter = draft[fKey] || DEFAULT_HEADER_FOOTER_CONFIG.footer;
 
     const handleSave = (applyScope = 'all') => {
+        const finalDraft = normalizeHeaderFooterConfig({
+            ...draft,
+            applyToAllSheets: appType === 'excel' ? applyScopeExcel === 'workbook' : true
+        }, title);
         if (appType === 'slides' && onApplyAll && applyScope === 'all') {
-            onApplyAll(draft);
+            onApplyAll(finalDraft);
         } else {
-            onChange?.(draft, applyScope);
+            onChange?.(finalDraft, appType === 'excel' ? applyScopeExcel : applyScope);
         }
         onClose?.();
     };
 
+    const handleLogoUpload = (e) => {
+        const file = e.target.files?.[0];
+        if (!file || !file.type.startsWith('image/')) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            if (typeof reader.result === 'string') {
+                setDraft((p) => ({ ...p, logoUrl: reader.result }));
+            }
+        };
+        reader.readAsDataURL(file);
+    };
+
     return (
-        <div className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-            <div className={`w-full max-w-2xl rounded-2xl border shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${surfaceCls}`}>
+        <div className="fixed inset-0 z-[105] flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-xs">
+            <div className={`w-full max-w-3xl rounded-2xl border shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] ${surfaceCls}`}>
                 {/* Modal Header */}
                 <div className={`px-5 py-3.5 border-b flex items-center justify-between ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
                     <div className="flex items-center gap-2.5">
@@ -374,6 +378,68 @@ export default function OfficeHeaderFooterModal({
                         </>
                     ) : (
                         <>
+                            {/* Quick Google Sheets Style Field Toggles */}
+                            <div className={`p-3 rounded-xl border flex flex-wrap items-center gap-3 ${subCardCls}`}>
+                                <span className={`text-[10px] font-bold uppercase tracking-wider ${mutedCls}`}>Quick Toggles:</span>
+                                {[
+                                    {
+                                        label: 'Page numbers',
+                                        checked: `${curFooter.left}${curFooter.center}${curFooter.right}`.includes('&[Page]'),
+                                        onToggle: (on) => setDraft((p) => ({
+                                            ...p,
+                                            enabled: true,
+                                            [fKey]: { ...(p[fKey] || {}), right: on ? 'Page &[Page] of &[Pages]' : '' }
+                                        }))
+                                    },
+                                    {
+                                        label: 'Workbook / Doc title',
+                                        checked: `${curHeader.left}${curHeader.center}${curHeader.right}`.includes('&[Title]') || `${curHeader.left}${curHeader.center}${curHeader.right}`.includes('&[File]'),
+                                        onToggle: (on) => setDraft((p) => ({
+                                            ...p,
+                                            enabled: true,
+                                            [hKey]: { ...(p[hKey] || {}), right: on ? '&[Title]' : '' }
+                                        }))
+                                    },
+                                    {
+                                        label: 'Sheet name',
+                                        checked: `${curHeader.left}${curHeader.center}${curHeader.right}`.includes('&[Sheet]'),
+                                        onToggle: (on) => setDraft((p) => ({
+                                            ...p,
+                                            enabled: true,
+                                            [hKey]: { ...(p[hKey] || {}), center: on ? '&[Sheet]' : '' }
+                                        }))
+                                    },
+                                    {
+                                        label: 'Current date',
+                                        checked: `${curFooter.left}${curFooter.center}${curFooter.right}`.includes('&[Date]'),
+                                        onToggle: (on) => setDraft((p) => ({
+                                            ...p,
+                                            enabled: true,
+                                            [fKey]: { ...(p[fKey] || {}), left: on ? '&[School] • &[Date]' : '' }
+                                        }))
+                                    },
+                                    {
+                                        label: 'Current time',
+                                        checked: `${curFooter.left}${curFooter.center}${curFooter.right}`.includes('&[Time]'),
+                                        onToggle: (on) => setDraft((p) => ({
+                                            ...p,
+                                            enabled: true,
+                                            [fKey]: { ...(p[fKey] || {}), center: on ? '&[Time]' : '' }
+                                        }))
+                                    }
+                                ].map((tog) => (
+                                    <label key={tog.label} className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-medium">
+                                        <input
+                                            type="checkbox"
+                                            checked={tog.checked}
+                                            onChange={(e) => tog.onToggle(e.target.checked)}
+                                            className="rounded text-emerald-600"
+                                        />
+                                        <span>{tog.label}</span>
+                                    </label>
+                                ))}
+                            </div>
+
                             {/* Master Enable + Presets */}
                             <div className="flex items-center justify-between flex-wrap gap-2">
                                 <label className="flex items-center gap-2 font-bold cursor-pointer">
@@ -392,7 +458,7 @@ export default function OfficeHeaderFooterModal({
                                             type="button"
                                             onClick={() => setDraft((p) => ({
                                                 ...p,
-                                                enabled: true,
+                                                enabled: preset.id !== 'none',
                                                 header: { ...preset.header },
                                                 footer: { ...preset.footer }
                                             }))}
@@ -535,9 +601,9 @@ export default function OfficeHeaderFooterModal({
                                             <label className={`text-[10px] font-semibold flex items-center gap-1 mb-1 ${mutedCls}`}>
                                                 <Icon size={10} /> {label}
                                             </label>
-                                            <input
+                                            <textarea
+                                                rows={2}
                                                 ref={(el) => { inputRefs.current[`${hKey}.${slot}`] = el; }}
-                                                type="text"
                                                 value={curHeader[slot] || ''}
                                                 onFocus={() => setFocusedField({ zone: 'header', slot })}
                                                 onChange={(e) => setDraft((p) => ({
@@ -545,8 +611,10 @@ export default function OfficeHeaderFooterModal({
                                                     enabled: true,
                                                     [hKey]: { ...(p[hKey] || {}), [slot]: e.target.value }
                                                 }))}
-                                                placeholder="Optional text or &[Token]"
-                                                className={`w-full px-2 py-1.5 rounded-lg border text-[11px] ${inputCls}`}
+                                                placeholder="Text or &[Token] (Enter for line 2)"
+                                                className={`w-full px-2 py-1 rounded-lg border text-[11px] resize-y ${
+                                                    focusedField.zone === 'header' && focusedField.slot === slot ? 'ring-2 ring-indigo-500/30 border-indigo-500' : ''
+                                                } ${inputCls}`}
                                             />
                                         </div>
                                     ))}
@@ -577,9 +645,9 @@ export default function OfficeHeaderFooterModal({
                                             <label className={`text-[10px] font-semibold flex items-center gap-1 mb-1 ${mutedCls}`}>
                                                 <Icon size={10} /> {label}
                                             </label>
-                                            <input
+                                            <textarea
+                                                rows={2}
                                                 ref={(el) => { inputRefs.current[`${fKey}.${slot}`] = el; }}
-                                                type="text"
                                                 value={curFooter[slot] || ''}
                                                 onFocus={() => setFocusedField({ zone: 'footer', slot })}
                                                 onChange={(e) => setDraft((p) => ({
@@ -587,18 +655,20 @@ export default function OfficeHeaderFooterModal({
                                                     enabled: true,
                                                     [fKey]: { ...(p[fKey] || {}), [slot]: e.target.value }
                                                 }))}
-                                                placeholder="Optional text or &[Page]"
-                                                className={`w-full px-2 py-1.5 rounded-lg border text-[11px] ${inputCls}`}
+                                                placeholder="Text or &[Page] (Enter for line 2)"
+                                                className={`w-full px-2 py-1 rounded-lg border text-[11px] resize-y ${
+                                                    focusedField.zone === 'footer' && focusedField.slot === slot ? 'ring-2 ring-indigo-500/30 border-indigo-500' : ''
+                                                } ${inputCls}`}
                                             />
                                         </div>
                                     ))}
                                 </div>
                             </div>
 
-                            {/* Page Number Format, Start At & Margins */}
-                            <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-3 rounded-xl border ${subCardCls}`}>
+                            {/* Date/Time Formats, Page Numbers, Margins & Typography + Logo */}
+                            <div className={`grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 p-3 rounded-xl border ${subCardCls}`}>
                                 <div>
-                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Page Number Style</label>
+                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Page # Style</label>
                                     <select
                                         value={draft.pageNumberFormat || '1'}
                                         onChange={(e) => setDraft((p) => ({ ...p, pageNumberFormat: e.target.value }))}
@@ -612,7 +682,7 @@ export default function OfficeHeaderFooterModal({
                                     </select>
                                 </div>
                                 <div>
-                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Start Numbering At</label>
+                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Start At #</label>
                                     <input
                                         type="number"
                                         min={1}
@@ -621,6 +691,31 @@ export default function OfficeHeaderFooterModal({
                                         onChange={(e) => setDraft((p) => ({ ...p, startPageNumber: Math.max(1, Number(e.target.value) || 1) }))}
                                         className={`w-full px-2 py-1.5 rounded-lg border text-xs ${inputCls}`}
                                     />
+                                </div>
+                                <div>
+                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Date Format</label>
+                                    <select
+                                        value={draft.dateFormat || 'DD MMM YYYY'}
+                                        onChange={(e) => setDraft((p) => ({ ...p, dateFormat: e.target.value }))}
+                                        className={`w-full px-2 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                                    >
+                                        <option value="DD MMM YYYY">10 Dec 2026</option>
+                                        <option value="DD/MM/YYYY">10/12/2026</option>
+                                        <option value="MM/DD/YYYY">12/10/2026</option>
+                                        <option value="YYYY-MM-DD">2026-12-10</option>
+                                        <option value="locale">System Locale</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Time Format</label>
+                                    <select
+                                        value={draft.timeFormat || '12h'}
+                                        onChange={(e) => setDraft((p) => ({ ...p, timeFormat: e.target.value }))}
+                                        className={`w-full px-2 py-1.5 rounded-lg border text-xs ${inputCls}`}
+                                    >
+                                        <option value="12h">12-hour (AM/PM)</option>
+                                        <option value="24h">24-hour (HH:mm)</option>
+                                    </select>
                                 </div>
                                 <div>
                                     <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Header Offset (pt)</label>
@@ -646,20 +741,117 @@ export default function OfficeHeaderFooterModal({
                                 </div>
                             </div>
 
-                            {/* Live Resolved Paper Band Preview */}
+                            {/* Typography & Institutional Logo Picture Controls */}
+                            <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${subCardCls}`}>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className={`text-[10px] font-bold uppercase ${mutedCls}`}>Format Text:</span>
+                                    <select
+                                        value={draft.style?.fontFamily || 'system-ui, sans-serif'}
+                                        onChange={(e) => setDraft((p) => ({ ...p, style: { ...(p.style || {}), fontFamily: e.target.value } }))}
+                                        className={`px-2 py-1 rounded-md border text-[11px] ${inputCls}`}
+                                    >
+                                        <option value="system-ui, sans-serif">System Sans</option>
+                                        <option value="Georgia, serif">Serif (Georgia)</option>
+                                        <option value="'Courier New', monospace">Monospace</option>
+                                        <option value="Arial, sans-serif">Arial</option>
+                                    </select>
+                                    <select
+                                        value={draft.style?.fontSizePt || 9}
+                                        onChange={(e) => setDraft((p) => ({ ...p, style: { ...(p.style || {}), fontSizePt: Number(e.target.value) } }))}
+                                        className={`px-2 py-1 rounded-md border text-[11px] ${inputCls}`}
+                                    >
+                                        {[7, 8, 9, 10, 11, 12, 14].map((sz) => (
+                                            <option key={sz} value={sz}>{sz} pt</option>
+                                        ))}
+                                    </select>
+                                    {[
+                                        { key: 'bold', icon: Bold, label: 'Bold' },
+                                        { key: 'italic', icon: Italic, label: 'Italic' },
+                                        { key: 'underline', icon: Underline, label: 'Underline' }
+                                    ].map(({ key, icon: Icon, label }) => (
+                                        <button
+                                            key={key}
+                                            type="button"
+                                            title={label}
+                                            onClick={() => setDraft((p) => ({ ...p, style: { ...(p.style || {}), [key]: !p.style?.[key] } }))}
+                                            className={`p-1.5 rounded-md border transition ${
+                                                draft.style?.[key]
+                                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                                    : inputCls
+                                            }`}
+                                        >
+                                            <Icon size={12} />
+                                        </button>
+                                    ))}
+                                    <input
+                                        type="color"
+                                        title="Header/Footer text color"
+                                        value={draft.style?.color || '#475569'}
+                                        onChange={(e) => setDraft((p) => ({ ...p, style: { ...(p.style || {}), color: e.target.value } }))}
+                                        className="w-7 h-7 rounded border border-slate-300 cursor-pointer bg-transparent"
+                                    />
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <label className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer flex items-center gap-1 ${inputCls}`}>
+                                        <ImageIcon size={12} className="text-indigo-500" />
+                                        {(draft.logoUrl || schoolLogoUrl) ? 'Change Logo Image' : 'Upload Logo (&[Logo])'}
+                                        <input type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+                                    </label>
+                                    {schoolLogoUrl && !draft.logoUrl && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setDraft((p) => ({ ...p, logoUrl: schoolLogoUrl }))}
+                                            className="px-2 py-1 rounded-md text-[11px] bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold"
+                                        >
+                                            Use School Crest
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Interactive Clickable 6-Slot Live Resolved Paper Band Preview */}
                             <div className="rounded-xl border border-slate-300 bg-white text-slate-800 p-3 space-y-2 shadow-inner">
-                                <div className="flex justify-between items-center text-[10px] text-slate-500 border-b border-slate-200 pb-1.5 gap-2">
-                                    <span className="truncate flex-1 text-left">{resolveHeaderFooterToken(curHeader.left, previewCtx) || ' '}</span>
-                                    <span className="truncate flex-1 text-center font-medium">{resolveHeaderFooterToken(curHeader.center, previewCtx) || ' '}</span>
-                                    <span className="truncate flex-1 text-right">{resolveHeaderFooterToken(curHeader.right, previewCtx) || ' '}</span>
+                                <div className="grid grid-cols-3 items-center text-[10px] text-slate-500 border-b border-slate-200 pb-1.5 gap-2">
+                                    {['left', 'center', 'right'].map((slot) => (
+                                        <button
+                                            key={`pv_h_${slot}`}
+                                            type="button"
+                                            onClick={() => {
+                                                setFocusedField({ zone: 'header', slot });
+                                                inputRefs.current[`${hKey}.${slot}`]?.focus();
+                                            }}
+                                            className={`px-1.5 py-1 rounded border text-${slot} truncate transition ${
+                                                focusedField.zone === 'header' && focusedField.slot === slot
+                                                    ? 'border-indigo-400 bg-indigo-50/70 text-slate-900'
+                                                    : 'border-dashed border-transparent hover:border-slate-300'
+                                            }`}
+                                        >
+                                            {resolveHeaderFooterToken(curHeader[slot], previewCtx) || `(Header ${slot})`}
+                                        </button>
+                                    ))}
                                 </div>
                                 <div className="text-[10px] text-center text-slate-400 italic py-1">
-                                    Live Rendered Preview ({activeBandTab === 'first' ? 'Page 1' : activeBandTab === 'even' ? 'Page 2' : 'Body Page 1 of 4'})
+                                    Click any slot above/below to edit ({activeBandTab === 'first' ? 'Page 1' : activeBandTab === 'even' ? 'Page 2' : 'Body Page 1 of 4'})
                                 </div>
-                                <div className="flex justify-between items-center text-[10px] text-slate-500 border-t border-slate-200 pt-1.5 gap-2">
-                                    <span className="truncate flex-1 text-left">{resolveHeaderFooterToken(curFooter.left, previewCtx) || ' '}</span>
-                                    <span className="truncate flex-1 text-center font-medium">{resolveHeaderFooterToken(curFooter.center, previewCtx) || ' '}</span>
-                                    <span className="truncate flex-1 text-right">{resolveHeaderFooterToken(curFooter.right, previewCtx) || ' '}</span>
+                                <div className="grid grid-cols-3 items-center text-[10px] text-slate-500 border-t border-slate-200 pt-1.5 gap-2">
+                                    {['left', 'center', 'right'].map((slot) => (
+                                        <button
+                                            key={`pv_f_${slot}`}
+                                            type="button"
+                                            onClick={() => {
+                                                setFocusedField({ zone: 'footer', slot });
+                                                inputRefs.current[`${fKey}.${slot}`]?.focus();
+                                            }}
+                                            className={`px-1.5 py-1 rounded border text-${slot} truncate transition ${
+                                                focusedField.zone === 'footer' && focusedField.slot === slot
+                                                    ? 'border-indigo-400 bg-indigo-50/70 text-slate-900'
+                                                    : 'border-dashed border-transparent hover:border-slate-300'
+                                            }`}
+                                        >
+                                            {resolveHeaderFooterToken(curFooter[slot], previewCtx) || `(Footer ${slot})`}
+                                        </button>
+                                    ))}
                                 </div>
                             </div>
                         </>
@@ -667,20 +859,30 @@ export default function OfficeHeaderFooterModal({
                 </div>
 
                 {/* Footer Actions */}
-                <div className={`px-5 py-3 border-t flex items-center justify-between gap-2 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
+                <div className={`px-5 py-3 border-t flex flex-wrap items-center justify-between gap-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:pb-3 ${isDark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50'}`}>
                     <button
                         type="button"
                         onClick={onClose}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium ${isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-200'}`}
+                        className={`px-3 py-2 min-h-[40px] rounded-lg text-xs font-medium ${isDark ? 'text-slate-300 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-200'}`}
                     >
                         Cancel
                     </button>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        {appType === 'excel' && (
+                            <select
+                                value={applyScopeExcel}
+                                onChange={(e) => setApplyScopeExcel(e.target.value)}
+                                className={`px-2.5 py-1.5 min-h-[40px] rounded-xl border text-xs font-semibold ${inputCls}`}
+                            >
+                                <option value="workbook">Apply to Entire Workbook</option>
+                                <option value="sheet">Apply to Active Sheet ({sheetName}) Only</option>
+                            </select>
+                        )}
                         {appType === 'slides' && (
                             <button
                                 type="button"
                                 onClick={() => handleSave('current')}
-                                className={`px-3.5 py-1.5 rounded-xl border text-xs font-semibold transition ${isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-200' : 'border-slate-300 hover:bg-slate-100 text-slate-800'}`}
+                                className={`px-3.5 py-2 min-h-[40px] rounded-xl border text-xs font-semibold transition ${isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-200' : 'border-slate-300 hover:bg-slate-100 text-slate-800'}`}
                             >
                                 Apply to Slide
                             </button>
@@ -688,7 +890,7 @@ export default function OfficeHeaderFooterModal({
                         <button
                             type="button"
                             onClick={() => handleSave('all')}
-                            className={`px-4 py-1.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition ${
+                            className={`px-4 py-2 min-h-[40px] rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 transition ${
                                 appType === 'excel' ? 'bg-emerald-600 hover:bg-emerald-500' : appType === 'slides' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'
                             }`}
                         >

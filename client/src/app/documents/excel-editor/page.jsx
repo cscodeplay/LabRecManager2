@@ -16,7 +16,9 @@ import api from '@/lib/api';
 import { useAuthStore, useThemeStore } from '@/lib/store';
 import {
     createDefaultPrintSettings,
-    normalizeHeaderFooterConfig
+    getEffectiveSheetHeaderFooter,
+    computeSheetPrintPages,
+    resolvePageHeaderFooterBands
 } from '@/lib/officePrintShareUtils';
 import {
     evaluateCellFormula,
@@ -29,6 +31,8 @@ import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
 import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
+import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
 import OfficeVersionHistorySidebar, {
     OfficeVersionPreviewCanvas,
     useOfficeVersionHistory
@@ -42,6 +46,8 @@ import MinimalIconRibbon from './components/MinimalIconRibbon';
 import FormulaBar from './components/FormulaBar';
 import SpreadsheetGrid from './components/SpreadsheetGrid';
 import EmbeddedChartLayer from './components/EmbeddedChartLayer';
+import SheetPageLayoutView from './components/SheetPageLayoutView';
+import SheetPageBreakView from './components/SheetPageBreakView';
 import SheetTabsFooter from './components/SheetTabsFooter';
 import CommentsDrawer from './components/CommentsDrawer';
 import ChartInspectorDrawer from './components/ChartInspectorDrawer';
@@ -295,6 +301,11 @@ function LabSheetsWorkspaceInner() {
     const [revisionRefreshTick, setRevisionRefreshTick] = useState(0);
     const [showShortcuts, setShowShortcuts] = useState(false);
     const [showPrintPreview, setShowPrintPreview] = useState(false);
+    const [printPreviewMarginsMode, setPrintPreviewMarginsMode] = useState(false);
+    const [showHeaderFooterModal, setShowHeaderFooterModal] = useState(false);
+    const [showNormalPageBreaks, setShowNormalPageBreaks] = useState(false);
+    const [exportingPdf, setExportingPdf] = useState(false);
+    const [schoolContext, setSchoolContext] = useState(null);
     const [renameModal, setRenameModal] = useState(null);
     const [hyperlinkModal, setHyperlinkModal] = useState(null);
     const [imageModal, setImageModal] = useState(null);
@@ -563,6 +574,20 @@ function LabSheetsWorkspaceInner() {
 
         hydrateFromQuery();
     }, [searchParams, accessToken, openWorkbookInTab]);
+
+    // Fetch live school profile context (school name, logo crest) for Headers, Footers & Page Layout
+    useEffect(() => {
+        if (!isAuthenticated) return undefined;
+        let cancelled = false;
+        api.get('/office/documents/school-context')
+            .then((res) => {
+                if (!cancelled && res.data?.success && res.data.data) {
+                    setSchoolContext(res.data.data);
+                }
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [isAuthenticated]);
 
     // =========================================================================
     // REAL-TIME COLLABORATION & DELTA PATCH HOOK
@@ -2500,6 +2525,129 @@ function LabSheetsWorkspaceInner() {
         URL.revokeObjectURL(url);
     }, [canDownload, commitPendingEditIfAny, activeSheet, activeTab?.title]);
 
+    const activePrintSettings = useMemo(
+        () => ({ ...createDefaultPrintSettings('excel'), ...(activeTab?.printSettings || {}) }),
+        [activeTab?.printSettings]
+    );
+    const viewMode = activePrintSettings.viewMode || 'normal';
+    const showRulers = activePrintSettings.showRulers !== false;
+
+    const effectiveHeaderFooter = useMemo(
+        () => getEffectiveSheetHeaderFooter(activeTab, activeSheet),
+        [activeTab, activeSheet]
+    );
+
+    const handleUpdatePrintSettings = useCallback((patch) => {
+        updateTab((tab) => ({
+            printSettings: {
+                ...createDefaultPrintSettings('excel'),
+                ...(tab.printSettings || {}),
+                ...patch
+            },
+            isDirty: tab.permission === 'edit' ? true : tab.isDirty
+        }));
+    }, [updateTab]);
+
+    const handleSetViewMode = useCallback((nextMode) => {
+        if (!['normal', 'page_layout', 'page_break'].includes(nextMode)) return;
+        commitPendingEditIfAny();
+        handleUpdatePrintSettings({ viewMode: nextMode });
+        if (nextMode === 'page_break') {
+            toast.success('Page Break Preview — drag blue lines to adjust breaks');
+        } else if (nextMode === 'page_layout') {
+            toast.success('Page Layout View — click headers, footers, margins, or cells');
+        }
+    }, [commitPendingEditIfAny, handleUpdatePrintSettings]);
+
+    const handleOpenPrintPreview = useCallback((marginsOnly = false) => {
+        commitPendingEditIfAny();
+        setPrintPreviewMarginsMode(Boolean(marginsOnly));
+        setShowPrintPreview(true);
+    }, [commitPendingEditIfAny]);
+
+    const handleApplyHeaderFooter = useCallback((nextHf, scopeOverride = null) => {
+        const scope = scopeOverride || (nextHf?.applyToAllSheets === false ? 'sheet' : 'workbook');
+        updateTab((tab) => {
+            if (scope === 'sheet') {
+                const nextSheets = cloneSheetsShallow(tab.sheets);
+                if (nextSheets[activeSheetIndex]) {
+                    nextSheets[activeSheetIndex].headerFooter = { ...nextHf, applyToAllSheets: false };
+                }
+                return { sheets: nextSheets, isDirty: true };
+            }
+            const nextSheets = cloneSheetsShallow(tab.sheets);
+            nextSheets.forEach((s) => {
+                if (s?.headerFooter) delete s.headerFooter;
+            });
+            return {
+                headerFooter: { ...nextHf, applyToAllSheets: true },
+                sheets: nextSheets,
+                isDirty: true
+            };
+        });
+    }, [activeSheetIndex, updateTab]);
+
+    const normalPageBreakLines = useMemo(() => {
+        if (!showNormalPageBreaks || viewMode !== 'normal' || !activeSheet) return null;
+        const plan = computeSheetPrintPages(activeSheet, activePrintSettings, { selectionRange });
+        return {
+            autoCols: plan.autoColBreaks,
+            manualCols: plan.manualColBreaks,
+            autoRows: plan.autoRowBreaks,
+            manualRows: plan.manualRowBreaks
+        };
+    }, [showNormalPageBreaks, viewMode, activeSheet, activePrintSettings, selectionRange]);
+
+    const handleExportPdf = useCallback(async (overridePrintSettings = null) => {
+        if (!canDownload) {
+            toast.error('Downloads are restricted on this share link.');
+            return;
+        }
+        commitPendingEditIfAny();
+        const ps = overridePrintSettings || activePrintSettings;
+        if (!isAuthenticated) {
+            window.print();
+            return;
+        }
+        try {
+            setExportingPdf(true);
+            toast.loading('Generating PDF...', { id: 'excel-pdf-export' });
+            const docId = activeTab?.docId || (canEdit ? await saveActiveWorkbook({ silent: true }) : null);
+            if (!docId) {
+                toast.dismiss('excel-pdf-export');
+                window.print();
+                return;
+            }
+            const res = await api.post(`/office/documents/${docId}/export`, {
+                format: 'pdf',
+                sheetIndex: activeSheetIndex,
+                sheetName: activeSheet?.name,
+                printSettings: ps,
+                headerFooter: effectiveHeaderFooter,
+                selectionRange
+            }, { responseType: 'blob' });
+            const blob = new Blob([res.data], { type: 'application/pdf' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${(activeTab?.title || 'Workbook').replace(/[^a-z0-9_ -]/gi, '_')}.pdf`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+            toast.success('Exported workbook as .pdf!', { id: 'excel-pdf-export' });
+        } catch (err) {
+            console.error('Excel PDF export error:', err);
+            toast.error(err?.response?.data?.message || 'PDF export failed — use Print Now to save as PDF', { id: 'excel-pdf-export' });
+        } finally {
+            setExportingPdf(false);
+        }
+    }, [
+        canDownload, commitPendingEditIfAny, activePrintSettings, isAuthenticated,
+        activeTab?.docId, activeTab?.title, canEdit, saveActiveWorkbook,
+        activeSheetIndex, activeSheet?.name, effectiveHeaderFooter, selectionRange
+    ]);
+
     const handleCaptureSheetScreenshot = useCallback(async ({ scope = 'selected', action = 'download', autoSaveCloud = true } = {}) => {
         commitPendingEditIfAny();
         setScreenshotBusy(true);
@@ -3356,7 +3504,22 @@ function LabSheetsWorkspaceInner() {
             }
             if (mod && e.key.toLowerCase() === 'p') {
                 e.preventDefault();
-                setShowPrintPreview(true);
+                handleOpenPrintPreview(false);
+                return;
+            }
+            if (mod && e.altKey && (e.code === 'Digit1' || e.key === '1')) {
+                e.preventDefault();
+                handleSetViewMode('normal');
+                return;
+            }
+            if (mod && e.altKey && (e.code === 'Digit2' || e.key === '2')) {
+                e.preventDefault();
+                handleSetViewMode('page_layout');
+                return;
+            }
+            if (mod && e.altKey && (e.code === 'Digit3' || e.key === '3')) {
+                e.preventDefault();
+                handleSetViewMode('page_break');
                 return;
             }
             if (e.key === 'F5' || (mod && e.key.toLowerCase() === 'g')) {
@@ -3743,7 +3906,7 @@ function LabSheetsWorkspaceInner() {
             }
 
             // Type-to-edit on any printable key when grid cell is focused
-            if (!mod && !e.altKey && e.key.length === 1 && canEdit) {
+            if (viewMode === 'normal' && !mod && !e.altKey && e.key.length === 1 && canEdit) {
                 e.preventDefault();
                 startEditingCell(selectedCell, e.key, 'type');
             }
@@ -3757,7 +3920,7 @@ function LabSheetsWorkspaceInner() {
         handleRedo, handleUndo, handleCopySelection, handlePasteSelection, handleFillDirection, applyCellStyleToSelection,
         handleHideSelectedRows, handleHideSelectedCols, activeSheet, selectedCell, handleAutoSum, startEditingCell,
         getPopulatedSelectedCoordsList, commitCellChanges, selectionRange?.start, selectionRange?.end, colCount, rowCount,
-        collab, moveSelection, internalClipboard, formatPainterStyle
+        collab, moveSelection, internalClipboard, formatPainterStyle, viewMode, handleOpenPrintPreview, handleSetViewMode
     ]);
 
     // Evaluate conditional formatting for any cell value
@@ -4133,8 +4296,14 @@ function LabSheetsWorkspaceInner() {
         { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy duplicate folder download', onRun: () => setShowSaveAsModal(true) },
         { id: 'revisions', category: 'File', label: 'Open Version History Sidebar', keywords: 'version history revisions restore compare', onRun: () => handleOpenRevisions(false) },
         { id: 'export-xlsx', category: 'File', label: 'Download as Excel (.xlsx)', keywords: 'export xlsx download', disabled: !canDownload, onRun: () => handleExportXlsx() },
+        { id: 'export-pdf', category: 'File', label: 'Export Workbook to PDF (.pdf)', keywords: 'pdf export download print', disabled: !canDownload, onRun: () => handleExportPdf() },
         { id: 'export-csv', category: 'File', label: 'Download Active Sheet (.csv)', keywords: 'export csv', disabled: !canDownload, onRun: () => handleExportCsv() },
-        { id: 'print', category: 'File', label: 'Print Preview & Page Setup', shortcut: 'Ctrl+P', keywords: 'pdf header footer', onRun: () => setShowPrintPreview(true) },
+        { id: 'print', category: 'File', label: 'Print Preview & Page Setup', shortcut: 'Ctrl+P', keywords: 'pdf header footer', onRun: () => handleOpenPrintPreview(false) },
+        { id: 'print-margins', category: 'View', label: 'Print Margins View (Interactive Margins & Cols)', keywords: 'margins ruler print preview', onRun: () => handleOpenPrintPreview(true) },
+        { id: 'view-normal', category: 'View', label: 'Workbook View: Normal', shortcut: 'Ctrl+Alt+1', keywords: 'normal sheet view', onRun: () => handleSetViewMode('normal') },
+        { id: 'view-page-layout', category: 'View', label: 'Workbook View: Page Layout (Rulers, Headers & Footers)', shortcut: 'Ctrl+Alt+2', keywords: 'page layout ruler header footer margins', onRun: () => handleSetViewMode('page_layout') },
+        { id: 'view-page-break', category: 'View', label: 'Workbook View: Page Break Preview', shortcut: 'Ctrl+Alt+3', keywords: 'page break print area blue lines', onRun: () => handleSetViewMode('page_break') },
+        { id: 'header-footer', category: 'Insert', label: 'Customize Headers & Footers', keywords: 'header footer page number logo school', onRun: () => setShowHeaderFooterModal(true) },
         { id: 'freeze-row', category: 'View', label: 'Freeze Row 1 (Header)', keywords: 'freeze panes lock header', onRun: () => updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); next[activeSheetIndex].freezeRows = 1; next[activeSheetIndex].freezeCols = 0; return { sheets: next, freezeRows: 1, freezeCols: 0, isDirty: true }; }) },
         { id: 'freeze-sel', category: 'View', label: 'Freeze Panes Up To Selection', keywords: 'freeze rows cols', onRun: () => { const p = parseCellCoord(selectedCell); if (!p) return; updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); const fr = Math.max(0, p.row - 1); const fc = Math.max(0, p.col); next[activeSheetIndex].freezeRows = fr; next[activeSheetIndex].freezeCols = fc; return { sheets: next, freezeRows: fr, freezeCols: fc, isDirty: true }; }); } },
         { id: 'unfreeze', category: 'View', label: 'Unfreeze Panes', keywords: 'freeze reset', onRun: () => updateTab((tab) => { const next = cloneSheetsShallow(tab.sheets); next[activeSheetIndex].freezeRows = 0; next[activeSheetIndex].freezeCols = 0; return { sheets: next, freezeRows: 0, freezeCols: 0, isDirty: true }; }) },
@@ -4152,7 +4321,8 @@ function LabSheetsWorkspaceInner() {
         { id: 'chart', category: 'Insert', label: 'Open Chart Builder & Inspector', keywords: 'bar line pie chart', onRun: () => handleToggleChartBuilder() },
         { id: 'comments', category: 'Review', label: 'Toggle Cell Comments Drawer', shortcut: 'Ctrl+Alt+M', keywords: 'notes review', onRun: () => setShowCommentsDrawer((v) => !v) }
     ], [
-        canEdit, canDownload, saveActiveWorkbook, handleOpenRevisions, handleExportXlsx, handleExportCsv, updateTab,
+        canEdit, canDownload, saveActiveWorkbook, handleOpenRevisions, handleExportXlsx, handleExportPdf, handleExportCsv,
+        handleOpenPrintPreview, handleSetViewMode, updateTab,
         activeSheetIndex, selectedCell, handleApplyBorders, handleToggleMerge, handleSortColumn,
         ribbonMode, handleToggleRibbonMode, handleAutoSum, handleToggleChartBuilder
     ]);
@@ -4326,7 +4496,7 @@ function LabSheetsWorkspaceInner() {
                 onSave={saveActiveWorkbook}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
-                onOpenPrintPreview={() => setShowPrintPreview(true)}
+                onOpenPrintPreview={() => handleOpenPrintPreview(false)}
                 onCaptureSheetScreenshot={handleCaptureSheetScreenshot}
                 screenshotBusy={screenshotBusy}
             />
@@ -4350,6 +4520,9 @@ function LabSheetsWorkspaceInner() {
                 zoomLevel={activeTab?.zoomLevel || 100}
                 freezeRows={freezeRows}
                 freezeCols={freezeCols}
+                viewMode={viewMode}
+                showRulers={showRulers}
+                showPageBreaksOverlay={showNormalPageBreaks}
                 activeCellData={activeSheet?.cells?.[selectedCell]}
                 formatPainterActive={Boolean(formatPainterStyle)}
                 onNewBlankWorkbook={() => {
@@ -4366,7 +4539,12 @@ function LabSheetsWorkspaceInner() {
                 onMakeCopy={handleMakeCopy}
                 onOpenRevisions={() => handleOpenRevisions(false)}
                 onSaveNamedVersion={() => handleOpenRevisions(true)}
-                onOpenPrintPreview={() => setShowPrintPreview(true)}
+                onOpenPrintPreview={() => handleOpenPrintPreview(false)}
+                onOpenPrintMarginsView={() => handleOpenPrintPreview(true)}
+                onOpenHeaderFooter={() => setShowHeaderFooterModal(true)}
+                onSetViewMode={handleSetViewMode}
+                onToggleRulers={() => handleUpdatePrintSettings({ showRulers: !showRulers })}
+                onTogglePageBreaksOverlay={() => setShowNormalPageBreaks((v) => !v)}
                 onExportXlsx={handleExportXlsx}
                 onExportCsv={handleExportCsv}
                 onOpenShare={() => setShowShareModal(true)}
@@ -4547,6 +4725,12 @@ function LabSheetsWorkspaceInner() {
                 hasDocId={Boolean(activeTab?.docId)}
                 ribbonMode={ribbonMode}
                 onToggleRibbonMode={handleToggleRibbonMode}
+                viewMode={viewMode}
+                showRulers={showRulers}
+                onSetViewMode={handleSetViewMode}
+                onToggleRulers={() => handleUpdatePrintSettings({ showRulers: !showRulers })}
+                onOpenPrintMargins={() => handleOpenPrintPreview(true)}
+                onOpenHeaderFooter={() => setShowHeaderFooterModal(true)}
                 onUndo={handleUndo}
                 onRedo={handleRedo}
                 onToggleFormatPainter={() => {
@@ -4714,15 +4898,30 @@ function LabSheetsWorkspaceInner() {
             )}
 
             {/* Header / Footer Optional Band */}
-            {showHeaderFooterGuides && (
-                <div className={`px-3 py-1 border-b text-[11px] flex justify-between ${isDark ? 'bg-slate-900/60 border-slate-800 text-slate-400' : 'bg-slate-100 border-slate-200 text-slate-500'}`}>
-                    <span>Header: {activeTab?.headerFooter?.headerLeft || activeTab?.title}</span>
-                    <span>Worksheet: {activeSheet?.name}</span>
-                    <span>{new Date().toLocaleDateString()}</span>
-                </div>
-            )}
+            {showHeaderFooterGuides && viewMode === 'normal' && (() => {
+                const guideBands = resolvePageHeaderFooterBands(effectiveHeaderFooter, 1, 1, {
+                    title: activeTab?.title || 'Workbook',
+                    sheetName: activeSheet?.name || 'Sheet1',
+                    schoolName: schoolContext?.school?.name || schoolContext?.school?.code || 'LabSuite',
+                    authorName: [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'Instructor'
+                });
+                return (
+                    <button
+                        type="button"
+                        onClick={() => setShowHeaderFooterModal(true)}
+                        title="Click to customize Workbook / Sheet Headers & Footers"
+                        className={`w-full px-3 py-1 border-b text-[11px] flex items-center justify-between gap-3 text-left transition ${
+                            isDark ? 'bg-slate-900/60 border-slate-800 text-slate-300 hover:bg-slate-900' : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                    >
+                        <span className="flex-1 truncate">{guideBands.header.left || `Header: ${activeTab?.title || 'Workbook'}`}</span>
+                        <span className="flex-1 text-center font-semibold truncate">{guideBands.header.center || `Worksheet: ${activeSheet?.name || 'Sheet1'}`}</span>
+                        <span className="flex-1 text-right truncate opacity-80">{guideBands.header.right || new Date().toLocaleDateString()}</span>
+                    </button>
+                );
+            })()}
 
-            {/* 6. MAIN CANVAS: Virtualized Spreadsheet Grid (or Version Preview) + Drawers */}
+            {/* 6. MAIN CANVAS: Virtualized Spreadsheet Grid (or Page Layout / Page Break / Version Preview) + Drawers */}
             <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
                 {showRevisions && activeTab?.docId && vh.detailData ? (
                     <OfficeVersionPreviewCanvas
@@ -4732,6 +4931,65 @@ function LabSheetsWorkspaceInner() {
                         liveSheets={sheets}
                         vh={vh}
                         onExit={handleCloseRevisions}
+                    />
+                ) : viewMode === 'page_layout' ? (
+                    <SheetPageLayoutView
+                        isDark={isDark}
+                        canEdit={canEdit}
+                        activeSheet={activeSheet}
+                        title={activeTab?.title || 'Workbook'}
+                        printSettings={activePrintSettings}
+                        headerFooter={effectiveHeaderFooter}
+                        zoomLevel={activeTab?.zoomLevel || 100}
+                        showRulers={showRulers}
+                        onToggleRulers={() => handleUpdatePrintSettings({ showRulers: !showRulers })}
+                        selectedCell={selectedCell}
+                        schoolContext={schoolContext}
+                        user={user}
+                        onSelectCell={(coord) => {
+                            setSelectedCell(coord);
+                            setSelectionRange({ start: coord, end: coord });
+                        }}
+                        onCommitCellChanges={commitCellChanges}
+                        onUpdatePrintSettings={handleUpdatePrintSettings}
+                        onChangeHeaderFooter={(nextHf) => handleApplyHeaderFooter(nextHf)}
+                        onOpenHeaderFooterModal={() => setShowHeaderFooterModal(true)}
+                        onOpenPrintPreview={() => handleOpenPrintPreview(false)}
+                        onExitToNormal={() => handleSetViewMode('normal')}
+                        onInspectChart={(chart) => {
+                            handleSetViewMode('normal');
+                            setIsNewChartDraft(false);
+                            setEditingChartId(chart.id);
+                            setChartConfig(buildNormalizedChartConfig(chart));
+                            setShowChartBuilder(true);
+                        }}
+                    />
+                ) : viewMode === 'page_break' ? (
+                    <SheetPageBreakView
+                        isDark={isDark}
+                        canEdit={canEdit}
+                        activeSheet={activeSheet}
+                        printSettings={activePrintSettings}
+                        zoomLevel={activeTab?.zoomLevel || 100}
+                        selectedCell={selectedCell}
+                        selectionRange={selectionRange}
+                        onSelectCell={(coord) => {
+                            setSelectedCell(coord);
+                            setSelectionRange({ start: coord, end: coord });
+                        }}
+                        onUpdatePageBreaks={(nextBreaks) => {
+                            if (!canEdit) return;
+                            updateTab((tab) => {
+                                const next = cloneSheetsShallow(tab.sheets);
+                                if (next[activeSheetIndex]) {
+                                    next[activeSheetIndex].pageBreaks = nextBreaks;
+                                }
+                                return { sheets: next, isDirty: true };
+                            });
+                        }}
+                        onUpdatePrintSettings={handleUpdatePrintSettings}
+                        onOpenPrintPreview={() => handleOpenPrintPreview(false)}
+                        onExitToNormal={() => handleSetViewMode('normal')}
                     />
                 ) : (
                 <SpreadsheetGrid
@@ -4746,6 +5004,8 @@ function LabSheetsWorkspaceInner() {
                     densityMode={densityMode}
                     zoomLevel={activeTab?.zoomLevel || 100}
                     showGridlines={showGridlines}
+                    showPageBreaksOverlay={showNormalPageBreaks && viewMode === 'normal'}
+                    pageBreakLines={normalPageBreakLines}
                     highlightFormulas={highlightFormulas}
                     autoFilterActive={autoFilterActive}
                     colFilters={colFilters}
@@ -5138,6 +5398,9 @@ function LabSheetsWorkspaceInner() {
                 collaboratorCount={collab.remoteCollaborators.length}
                 densityMode={densityMode}
                 onToggleDensity={() => setDensityMode((d) => (d === 'compact' ? 'comfortable' : 'compact'))}
+                viewMode={viewMode}
+                onSetViewMode={handleSetViewMode}
+                onOpenPrintMargins={() => handleOpenPrintPreview(true)}
                 zoomLevel={activeTab?.zoomLevel || 100}
                 onSetZoom={(z) => updateTab({ zoomLevel: z })}
                 isFullscreen={isFullscreen}
@@ -5149,20 +5412,14 @@ function LabSheetsWorkspaceInner() {
                 isDark={isDark}
                 canEdit={canEdit}
                 activeSheet={activeSheet}
-                sheets={sheets}
                 showCloudOpenModal={showCloudOpenModal}
                 onCloseCloudOpenModal={() => setShowCloudOpenModal(false)}
                 onOpenCloudDoc={(item) => {
                     setShowCloudOpenModal(false);
                     handleOpenOfficeDoc(item);
                 }}
-                printSettings={activeTab?.printSettings}
-                onUpdatePrintSettings={(patch) => updateTab((t) => ({ printSettings: { ...(t.printSettings || createDefaultPrintSettings('excel')), ...patch }, isDirty: true }))}
                 rowCount={rowCount}
                 colCount={colCount}
-                title={activeTab?.title || 'Workbook'}
-                headerFooter={activeTab?.headerFooter}
-                setHeaderFooter={(fn) => updateTab((t) => ({ headerFooter: typeof fn === 'function' ? fn(t.headerFooter) : fn, isDirty: true }))}
                 contextMenu={contextMenu}
                 onCloseContextMenu={() => setContextMenu(null)}
                 onCut={() => handleCopySelection(true)}
@@ -5346,8 +5603,6 @@ function LabSheetsWorkspaceInner() {
                 }}
                 showShortcuts={showShortcuts}
                 onCloseShortcuts={() => setShowShortcuts(false)}
-                showPrintPreview={showPrintPreview}
-                onClosePrintPreview={() => setShowPrintPreview(false)}
             />
 
             <OfficeAppWelcomeHub
@@ -5505,6 +5760,70 @@ function LabSheetsWorkspaceInner() {
                 appTitle="LabSheets"
                 commands={excelPaletteCommands}
                 onClose={() => setShowCommandPalette(false)}
+            />
+
+            <OfficeHeaderFooterModal
+                isOpen={showHeaderFooterModal}
+                onClose={() => setShowHeaderFooterModal(false)}
+                appType="excel"
+                value={effectiveHeaderFooter}
+                onChange={(nextHf, applyScopeExcel) => {
+                    handleApplyHeaderFooter(nextHf, applyScopeExcel);
+                    toast.success(
+                        applyScopeExcel === 'sheet'
+                            ? `Updated headers & footers for "${activeSheet?.name || 'Sheet1'}"`
+                            : 'Updated workbook headers & footers'
+                    );
+                }}
+                isDark={isDark}
+                title={activeTab?.title || 'Workbook'}
+                sheetName={activeSheet?.name || 'Sheet1'}
+                schoolName={schoolContext?.school?.name || schoolContext?.school?.code || 'LabSuite'}
+                authorName={[user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'Instructor'}
+                schoolLogoUrl={schoolContext?.school?.logoUrl || schoolContext?.school?.letterheadUrl || ''}
+            />
+
+            <OfficePrintPreviewDialog
+                isOpen={showPrintPreview}
+                onClose={() => setShowPrintPreview(false)}
+                appType="excel"
+                title={activeTab?.title || 'Workbook'}
+                printSettings={activePrintSettings}
+                onChangePrintSettings={(nextSettings) => handleUpdatePrintSettings(nextSettings)}
+                headerFooter={effectiveHeaderFooter}
+                onOpenHeaderFooter={() => {
+                    setShowPrintPreview(false);
+                    setShowHeaderFooterModal(true);
+                }}
+                onPrintSystem={() => {
+                    setTimeout(() => window.print(), 60);
+                }}
+                onExportPdf={(resolvedSettings) => handleExportPdf(resolvedSettings)}
+                exportingPdf={exportingPdf}
+                isDark={isDark}
+                initialShowMargins={printPreviewMarginsMode}
+                onSwitchViewMode={(mode) => handleSetViewMode(mode)}
+                onDragExcelColWidth={canEdit ? (sheetName, colIdx, nextWidthPx) => {
+                    updateTab((tab) => {
+                        const nextSheets = cloneSheetsShallow(tab.sheets);
+                        const targetIdx = nextSheets.findIndex((s) => s.name === sheetName);
+                        const idx = targetIdx >= 0 ? targetIdx : activeSheetIndex;
+                        if (nextSheets[idx]) {
+                            nextSheets[idx].colWidths = {
+                                ...(nextSheets[idx].colWidths || {}),
+                                [colToLetter(colIdx)]: Math.max(36, Math.round(nextWidthPx))
+                            };
+                        }
+                        return { sheets: nextSheets, isDirty: true };
+                    });
+                } : undefined}
+                previewMeta={{
+                    sheets,
+                    activeSheetIndex,
+                    selectionRange,
+                    schoolName: schoolContext?.school?.name || schoolContext?.school?.code || 'LabSuite',
+                    authorName: [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'Instructor'
+                }}
             />
         </div>
     );

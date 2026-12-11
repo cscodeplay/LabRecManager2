@@ -94,7 +94,9 @@ export default function SpreadsheetGrid({
     onClearColFilter,
     onSortColByIdx,
     evaluateCondStyle,
-    childrenOverlay = null
+    childrenOverlay = null,
+    showPageBreaksOverlay = false,
+    pageBreakLines = null
 }) {
     const baseRowH = densityMode === 'compact' ? 22 : 28;
     const [scrollTop, setScrollTop] = useState(0);
@@ -1443,6 +1445,55 @@ export default function SpreadsheetGrid({
                 )}
 
                 {childrenOverlay}
+
+                {showPageBreaksOverlay && pageBreakLines && (
+                    <div className="pointer-events-none absolute inset-0 z-15">
+                        {(pageBreakLines.autoCols || []).map((cIdx) => {
+                            const g = colGeomMap[cIdx];
+                            if (!g) return null;
+                            return (
+                                <div
+                                    key={`pba_c_${cIdx}`}
+                                    style={{ left: `${g.left}px`, top: `${HEADER_ROW_H}px`, bottom: 0 }}
+                                    className="absolute border-l-2 border-dashed border-sky-500/70"
+                                />
+                            );
+                        })}
+                        {(pageBreakLines.manualCols || []).map((cIdx) => {
+                            const g = colGeomMap[cIdx];
+                            if (!g) return null;
+                            return (
+                                <div
+                                    key={`pbm_c_${cIdx}`}
+                                    style={{ left: `${g.left}px`, top: `${HEADER_ROW_H}px`, bottom: 0 }}
+                                    className="absolute border-l-2 border-blue-600/85"
+                                />
+                            );
+                        })}
+                        {(pageBreakLines.autoRows || []).map((rNum) => {
+                            const g = rowGeomMap[rNum];
+                            if (!g) return null;
+                            return (
+                                <div
+                                    key={`pba_r_${rNum}`}
+                                    style={{ top: `${g.top}px`, left: `${HEADER_COL_W}px`, right: 0 }}
+                                    className="absolute border-t-2 border-dashed border-sky-500/70"
+                                />
+                            );
+                        })}
+                        {(pageBreakLines.manualRows || []).map((rNum) => {
+                            const g = rowGeomMap[rNum];
+                            if (!g) return null;
+                            return (
+                                <div
+                                    key={`pbm_r_${rNum}`}
+                                    style={{ top: `${g.top}px`, left: `${HEADER_COL_W}px`, right: 0 }}
+                                    className="absolute border-t-2 border-blue-600/85"
+                                />
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             {canEdit && (
