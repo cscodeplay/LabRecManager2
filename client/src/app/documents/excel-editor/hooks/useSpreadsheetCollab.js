@@ -29,6 +29,7 @@ export function useSpreadsheetCollab({
     selectedCell = 'A1',
     title = 'Untitled Spreadsheet',
     onVersionUpdate,
+    onDocIdResolved,
     onRemoteOps,
     onRemoteSync,
     onNavigateToTarget,
@@ -50,6 +51,8 @@ export function useSpreadsheetCollab({
     const flushTimerRef = useRef(null);
     const lastCursorEmitRef = useRef(0);
     const inflightRef = useRef(false);
+    const retryCountRef = useRef(0);
+    const lastErrorStatusRef = useRef(null);
 
     const versionRef = useRef(version);
     versionRef.current = version;
@@ -146,8 +149,8 @@ export function useSpreadsheetCollab({
                 setComments(res.data.data);
             }
         } catch (err) {
-            // Guests on view/download links might encounter 401/403 if link revoked; fail softly
-            if (err.response?.status !== 401 && err.response?.status !== 403) {
+            // Guests on view/download links or unprovisioned files might encounter 401/403/404; fail softly
+            if (![401, 403, 404].includes(err.response?.status)) {
                 console.warn('[LabSheets] Failed to load comments:', err.message);
             }
         } finally {
@@ -178,7 +181,10 @@ export function useSpreadsheetCollab({
         const clientOpId = `op_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
         inflightRef.current = true;
-        setSyncStatus('syncing');
+        let nextBackoffMs = null;
+
+        // Avoid rapid flicker by only switching visible status cleanly when transitioning
+        setSyncStatus((prev) => (prev === 'syncing' ? prev : 'syncing'));
 
         try {
             const res = await api.patch(`/office/documents/${targetDocId}/cells`, {
@@ -191,22 +197,38 @@ export function useSpreadsheetCollab({
             });
 
             if (res.data?.success) {
+                retryCountRef.current = 0;
+                lastErrorStatusRef.current = null;
+                const returnedId = res.data.data?.id || targetDocId;
+                const returnedMediaId = res.data.data?.mediaDocId || null;
                 const nextVersion = Number(res.data.data?.version) || versionRef.current + 1;
                 versionRef.current = nextVersion;
-                onVersionUpdate?.(nextVersion, targetDocId);
-                if (pendingOpsRef.current.length === 0) {
+                if (returnedId !== targetDocId) {
                     clearOfflineDraft(targetDocId);
+                    docIdRef.current = returnedId;
+                    onDocIdResolved?.({
+                        oldDocId: targetDocId,
+                        docId: returnedId,
+                        mediaDocId: returnedMediaId,
+                        version: nextVersion
+                    });
+                }
+                onVersionUpdate?.(nextVersion, returnedId);
+                if (pendingOpsRef.current.length === 0) {
+                    clearOfflineDraft(returnedId);
                     setSyncStatus('saved');
                 } else {
-                    // Drain newly queued ops
-                    saveDraftLocally(targetDocId, pendingOpsRef.current);
+                    saveDraftLocally(returnedId, pendingOpsRef.current);
+                    nextBackoffMs = 350;
                 }
                 return true;
             }
             return false;
         } catch (err) {
             const status = err.response?.status;
+            lastErrorStatusRef.current = status || 'network';
             if (status === 409 && err.response?.data?.data) {
+                retryCountRef.current = 0;
                 const serverData = err.response.data.data;
                 setSyncStatus('conflict');
                 onRemoteSync?.({
@@ -224,21 +246,42 @@ export function useSpreadsheetCollab({
             // Re-queue failed ops safely to retry / preserve offline draft
             pendingOpsRef.current = [...opsBatch, ...pendingOpsRef.current];
             saveDraftLocally(targetDocId, pendingOpsRef.current);
-            setSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline-draft' : 'error');
+
+            const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+            if (offline) {
+                retryCountRef.current = 0;
+                setSyncStatus('offline-draft');
+            } else {
+                const isPermanentClientErr = status && status >= 400 && status < 500 && status !== 429;
+                if (isPermanentClientErr) {
+                    // Stop automatic retry loop on 401/403/404/400 so syncStatus never flickers infinitely
+                    setSyncStatus('error');
+                } else {
+                    retryCountRef.current += 1;
+                    if (retryCountRef.current <= 5) {
+                        const schedule = [1500, 3000, 6000, 12000, 25000];
+                        nextBackoffMs = schedule[Math.min(retryCountRef.current - 1, schedule.length - 1)];
+                        setSyncStatus('offline-draft');
+                    } else {
+                        setSyncStatus('error');
+                    }
+                }
+            }
             return false;
         } finally {
             inflightRef.current = false;
-            if (pendingOpsRef.current.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
+            if (nextBackoffMs !== null && pendingOpsRef.current.length > 0 && typeof navigator !== 'undefined' && navigator.onLine) {
                 flushTimerRef.current = setTimeout(() => {
                     flushPendingOpsNow();
-                }, 400);
+                }, nextBackoffMs);
             }
         }
-    }, [clearOfflineDraft, getCollabHeaders, onRemoteSync, onVersionUpdate, saveDraftLocally]);
+    }, [clearOfflineDraft, getCollabHeaders, onDocIdResolved, onRemoteSync, onVersionUpdate, saveDraftLocally]);
 
     // Flush queued offline ops as soon as connectivity returns
     useEffect(() => {
         if (isOnline && docId && pendingOpsRef.current.length > 0) {
+            retryCountRef.current = 0;
             flushPendingOpsNow();
         }
     }, [isOnline, docId, flushPendingOpsNow]);
@@ -248,6 +291,7 @@ export function useSpreadsheetCollab({
         const activeId = targetDocId || docIdRef.current;
         if (!activeId || !Array.isArray(ops) || ops.length === 0 || permissionRef.current !== 'edit') return;
 
+        retryCountRef.current = 0;
         const clientOpId = `op_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         if (socketRef.current?.connected) {
             socketRef.current.emit('sheet:ops', {
@@ -263,8 +307,14 @@ export function useSpreadsheetCollab({
         if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
         flushTimerRef.current = setTimeout(() => {
             flushPendingOpsNow();
-        }, 380);
+        }, 420);
     }, [flushPendingOpsNow, saveDraftLocally]);
+
+    const retrySync = useCallback(() => {
+        retryCountRef.current = 0;
+        lastErrorStatusRef.current = null;
+        return flushPendingOpsNow();
+    }, [flushPendingOpsNow]);
 
     // Socket.IO connection lifecycle for real-time sheet collaboration
     useEffect(() => {
@@ -519,6 +569,7 @@ export function useSpreadsheetCollab({
         getCollabHeaders,
         queueOps,
         flushPendingOpsNow,
+        retrySync,
         emitCursorMove,
         emitCellEditing,
         loadComments,

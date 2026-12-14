@@ -185,9 +185,38 @@ export default function SheetPageLayoutView({
         });
     };
 
+    const STEP_SLOTS = [
+        { band: 'header', section: 'left' },
+        { band: 'header', section: 'center' },
+        { band: 'header', section: 'right' },
+        { band: 'footer', section: 'left' },
+        { band: 'footer', section: 'center' },
+        { band: 'footer', section: 'right' }
+    ];
+
+    const stepFocusedSlot = (delta, pageNumber) => {
+        const pn = pageNumber || focusedSlot?.pageNumber || 1;
+        const bandNames = resolveBandKeysForPage(pn);
+        const curIdx = focusedSlot
+            ? STEP_SLOTS.findIndex((s) => s.band === focusedSlot.band && s.section === focusedSlot.section)
+            : 0;
+        const nextIdx = (curIdx + delta + STEP_SLOTS.length) % STEP_SLOTS.length;
+        const target = STEP_SLOTS[nextIdx];
+        setFocusedSlot({
+            band: target.band,
+            section: target.section,
+            bandKey: target.band === 'header' ? bandNames.hKey : bandNames.fKey,
+            pageNumber: pn
+        });
+    };
+
     const pageColsGridStyle = {
         gridTemplateColumns: `repeat(${Math.max(1, colChunks.length)}, max-content)`
     };
+
+    const resolvedScaleMode = (!printSettings?.scaleExplicit && printSettings?.scaleMode === 'fitCols')
+        ? 'actual'
+        : (printSettings?.scaleMode || 'actual');
 
     return (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -234,6 +263,32 @@ export default function SheetPageLayoutView({
                             <option value="wide">Wide Margins</option>
                             <option value="custom">Custom ({Math.round(marginsMm.leftMm)}/{Math.round(marginsMm.topMm)}mm)</option>
                         </select>
+
+                        <select
+                            value={resolvedScaleMode}
+                            onChange={(e) => onUpdatePrintSettings?.({
+                                scaleMode: e.target.value,
+                                scaleExplicit: true
+                            })}
+                            title="Page print scale"
+                            className={`px-2 py-1 rounded-lg border text-[11px] font-medium ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-300'}`}
+                        >
+                            <option value="actual">Scale: 100% (Normal)</option>
+                            <option value="fitCols">Fit All Columns</option>
+                            <option value="fitRows">Fit All Rows</option>
+                            <option value="fitPage">Fit Sheet on 1 Page</option>
+                        </select>
+
+                        {layoutPlan.effectiveScale < 0.99 && (
+                            <button
+                                type="button"
+                                onClick={() => onUpdatePrintSettings?.({ scaleMode: 'actual', scaleExplicit: true })}
+                                className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-[11px] font-semibold"
+                                title="Reset sheet print scale back to 100%"
+                            >
+                                {Math.round(layoutPlan.effectiveScale * 100)}% • Reset 100%
+                            </button>
+                        )}
 
                         <button
                             type="button"
@@ -364,6 +419,94 @@ export default function SheetPageLayoutView({
                                 Odd &amp; Even
                             </label>
 
+                            <label
+                                onMouseDown={(e) => e.stopPropagation()}
+                                className={`px-2 py-1 rounded-md border font-semibold cursor-pointer flex items-center gap-1 ${
+                                    isDark ? 'bg-slate-900 border-slate-700 hover:border-indigo-400' : 'bg-white border-indigo-200 hover:border-indigo-500 text-indigo-700'
+                                }`}
+                                title="Upload picture/logo for &[Logo]"
+                            >
+                                <ImageIcon size={11} />
+                                Upload Logo
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (!file || !file.type.startsWith('image/')) return;
+                                        const reader = new FileReader();
+                                        reader.onload = () => {
+                                            if (typeof reader.result === 'string') {
+                                                const curText = hf[focusedSlot.bandKey]?.[focusedSlot.section] || '';
+                                                const withTok = curText.includes('&[Logo]') ? curText : `${curText}${curText ? ' ' : ''}&[Logo]`;
+                                                onChangeHeaderFooter?.({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    logoUrl: reader.result,
+                                                    [focusedSlot.bandKey]: {
+                                                        ...(hf[focusedSlot.bandKey] || {}),
+                                                        [focusedSlot.section]: withTok
+                                                    }
+                                                });
+                                            }
+                                        };
+                                        reader.readAsDataURL(file);
+                                    }}
+                                />
+                            </label>
+
+                            <div className="h-3.5 w-px bg-indigo-300/60 dark:bg-indigo-700/60" />
+
+                            {[
+                                {
+                                    label: 'Page #s',
+                                    checked: `${hf.footer?.left || ''}${hf.footer?.center || ''}${hf.footer?.right || ''}`.includes('&[Page]'),
+                                    onToggle: (on) => onChangeHeaderFooter?.({
+                                        ...hf,
+                                        enabled: true,
+                                        footer: { ...hf.footer, right: on ? 'Page &[Page] of &[Pages]' : '' }
+                                    })
+                                },
+                                {
+                                    label: 'Title',
+                                    checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[File]') || `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[Title]'),
+                                    onToggle: (on) => onChangeHeaderFooter?.({
+                                        ...hf,
+                                        enabled: true,
+                                        header: { ...hf.header, left: on ? '&[File]' : '' }
+                                    })
+                                },
+                                {
+                                    label: 'Sheet Name',
+                                    checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[Sheet]'),
+                                    onToggle: (on) => onChangeHeaderFooter?.({
+                                        ...hf,
+                                        enabled: true,
+                                        header: { ...hf.header, center: on ? '&[Sheet]' : '' }
+                                    })
+                                },
+                                {
+                                    label: 'Date',
+                                    checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}${hf.footer?.left || ''}${hf.footer?.center || ''}${hf.footer?.right || ''}`.includes('&[Date]'),
+                                    onToggle: (on) => onChangeHeaderFooter?.({
+                                        ...hf,
+                                        enabled: true,
+                                        header: { ...hf.header, right: on ? '&[Date]' : '' }
+                                    })
+                                }
+                            ].map((qg) => (
+                                <label key={qg.label} className="flex items-center gap-1 font-medium cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={qg.checked}
+                                        onChange={(e) => qg.onToggle(e.target.checked)}
+                                        className="rounded text-emerald-600"
+                                    />
+                                    {qg.label}
+                                </label>
+                            ))}
+
                             <button
                                 type="button"
                                 onMouseDown={(e) => {
@@ -424,12 +567,14 @@ export default function SheetPageLayoutView({
 
                             const hfZoneStyle = {
                                 fontFamily: hf.style?.fontFamily || 'system-ui, sans-serif',
-                                fontSize: `${Math.max(7, (Number(hf.style?.fontSizePt) || 9) * (hf.scaleWithDoc !== false ? page.effectiveScale : 1)) * 1.2}px`,
+                                fontSize: `${Math.max(10, (Number(hf.style?.fontSizePt) || 10) * (hf.scaleWithDoc !== false ? page.effectiveScale : 1)) * 1.15}px`,
                                 fontWeight: hf.style?.bold ? 700 : 400,
                                 fontStyle: hf.style?.italic ? 'italic' : 'normal',
                                 textDecoration: hf.style?.underline ? 'underline' : 'none',
-                                color: hf.style?.color || '#475569'
+                                color: hf.style?.color || '#334155'
                             };
+
+                            const tableTotalW = (printSettings?.printRowColHeaders ? 34 : 0) + page.colIndices.reduce((acc, cIdx) => acc + getColW(cIdx), 0);
 
                             return (
                                 <div key={`pl_${page.pageNumber}`} className="flex items-start">
@@ -502,10 +647,12 @@ export default function SheetPageLayoutView({
                                                                     setFocusedSlot({ band: 'header', section: sec, bandKey: hKey, pageNumber: page.pageNumber });
                                                                 }}
                                                                 style={hfZoneStyle}
-                                                                className={`min-h-[24px] px-1.5 py-0.5 rounded border transition cursor-text ${alignCls} ${
+                                                                className={`min-h-[28px] px-2 py-1 rounded border transition cursor-text ${alignCls} ${
                                                                     isEditingSlot
-                                                                        ? 'border-indigo-500 bg-indigo-50/60 ring-2 ring-indigo-500/20'
-                                                                        : 'border-transparent hover:border-dashed hover:border-slate-300'
+                                                                        ? 'border-indigo-500 bg-indigo-50/75 ring-2 ring-indigo-500/20'
+                                                                        : rawText
+                                                                            ? 'border-transparent hover:border-dashed hover:border-slate-400'
+                                                                            : 'border-dashed border-slate-300/80 hover:border-indigo-400 bg-slate-50/50'
                                                                 }`}
                                                             >
                                                                 {isEditingSlot ? (
@@ -515,6 +662,14 @@ export default function SheetPageLayoutView({
                                                                         rows={Math.max(1, rawText.split('\n').length)}
                                                                         value={rawText}
                                                                         onChange={(e) => updateHfSlot(hKey, sec, e.target.value)}
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === 'Tab') {
+                                                                                e.preventDefault();
+                                                                                stepFocusedSlot(e.shiftKey ? -1 : 1, page.pageNumber);
+                                                                            } else if (e.key === 'Escape') {
+                                                                                setFocusedSlot(null);
+                                                                            }
+                                                                        }}
                                                                         placeholder="Click to add header"
                                                                         className={`w-full bg-transparent outline-none resize-none text-[11px] leading-tight text-slate-900 ${alignCls}`}
                                                                     />
@@ -523,7 +678,7 @@ export default function SheetPageLayoutView({
                                                                         {renderSlotContent(rawText, page.pageNumber)}
                                                                     </div>
                                                                 ) : (
-                                                                    <span className="text-[10px] text-slate-300 opacity-0 group-hover/hdr:opacity-100 italic">
+                                                                    <span className="text-[10px] text-slate-400 italic select-none">
                                                                         Click to add header
                                                                     </span>
                                                                 )}
@@ -550,15 +705,23 @@ export default function SheetPageLayoutView({
                                                             transformOrigin: 'top left'
                                                         }}
                                                     >
-                                                        <table className="border-collapse table-fixed text-[11px]">
+                                                        <table
+                                                            style={{ width: `${tableTotalW}px` }}
+                                                            className="border-collapse table-fixed text-[12px]"
+                                                        >
+                                                            <colgroup>
+                                                                {printSettings?.printRowColHeaders && <col style={{ width: '34px' }} />}
+                                                                {page.colIndices.map((cIdx) => (
+                                                                    <col key={`cg_${cIdx}`} style={{ width: `${getColW(cIdx)}px` }} />
+                                                                ))}
+                                                            </colgroup>
                                                             {printSettings?.printRowColHeaders && (
                                                                 <thead>
                                                                     <tr className="bg-slate-100 text-slate-600">
-                                                                        <th className="w-8 h-[22px] border border-slate-300 text-[10px]" />
+                                                                        <th className="h-[22px] border border-slate-300 text-[10px]" />
                                                                         {page.colIndices.map((cIdx) => (
                                                                             <th
                                                                                 key={`hc_${cIdx}`}
-                                                                                style={{ width: `${getColW(cIdx)}px` }}
                                                                                 className="h-[22px] border border-slate-300 font-semibold text-[10px]"
                                                                             >
                                                                                 {colToLetter(cIdx)}
@@ -601,21 +764,20 @@ export default function SheetPageLayoutView({
                                                                                             setDraftVal(cell?.formula ? String(cell.formula) : String(cell?.val ?? ''));
                                                                                         }}
                                                                                         style={{
-                                                                                            width: `${getColW(cIdx)}px`,
                                                                                             backgroundColor: cell?.bg || '#ffffff',
                                                                                             color: cell?.color || '#0f172a',
                                                                                             fontWeight: cell?.bold ? 700 : 400,
                                                                                             fontStyle: cell?.italic ? 'italic' : 'normal',
                                                                                             fontFamily: cell?.fontFamily || undefined,
-                                                                                            fontSize: cell?.fontSize ? `${cell.fontSize}px` : undefined,
+                                                                                            fontSize: cell?.fontSize ? `${cell.fontSize}px` : '12px',
                                                                                             textAlign: cell?.align || (typeof cell?.val === 'number' ? 'right' : 'left'),
-                                                                                            borderTop: cell?.borders?.top,
-                                                                                            borderRight: cell?.borders?.right,
-                                                                                            borderBottom: cell?.borders?.bottom,
-                                                                                            borderLeft: cell?.borders?.left
+                                                                                            borderTop: typeof cell?.borders?.top === 'string' ? cell.borders.top : undefined,
+                                                                                            borderRight: typeof cell?.borders?.right === 'string' ? cell.borders.right : undefined,
+                                                                                            borderBottom: typeof cell?.borders?.bottom === 'string' ? cell.borders.bottom : undefined,
+                                                                                            borderLeft: typeof cell?.borders?.left === 'string' ? cell.borders.left : undefined
                                                                                         }}
-                                                                                        className={`px-1.5 py-0.5 truncate relative cursor-cell ${
-                                                                                            showGrid ? 'border border-slate-200' : ''
+                                                                                        className={`px-2 py-1 truncate relative cursor-cell ${
+                                                                                            showGrid ? 'border border-slate-300' : ''
                                                                                         } ${isSelected ? 'outline outline-2 outline-emerald-600 z-10' : ''}`}
                                                                                     >
                                                                                         {isEditingThis ? (
@@ -688,10 +850,12 @@ export default function SheetPageLayoutView({
                                                                     setFocusedSlot({ band: 'footer', section: sec, bandKey: fKey, pageNumber: page.pageNumber });
                                                                 }}
                                                                 style={hfZoneStyle}
-                                                                className={`min-h-[24px] px-1.5 py-0.5 rounded border transition cursor-text ${alignCls} ${
+                                                                className={`min-h-[28px] px-2 py-1 rounded border transition cursor-text ${alignCls} ${
                                                                     isEditingSlot
-                                                                        ? 'border-indigo-500 bg-indigo-50/60 ring-2 ring-indigo-500/20'
-                                                                        : 'border-transparent hover:border-dashed hover:border-slate-300'
+                                                                        ? 'border-indigo-500 bg-indigo-50/75 ring-2 ring-indigo-500/20'
+                                                                        : rawText
+                                                                            ? 'border-transparent hover:border-dashed hover:border-slate-400'
+                                                                            : 'border-dashed border-slate-300/80 hover:border-indigo-400 bg-slate-50/50'
                                                                 }`}
                                                             >
                                                                 {isEditingSlot ? (
@@ -701,6 +865,14 @@ export default function SheetPageLayoutView({
                                                                         rows={Math.max(1, rawText.split('\n').length)}
                                                                         value={rawText}
                                                                         onChange={(e) => updateHfSlot(fKey, sec, e.target.value)}
+                                                                        onKeyDown={(e) => {
+                                                                            if (e.key === 'Tab') {
+                                                                                e.preventDefault();
+                                                                                stepFocusedSlot(e.shiftKey ? -1 : 1, page.pageNumber);
+                                                                            } else if (e.key === 'Escape') {
+                                                                                setFocusedSlot(null);
+                                                                            }
+                                                                        }}
                                                                         placeholder="Click to add footer"
                                                                         className={`w-full bg-transparent outline-none resize-none text-[11px] leading-tight text-slate-900 ${alignCls}`}
                                                                     />
@@ -709,7 +881,7 @@ export default function SheetPageLayoutView({
                                                                         {renderSlotContent(rawText, page.pageNumber)}
                                                                     </div>
                                                                 ) : (
-                                                                    <span className="text-[10px] text-slate-300 opacity-0 group-hover/ftr:opacity-100 italic">
+                                                                    <span className="text-[10px] text-slate-400 italic select-none">
                                                                         Click to add footer
                                                                     </span>
                                                                 )}

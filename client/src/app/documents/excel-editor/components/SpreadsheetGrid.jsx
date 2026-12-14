@@ -1447,7 +1447,7 @@ export default function SpreadsheetGrid({
                 {childrenOverlay}
 
                 {showPageBreaksOverlay && pageBreakLines && (
-                    <div className="pointer-events-none absolute inset-0 z-15">
+                    <div className="pointer-events-none absolute inset-0 z-[25]">
                         {(pageBreakLines.autoCols || []).map((cIdx) => {
                             const g = colGeomMap[cIdx];
                             if (!g) return null;

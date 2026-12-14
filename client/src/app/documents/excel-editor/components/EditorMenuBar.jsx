@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
-    FilePlus, FolderOpen, Save, Copy, Clock, Printer, Share2, Download,
+    FilePlus, FolderOpen, Copy, Clock, Printer, Share2, Download,
     Undo2, Redo2, Scissors, ClipboardCopy, ClipboardPaste, Search, Navigation,
     Trash2, Grid, Eye, Maximize2, Snowflake, Columns, Rows, Plus, FileSpreadsheet,
     Link2, Image as ImageIcon, MessageSquare, BarChart2, Calendar, Clock3, Sigma,
@@ -192,7 +192,6 @@ export default function EditorMenuBar({
                 { id: 'open-media', label: 'Open Office Media / Cloud File...', icon: FolderOpen, onClick: onOpenMediaFiles },
                 { id: 'open-drive', label: 'Import from Google Drive...', icon: FolderOpen, onClick: onOpenGoogleDrive },
                 { type: 'sep' },
-                { id: 'save', label: 'Save Workbook', shortcut: 'Ctrl+S', icon: Save, disabled: !canEdit, onClick: onSave },
                 { id: 'rename-wb', label: 'Rename Workbook...', icon: Pencil, disabled: !canEdit, onClick: onRename },
                 { id: 'save-as', label: 'Save As / Save a Copy...', shortcut: 'Ctrl+Shift+S', icon: Copy, onClick: onSaveAs },
                 { id: 'make-copy', label: 'Make a Copy (New Tab)', icon: Copy, onClick: onMakeCopy },

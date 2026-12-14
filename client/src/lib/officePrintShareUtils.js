@@ -131,7 +131,8 @@ export function createDefaultPrintSettings(appType = 'word') {
         showRulers: true,
         showMarginsOverlay: true,
         rulerUnit: paperSize === 'Letter' || paperSize === 'Legal' ? 'in' : 'cm',
-        scaleMode: appType === 'excel' ? 'fitCols' : 'actual', // 'actual' | 'fitCols' | 'fitRows' | 'fitPage' | 'custom'
+        scaleMode: 'actual', // 'actual' | 'fitCols' | 'fitRows' | 'fitPage' | 'custom'
+        scaleExplicit: false,
         scalePercent: 100,
         fitPagesWide: 1,
         fitPagesTall: 0,
@@ -586,8 +587,9 @@ export function computeSheetPrintPages(sheet = {}, printSettings = {}, options =
     const totalGridW = visibleCols.reduce((acc, c) => acc + getColW(c), 0) + (printSettings?.printRowColHeaders ? 34 : 0);
     const totalGridH = visibleRows.reduce((acc, r) => acc + getRowH(r), 0) + (printSettings?.printRowColHeaders ? 22 : 0);
 
-    // Determine effective scale
-    const scaleMode = printSettings?.scaleMode || 'actual';
+    // Determine effective scale (default to 100% actual unless explicitly chosen so page breaks never rescale sheets implicitly)
+    const rawScaleMode = printSettings?.scaleMode || 'actual';
+    const scaleMode = (rawScaleMode === 'fitCols' && !printSettings?.scaleExplicit) ? 'actual' : rawScaleMode;
     let effectiveScale = 1;
     if (scaleMode === 'fitCols') {
         effectiveScale = Math.min(1, innerWidthPx / Math.max(1, totalGridW));

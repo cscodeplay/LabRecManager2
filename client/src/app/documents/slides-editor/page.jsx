@@ -42,7 +42,6 @@ import {
     Monitor,
     Pause,
     ChevronDown,
-    Save,
     CloudOff,
     Image as ImageIcon,
     PenTool,
@@ -92,9 +91,14 @@ import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
 import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
 import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
-import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import {
+    saveOfflineDraft,
+    findPendingOfflineDraft,
+    clearOfflineDraft as clearIndexedOfflineDraft,
+    shouldRestoreOfflineDraft
+} from '@/lib/officeOfflineStore';
 import OfficeCommentsDrawer from '@/components/OfficeCommentsDrawer';
 import { useTranslation } from 'react-i18next';
 import { useThemeStore, useAuthStore, useLanguageStore } from '@/lib/store';
@@ -151,7 +155,7 @@ const SLIDES_SHORTCUT_CATALOG = [
     { group: 'Slideshow & Presenter', keys: 'B or . / W or ,', desc: 'Blank screen Black / White toggle' },
     { group: 'Slideshow & Presenter', keys: 'L', desc: 'Toggle laser pointer during slideshow' },
     { group: 'Slideshow & Presenter', keys: 'Esc', desc: 'Exit slideshow / Presenter View' },
-    { group: 'Slide Editing', keys: 'Ctrl/Cmd + S', desc: 'Save presentation immediately' },
+    { group: 'Slide Editing', keys: 'Ctrl/Cmd + S', desc: 'Sync presentation immediately to Cloud & Offline storage' },
     { group: 'Slide Editing', keys: 'Ctrl/Cmd + P', desc: 'Open Print Preview & Settings' },
     { group: 'Slide Editing', keys: 'Ctrl/Cmd + Z / Ctrl/Cmd + Y', desc: 'Undo / Redo slide edits' },
     { group: 'Slide Editing', keys: 'Ctrl/Cmd + M', desc: 'Insert new slide' },
@@ -535,10 +539,11 @@ export default function SlidesEditorPage() {
     const [title, setTitle] = useState(titleParam || 'Untitled Presentation');
     const [isDriveFile, setIsDriveFile] = useState(Boolean(driveFileIdParam));
     const [isDirty, setIsDirty] = useState(false);
-    const [autoSaveEnabled, setAutoSaveEnabled] = useState(Boolean(docIdParam));
     const [showSaveAsModal, setShowSaveAsModal] = useState(false);
-    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
     const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const [offlineSavedLocal, setOfflineSavedLocal] = useState(false);
+    const [lastSavedTime, setLastSavedTime] = useState(null);
     const [openRenameSignal, setOpenRenameSignal] = useState(0);
     const [ribbonMode, setRibbonMode] = useState(() => (
         typeof window !== 'undefined' && localStorage.getItem('labrec_slides_ribbon_mode') === 'classic'
@@ -558,8 +563,9 @@ export default function SlidesEditorPage() {
     const [isNotesDictating, setIsNotesDictating] = useState(false);
     const [captionsEnabled, setCaptionsEnabled] = useState(false);
     const [liveCaptionText, setLiveCaptionText] = useState('');
-    const [saveStatus, setSaveStatus] = useState('saved'); // 'saving', 'saved', 'offline', 'dirty'
-    const autoSavePromptedRef = useRef(false);
+    const [saveStatus, setSaveStatus] = useState('saved'); // 'saving', 'saved', 'offline', 'error'
+    const createDocInFlightRef = useRef(null);
+    const savingRef = useRef(false);
     const notesRecRef = useRef(null);
     const captionsRecRef = useRef(null);
     const isDirtyRef = useRef(false);
@@ -792,39 +798,54 @@ export default function SlidesEditorPage() {
         };
     }, []);
 
-    // Auto-save logic (respects AutoSave ON/OFF + Pre-AutoSave prompt for unnamed drafts)
-    const triggerAutoSave = useCallback((overrideSlides = null, overrideTitle = null) => {
+    // Always-on IndexedDB offline backup + debounced Cloud sync (Google Slides style)
+    const triggerAutoSave = useCallback((overrideSlides = null, overrideTitle = null, { immediate = false } = {}) => {
         setIsDirty(true);
-        if (!autoSaveEnabled) {
-            setSaveStatus('dirty');
+
+        const localPayload = buildDeckPayload(overrideSlides, overrideTitle);
+        const draftKey = latestDeckRef.current.docId || latestDeckRef.current.mediaDocId || activePresentationId || 'slides_active';
+        saveOfflineDraft('slides', draftKey, {
+            docId: latestDeckRef.current.docId || null,
+            mediaDocId: latestDeckRef.current.mediaDocId || null,
+            title: localPayload.title || 'Untitled Presentation',
+            content: localPayload.content,
+            pendingSync: true,
+            updatedAt: Date.now()
+        }).then(() => setOfflineSavedLocal(true)).catch(() => {});
+
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isAuthenticated) {
+            setSaveStatus('offline');
             return;
         }
-        if (!latestDeckRef.current.docId) {
-            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-            if (!skipPrompt) {
-                if (!autoSavePromptedRef.current) {
-                    autoSavePromptedRef.current = true;
-                    setShowAutoSavePrompt(true);
-                }
-                setSaveStatus('dirty');
-                return;
-            }
-        }
+
         setSaveStatus('saving');
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
         autoSaveTimerRef.current = setTimeout(async () => {
+            savingRef.current = true;
             try {
                 const payload = buildDeckPayload(overrideSlides, overrideTitle);
                 let savedId = latestDeckRef.current.docId;
 
                 if (savedId) {
-                    await api.put(`/office/documents/${savedId}`, {
+                    const putRes = await api.put(`/office/documents/${savedId}`, {
                         ...payload,
                         mediaDocId: latestDeckRef.current.mediaDocId || undefined
                     });
+                    if (putRes.data?.data?.id && putRes.data.data.id !== savedId) {
+                        savedId = putRes.data.data.id;
+                        setDocId(savedId);
+                    }
                 } else {
-                    const res = await api.post('/office/documents', payload);
+                    if (!createDocInFlightRef.current) {
+                        createDocInFlightRef.current = api.post('/office/documents', {
+                            ...payload,
+                            mediaDocId: latestDeckRef.current.mediaDocId || undefined,
+                            metadata: latestDeckRef.current.mediaDocId ? { documentId: latestDeckRef.current.mediaDocId } : undefined
+                        });
+                    }
+                    const res = await createDocInFlightRef.current;
+                    createDocInFlightRef.current = null;
                     if (res.data?.success && res.data.data?.id) {
                         savedId = res.data.data.id;
                         setDocId(savedId);
@@ -849,17 +870,47 @@ export default function SlidesEditorPage() {
                             documentId: latestDeckRef.current.mediaDocId,
                             officeDocId: savedId
                         }).catch(() => {});
-                    }, 8000);
+                    }, 4000);
                 }
 
                 setIsDirty(false);
+                setOfflineSavedLocal(false);
                 setSaveStatus('saved');
+                setLastSavedTime(new Date());
+                await clearIndexedOfflineDraft('slides', draftKey).catch(() => {});
+                if (savedId && savedId !== draftKey) {
+                    await clearIndexedOfflineDraft('slides', savedId).catch(() => {});
+                }
             } catch (err) {
-                console.error('Auto-save error:', err);
-                setSaveStatus('offline');
+                createDocInFlightRef.current = null;
+                console.error('Auto-sync error:', err);
+                const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) || !err?.response;
+                setSaveStatus(isOffline ? 'offline' : 'error');
+            } finally {
+                savingRef.current = false;
             }
-        }, 1000);
-    }, [buildDeckPayload, autoSaveEnabled]);
+        }, immediate ? 50 : 950);
+    }, [buildDeckPayload, activePresentationId, isAuthenticated]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onOnline = () => {
+            setIsOnline(true);
+            if (isDirtyRef.current || offlineSavedLocal) {
+                triggerAutoSave(null, null, { immediate: true });
+            }
+        };
+        const onOffline = () => {
+            setIsOnline(false);
+            setSaveStatus('offline');
+        };
+        window.addEventListener('online', onOnline);
+        window.addEventListener('offline', onOffline);
+        return () => {
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('offline', onOffline);
+        };
+    }, [offlineSavedLocal, triggerAutoSave]);
 
     useEffect(() => {
         return () => {
@@ -914,6 +965,8 @@ export default function SlidesEditorPage() {
         setTitle(target.title || 'Untitled Presentation');
         setDocId(target.docId || (target.id?.startsWith('pres_') ? null : target.id) || null);
         setMediaDocId(target.mediaDocId || null);
+        setIsDirty(Boolean(target.isDirty));
+        setSaveStatus(target.saveStatus || (isOnline ? 'saved' : 'offline'));
         if (target.slides) {
             setSlides(target.slides.map(canonicalizeSlide));
             setCurrentSlideIndex(target.currentSlideIndex || 0);
@@ -925,13 +978,13 @@ export default function SlidesEditorPage() {
         setSelectedElIdx(null);
         setUndoStack([]);
         setRedoStack([]);
-    }, []);
+    }, [isOnline]);
 
     const handleSelectPresentation = (presId) => {
         if (presId === activePresentationId) return;
         setPresentationTabs(prev => prev.map(p => (
             p.id === activePresentationId
-                ? { ...p, slides, title, currentSlideIndex, docId, mediaDocId, aspectRatio, slideTransition, headerFooter, printSettings }
+                ? { ...p, slides, title, currentSlideIndex, docId, mediaDocId, aspectRatio, slideTransition, headerFooter, printSettings, isDirty, saveStatus }
                 : p
         )));
         const target = presentationTabs.find(p => p.id === presId);
@@ -964,7 +1017,7 @@ export default function SlidesEditorPage() {
         setPresentationTabs(prev => [
             ...prev.map(p => (
                 p.id === activePresentationId
-                    ? { ...p, slides, title, currentSlideIndex, docId, mediaDocId, aspectRatio, slideTransition, headerFooter, printSettings }
+                    ? { ...p, slides, title, currentSlideIndex, docId, mediaDocId, aspectRatio, slideTransition, headerFooter, printSettings, isDirty, saveStatus }
                     : p
             )),
             newPres
@@ -1041,39 +1094,56 @@ export default function SlidesEditorPage() {
             } else if (docIdParam) {
                 try {
                     let d = null;
-                    try {
-                        const res = await api.get(`/office/documents/${docIdParam}`);
-                        if (res.data?.success && res.data.data) {
-                            d = res.data.data;
+                    const res = await api.get(`/office/documents/${docIdParam}`).catch(() => null);
+                    const hasDeckContent = Boolean(res?.data?.success && res.data?.data?.current_content?.slides);
+                    if (hasDeckContent) {
+                        d = res.data.data;
+                    } else {
+                        const parsedRes = await api.get(`/office/documents/${docIdParam}/download-parsed`).catch(() => null);
+                        if (parsedRes?.data?.success && parsedRes.data.data) {
+                            const parsed = parsedRes.data.data;
+                            d = {
+                                id: parsed.officeDocId || null,
+                                title: parsed.title || 'Presentation',
+                                metadata: { documentId: parsed.mediaDocId || (!parsed.officeDocId ? docIdParam : null) },
+                                current_content: parsed.content,
+                                updated_at: parsed.updated_at
+                            };
                         }
-                    } catch {
-                        try {
-                            const parsedRes = await api.get(`/office/documents/${docIdParam}/download-parsed`);
-                            if (parsedRes.data?.success && parsedRes.data.data) {
-                                const parsed = parsedRes.data.data;
-                                d = {
-                                    id: parsed.officeDocId || docIdParam,
-                                    title: parsed.title || 'Presentation',
-                                    metadata: parsed.mediaDocId ? { documentId: parsed.mediaDocId } : {},
-                                    current_content: parsed.content
-                                };
-                            }
-                        } catch {}
                     }
                     if (d) {
-                        setTitle(d.title || 'Untitled Presentation');
-                        setDocId(d.id);
-                        setAutoSaveEnabled(true);
-                        setIsDirty(false);
-                        if (d.metadata?.documentId) setMediaDocId(d.metadata.documentId);
-                        if (d.current_content?.slides && Array.isArray(d.current_content.slides) && d.current_content.slides.length > 0) {
-                            setSlides(d.current_content.slides.map(canonicalizeSlide));
-                            setCurrentSlideIndex(d.current_content.activeSlide || 0);
+                        const resolvedMedia = d.metadata?.documentId || null;
+                        const pendingOffline = await findPendingOfflineDraft('slides', { docId: d.id, mediaDocId: resolvedMedia });
+                        const useOffline = shouldRestoreOfflineDraft(pendingOffline, d.updated_at ? new Date(d.updated_at).getTime() : 0);
+                        const activeContent = useOffline ? pendingOffline.content : d.current_content;
+                        setTitle((useOffline ? pendingOffline.title : d.title) || 'Untitled Presentation');
+                        setDocId(d.id || null);
+                        setIsDirty(Boolean(useOffline));
+                        setOfflineSavedLocal(Boolean(useOffline));
+                        setSaveStatus(useOffline ? 'saving' : 'saved');
+                        if (resolvedMedia) setMediaDocId(resolvedMedia);
+                        if (activeContent?.slides && Array.isArray(activeContent.slides) && activeContent.slides.length > 0) {
+                            setSlides(activeContent.slides.map(canonicalizeSlide));
+                            setCurrentSlideIndex(activeContent.activeSlide || 0);
                         }
-                        if (d.current_content?.aspectRatio) setAspectRatio(d.current_content.aspectRatio);
-                        if (d.current_content?.slideTransition) setSlideTransition(d.current_content.slideTransition);
-                        if (d.current_content?.headerFooter) setHeaderFooter(normalizeHeaderFooterConfig('slides', d.current_content.headerFooter));
-                        if (d.current_content?.printSettings) setPrintSettings(prev => ({ ...prev, ...d.current_content.printSettings }));
+                        if (activeContent?.aspectRatio) setAspectRatio(activeContent.aspectRatio);
+                        if (activeContent?.slideTransition) setSlideTransition(activeContent.slideTransition);
+                        if (activeContent?.headerFooter) setHeaderFooter(normalizeHeaderFooterConfig('slides', activeContent.headerFooter));
+                        if (activeContent?.printSettings) setPrintSettings(prev => ({ ...prev, ...activeContent.printSettings }));
+                        if (useOffline) toast('Restored unsynced offline slides — syncing...', { icon: '🔄' });
+                    } else {
+                        const offlineFallback = await findPendingOfflineDraft('slides', { docId: docIdParam, mediaDocId: docIdParam });
+                        if (offlineFallback?.content?.slides) {
+                            setTitle(offlineFallback.title || 'Offline Presentation');
+                            setDocId(offlineFallback.docId || null);
+                            if (offlineFallback.mediaDocId) setMediaDocId(offlineFallback.mediaDocId);
+                            setSlides(offlineFallback.content.slides.map(canonicalizeSlide));
+                            setCurrentSlideIndex(offlineFallback.content.activeSlide || 0);
+                            setIsDirty(true);
+                            setOfflineSavedLocal(true);
+                            setSaveStatus('offline');
+                            toast('Opened offline cached presentation — changes will sync when online');
+                        }
                     }
                 } catch (err) {
                     console.error('Failed to load presentation:', err);
@@ -1155,16 +1225,29 @@ export default function SlidesEditorPage() {
         const payload = buildDeckPayload();
         let activeId = latestDeckRef.current.docId;
         if (activeId) {
-            await api.put(`/office/documents/${activeId}`, payload);
-            return activeId;
+            const putRes = await api.put(`/office/documents/${activeId}`, {
+                ...payload,
+                mediaDocId: latestDeckRef.current.mediaDocId || undefined
+            });
+            const finalId = putRes.data?.data?.id || activeId;
+            if (finalId !== activeId) setDocId(finalId);
+            return finalId;
         }
-        const res = await api.post('/office/documents', payload);
+        if (!createDocInFlightRef.current) {
+            createDocInFlightRef.current = api.post('/office/documents', {
+                ...payload,
+                metadata: latestDeckRef.current.mediaDocId ? { documentId: latestDeckRef.current.mediaDocId } : undefined
+            });
+        }
+        const res = await createDocInFlightRef.current;
+        createDocInFlightRef.current = null;
         const newId = res.data?.data?.id || null;
         if (newId) {
             setDocId(newId);
             if (typeof window !== 'undefined') {
                 const url = new URL(window.location.href);
                 url.searchParams.set('id', newId);
+                url.searchParams.delete('docId');
                 window.history.replaceState(null, '', url.toString());
             }
             activeId = newId;
@@ -1172,46 +1255,78 @@ export default function SlidesEditorPage() {
         return activeId;
     }, [buildDeckPayload]);
 
-    const ensurePresentationSaved = useCallback(async ({ saveToMedia = false, overrideTitle = null, enableAutoSaveAfter = null } = {}) => {
+    const ensurePresentationSaved = useCallback(async ({ saveToMedia = false, overrideTitle = null } = {}) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         if (mediaSyncTimerRef.current) clearTimeout(mediaSyncTimerRef.current);
+        const draftKey = latestDeckRef.current.docId || latestDeckRef.current.mediaDocId || activePresentationId || 'slides_active';
+        const effectivePayload = buildDeckPayload(null, overrideTitle || latestDeckRef.current.title);
+        await saveOfflineDraft('slides', draftKey, {
+            docId: latestDeckRef.current.docId || null,
+            mediaDocId: latestDeckRef.current.mediaDocId || null,
+            title: effectivePayload.title,
+            content: effectivePayload.content,
+            pendingSync: true,
+            updatedAt: Date.now()
+        }).catch(() => {});
+        setOfflineSavedLocal(true);
+
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isAuthenticated) {
+            setSaveStatus('offline');
+            return { docId: latestDeckRef.current.docId || null, mediaDocId: latestDeckRef.current.mediaDocId || null };
+        }
+
+        savingRef.current = true;
         setSaveStatus('saving');
-        if (overrideTitle) {
-            setTitle(overrideTitle);
-            latestDeckRef.current.title = overrideTitle;
-        }
-        const activeId = await ensurePresentationDocId();
-        let currentMediaId = latestDeckRef.current.mediaDocId;
-        if (saveToMedia && activeId) {
-            const payload = buildDeckPayload(null, overrideTitle || latestDeckRef.current.title);
-            const res = await api.post('/office/documents/save-to-media-files', {
-                docType: 'presentation',
-                format: 'pptx',
-                title: payload.title,
-                content: payload.content,
-                documentId: currentMediaId,
-                officeDocId: activeId
-            });
-            const mId = res.data?.data?.mediaDocId || res.data?.data?.document?.id;
-            if (mId) {
-                currentMediaId = mId;
-                setMediaDocId(mId);
+        try {
+            if (overrideTitle) {
+                setTitle(overrideTitle);
+                latestDeckRef.current.title = overrideTitle;
             }
+            const activeId = await ensurePresentationDocId();
+            let currentMediaId = latestDeckRef.current.mediaDocId;
+            if ((saveToMedia || currentMediaId) && activeId) {
+                const payload = buildDeckPayload(null, overrideTitle || latestDeckRef.current.title);
+                const res = await api.post('/office/documents/save-to-media-files', {
+                    docType: 'presentation',
+                    format: 'pptx',
+                    title: payload.title,
+                    content: payload.content,
+                    documentId: currentMediaId,
+                    officeDocId: activeId
+                });
+                const mId = res.data?.data?.mediaDocId || res.data?.data?.document?.id;
+                if (mId) {
+                    currentMediaId = mId;
+                    setMediaDocId(mId);
+                }
+            }
+            setIsDirty(false);
+            setOfflineSavedLocal(false);
+            setSaveStatus('saved');
+            setLastSavedTime(new Date());
+            await clearIndexedOfflineDraft('slides', draftKey).catch(() => {});
+            if (activeId && activeId !== draftKey) {
+                await clearIndexedOfflineDraft('slides', activeId).catch(() => {});
+            }
+            return { docId: activeId, mediaDocId: currentMediaId };
+        } finally {
+            savingRef.current = false;
         }
-        if (enableAutoSaveAfter !== null) setAutoSaveEnabled(Boolean(enableAutoSaveAfter));
-        setIsDirty(false);
-        setSaveStatus('saved');
-        return { docId: activeId, mediaDocId: currentMediaId };
-    }, [buildDeckPayload, ensurePresentationDocId]);
+    }, [buildDeckPayload, ensurePresentationDocId, activePresentationId, isAuthenticated]);
 
     const handleForceSave = useCallback(async () => {
         try {
             await ensurePresentationSaved({ saveToMedia: Boolean(latestDeckRef.current.mediaDocId) });
-            toast.success('Presentation saved');
+            if (typeof navigator === 'undefined' || navigator.onLine) {
+                toast.success('All slides synced to Cloud');
+            } else {
+                toast('Offline — slides saved locally on this device', { icon: '💾' });
+            }
         } catch (err) {
-            console.error('Save error:', err);
-            toast.error('Failed to save presentation');
-            setSaveStatus('offline');
+            console.error('Sync error:', err);
+            const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) || !err?.response;
+            setSaveStatus(isOffline ? 'offline' : 'error');
+            toast[isOffline ? 'success' : 'error'](isOffline ? 'Saved locally — will sync when online' : 'Could not sync presentation (saved locally)');
         }
     }, [ensurePresentationSaved]);
 
@@ -1225,43 +1340,21 @@ export default function SlidesEditorPage() {
             return;
         }
         try {
-            await api.put(`/office/documents/${docId}`, {
+            const putRes = await api.put(`/office/documents/${docId}`, {
                 title: cleanTitle,
                 mediaDocId: mediaDocId || undefined
             });
+            if (putRes.data?.data?.id && putRes.data.data.id !== docId) {
+                setDocId(putRes.data.data.id);
+            }
             setSaveStatus('saved');
+            setLastSavedTime(new Date());
             if (changed) toast.success(`Renamed to "${cleanTitle}"`);
         } catch (err) {
             console.error('Failed to rename deck:', err);
             toast.error('Could not rename cloud presentation');
         }
     }, [docId, mediaDocId, title]);
-
-    const handleToggleAutoSaveSlides = useCallback((nextEnabled) => {
-        if (!nextEnabled) {
-            setAutoSaveEnabled(false);
-            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-            toast('AutoSave turned off — press Ctrl+S to save manually');
-            return;
-        }
-        if (!isAuthenticated) {
-            toast.error('Sign in to enable Cloud AutoSave');
-            return;
-        }
-        if (docId) {
-            setAutoSaveEnabled(true);
-            if (isDirty) ensurePresentationSaved({ enableAutoSaveAfter: true });
-            toast.success('AutoSave enabled');
-            return;
-        }
-        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-        if (skipPrompt) {
-            setAutoSaveEnabled(true);
-            ensurePresentationSaved({ enableAutoSaveAfter: true });
-        } else {
-            setShowAutoSavePrompt(true);
-        }
-    }, [isAuthenticated, docId, isDirty, ensurePresentationSaved]);
 
     const handleToggleRibbonModeSlides = useCallback(() => {
         setRibbonMode((prev) => {
@@ -1275,14 +1368,14 @@ export default function SlidesEditorPage() {
 
     useEffect(() => {
         const onBeforeUnload = (e) => {
-            if (isDirtyRef.current && (!autoSaveEnabled || !docId)) {
+            if (savingRef.current) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         };
         window.addEventListener('beforeunload', onBeforeUnload);
         return () => window.removeEventListener('beforeunload', onBeforeUnload);
-    }, [autoSaveEnabled, docId]);
+    }, []);
 
     const handleSaveToOfficeMediaFiles = async () => {
         try {
@@ -1344,35 +1437,42 @@ export default function SlidesEditorPage() {
             setShowWelcomeHub(false);
             toast.loading(`Opening "${fileItem.name}"...`, { id: 'slides-open' });
             if (fileItem.id) {
-                try {
-                    const res = await api.get(`/office/documents/${fileItem.id}`);
-                    const d = res.data?.data;
-                    if (d && d.current_content) {
-                        setDocId(d.id);
-                        setAutoSaveEnabled(true);
-                        setIsDirty(false);
-                        setMediaDocId(d.metadata?.documentId || null);
-                        setTitle(d.title || fileItem.name);
-                        const slidesData = d.current_content.slides;
-                        if (Array.isArray(slidesData) && slidesData.length > 0) {
-                            setSlides(slidesData.map(canonicalizeSlide));
-                            setCurrentSlideIndex(0);
-                        }
-                        toast.success(`Opened "${fileItem.name}"!`, { id: 'slides-open' });
-                        return;
-                    }
-                } catch {
-                    const parsedRes = await api.get(`/office/documents/${fileItem.id}/download-parsed`);
-                    const parsed = parsedRes.data?.data;
-                    if (parsed && parsed.content?.slides) {
-                        setDocId(parsed.officeDocId || null);
-                        setMediaDocId(parsed.mediaDocId || fileItem.id);
-                        setTitle(parsed.title || fileItem.name.replace(/\.[^/.]+$/, ''));
-                        setSlides(parsed.content.slides.map(canonicalizeSlide));
+                const res = await api.get(`/office/documents/${fileItem.id}`).catch(() => null);
+                const d = res?.data?.data;
+                if (d && d.current_content?.slides) {
+                    const resolvedMedia = d.metadata?.documentId || null;
+                    const pendingOffline = await findPendingOfflineDraft('slides', { docId: d.id, mediaDocId: resolvedMedia });
+                    const useOffline = shouldRestoreOfflineDraft(pendingOffline, d.updated_at ? new Date(d.updated_at).getTime() : 0);
+                    const activeContent = useOffline ? pendingOffline.content : d.current_content;
+                    setDocId(d.id);
+                    setIsDirty(Boolean(useOffline));
+                    setOfflineSavedLocal(Boolean(useOffline));
+                    setMediaDocId(resolvedMedia);
+                    setTitle((useOffline ? pendingOffline.title : d.title) || fileItem.name);
+                    if (Array.isArray(activeContent.slides) && activeContent.slides.length > 0) {
+                        setSlides(activeContent.slides.map(canonicalizeSlide));
                         setCurrentSlideIndex(0);
-                        toast.success(`Parsed and opened "${fileItem.name}"!`, { id: 'slides-open' });
-                        return;
                     }
+                    toast.success(`Opened "${fileItem.name}"!`);
+                    return;
+                }
+                const parsedRes = await api.get(`/office/documents/${fileItem.id}/download-parsed`).catch(() => null);
+                const parsed = parsedRes?.data?.data;
+                if (parsed && parsed.content?.slides) {
+                    const officeId = parsed.officeDocId || null;
+                    const mId = parsed.mediaDocId || fileItem.id;
+                    const pendingOffline = await findPendingOfflineDraft('slides', { docId: officeId, mediaDocId: mId });
+                    const useOffline = shouldRestoreOfflineDraft(pendingOffline, parsed.updated_at ? new Date(parsed.updated_at).getTime() : 0);
+                    const activeContent = useOffline ? pendingOffline.content : parsed.content;
+                    setDocId(officeId);
+                    setMediaDocId(mId);
+                    setTitle((useOffline ? pendingOffline.title : parsed.title) || fileItem.name.replace(/\.[^/.]+$/, ''));
+                    setSlides(activeContent.slides.map(canonicalizeSlide));
+                    setCurrentSlideIndex(0);
+                    setIsDirty(Boolean(useOffline));
+                    setOfflineSavedLocal(Boolean(useOffline));
+                    toast.success(`Opened "${fileItem.name}"!`);
+                    return;
                 }
             }
             if (fileItem.url) {
@@ -2336,7 +2436,7 @@ export default function SlidesEditorPage() {
     handleExportRef.current = handleExport;
 
     const slidesPaletteCommands = useMemo(() => [
-        { id: 'save', category: 'File', label: 'Save Presentation', shortcut: 'Ctrl+S', keywords: 'save cloud', onRun: () => handleForceSave() },
+        { id: 'save', category: 'File', label: 'Sync Now (Cloud & Offline)', shortcut: 'Ctrl+S', keywords: 'save cloud sync offline', onRun: () => handleForceSave() },
         { id: 'rename', category: 'File', label: 'Rename Presentation', keywords: 'rename title', onRun: () => setOpenRenameSignal((n) => n + 1) },
         { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy folder download', onRun: () => setShowSaveAsModal(true) },
         { id: 'export-pptx', category: 'File', label: 'Download PowerPoint (.pptx)', keywords: 'export pptx', onRun: () => handleExportRef.current?.('pptx') },
@@ -2416,12 +2516,14 @@ export default function SlidesEditorPage() {
                                 isDirty={isDirty}
                                 saving={saveStatus === 'saving'}
                                 syncStatus={saveStatus}
-                                isOnline={saveStatus !== 'offline'}
-                                autoSaveEnabled={autoSaveEnabled}
+                                isOnline={isOnline}
+                                canCloudSync={isAuthenticated || Boolean(shareTokenParam)}
+                                offlineSavedLocal={offlineSavedLocal}
+                                lastSavedAt={lastSavedTime}
                                 openRenameSignal={openRenameSignal}
                                 onTitleDraftChange={(val) => setTitle(val)}
                                 onCommitRename={handleCommitRenameSlides}
-                                onToggleAutoSave={handleToggleAutoSaveSlides}
+                                onRetrySync={() => handleForceSave()}
                                 onOpenSaveAs={() => setShowSaveAsModal(true)}
                                 onOpenVersionHistory={() => setShowHistory(true)}
                             />
@@ -2469,17 +2571,6 @@ export default function SlidesEditorPage() {
                             <Search size={12} className="text-amber-500" />
                             <span className="hidden xl:inline">Tell Me</span>
                             <span className="text-[10px] font-mono opacity-60">Alt+Q</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={handleForceSave}
-                            disabled={saveStatus === 'saving'}
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-                            title="Save Presentation (Ctrl+S)"
-                        >
-                            <Save size={13} />
-                            <span className="hidden sm:inline">{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
                         </button>
 
                         <button
@@ -2585,9 +2676,9 @@ export default function SlidesEditorPage() {
                                         onClick={() => { handleSaveToOfficeMediaFiles(); setShowExportMenu(false); }}
                                         className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-rose-500 hover:bg-rose-500/10 flex items-center gap-2 transition"
                                     >
-                                        <Save size={14} className="shrink-0 text-rose-500" />
+                                        <Cloud size={14} className="shrink-0 text-rose-500" />
                                         <div className="flex flex-col">
-                                            <span>Save to Office Media Files</span>
+                                            <span>Export to Office Media Files</span>
                                             <span className={`text-[10px] font-normal ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>CloudVault &gt; Presentations</span>
                                         </div>
                                     </button>
@@ -2701,9 +2792,6 @@ export default function SlidesEditorPage() {
                                 </button>
                                 <button onClick={() => { duplicateSlide(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Copy size={13} /> Duplicate Slide (Ctrl+D)
-                                </button>
-                                <button onClick={() => { handleForceSave(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
-                                    <Save size={13} /> Save Presentation (Ctrl+S)
                                 </button>
                                 <button onClick={() => { setOpenRenameSignal((n) => n + 1); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Pencil size={13} /> Rename Presentation...
@@ -5495,7 +5583,7 @@ export default function SlidesEditorPage() {
                 hasDocId={Boolean(docId)}
                 isAuthenticated={isAuthenticated}
                 downloadFormats={SLIDES_SAVE_AS_FORMATS}
-                onSaveCloudCopy={async ({ title: copyTitle, enableAutoSave }) => {
+                onSaveCloudCopy={async ({ title: copyTitle }) => {
                     const payload = buildDeckPayload(slides, copyTitle);
                     const res = await api.post('/office/documents', payload);
                     if (res.data?.success && res.data.data?.id) {
@@ -5503,9 +5591,9 @@ export default function SlidesEditorPage() {
                         setDocId(saved.id);
                         setMediaDocId(null);
                         setTitle(saved.title || copyTitle);
-                        setAutoSaveEnabled(Boolean(enableAutoSave));
                         setIsDirty(false);
                         setSaveStatus('saved');
+                        setLastSavedTime(new Date());
                         if (typeof window !== 'undefined') {
                             const url = new URL(window.location.href);
                             url.searchParams.set('id', saved.id);
@@ -5531,30 +5619,6 @@ export default function SlidesEditorPage() {
                     handleExport(format || 'pptx');
                 }}
                 onClose={() => setShowSaveAsModal(false)}
-            />
-
-            <OfficeAutoSavePromptModal
-                isOpen={showAutoSavePrompt}
-                isDark={isDark}
-                appType="slides"
-                defaultTitle={title || 'Untitled Presentation'}
-                isAuthenticated={isAuthenticated}
-                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
-                    setShowAutoSavePrompt(false);
-                    setAutoSaveEnabled(true);
-                    await ensurePresentationSaved({
-                        overrideTitle: nextTitle,
-                        saveToMedia: destination === 'media',
-                        enableAutoSaveAfter: true
-                    });
-                    toast.success(`Saved "${nextTitle}" and enabled AutoSave`);
-                }}
-                onKeepManualSave={() => {
-                    setShowAutoSavePrompt(false);
-                    setAutoSaveEnabled(false);
-                    toast('Manual Save mode active — use Ctrl+S to save');
-                }}
-                onClose={() => setShowAutoSavePrompt(false)}
             />
 
             <OfficeCommandPaletteModal

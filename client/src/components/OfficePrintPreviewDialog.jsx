@@ -11,6 +11,7 @@ import { formatDateLocale } from '@/lib/localeUtils';
 import {
     MM_TO_PX,
     MARGIN_PRESETS_MM,
+    EXCEL_HF_PRESETS,
     createDefaultPrintSettings,
     normalizeHeaderFooterConfig,
     parsePageRange,
@@ -31,6 +32,7 @@ export default function OfficePrintPreviewDialog({
     printSettings,
     onChangePrintSettings,
     headerFooter,
+    onChangeHeaderFooter,
     onOpenHeaderFooter,
     onPrintSystem,
     onExportPdf,
@@ -169,6 +171,15 @@ export default function OfficePrintPreviewDialog({
         return s;
     };
 
+    const formatRangeLabel = (sel) => {
+        if (!sel) return 'A1';
+        if (typeof sel === 'string') return sel || 'A1';
+        if (sel.start && sel.end) {
+            return sel.start === sel.end ? String(sel.start) : `${sel.start}:${sel.end}`;
+        }
+        return String(sel.start || 'A1');
+    };
+
     const triggerSystemPrint = () => {
         if (typeof document !== 'undefined') {
             const root = document.documentElement;
@@ -211,6 +222,10 @@ export default function OfficePrintPreviewDialog({
                             padding: 0 !important;
                             background: #ffffff !important;
                             display: block !important;
+                        }
+                        .office-excel-print-wrap {
+                            width: auto !important;
+                            min-height: auto !important;
                         }
                         .office-excel-print-card {
                             transform: none !important;
@@ -326,7 +341,7 @@ export default function OfficePrintPreviewDialog({
                                 <select value={settings.scope} onChange={(e) => updateSetting({ scope: e.target.value })} className={`w-full px-2.5 py-2 rounded-xl border text-xs ${inputCls}`}>
                                     <option value="active">Active Sheet Only</option>
                                     <option value="workbook">Entire Workbook (All Sheets)</option>
-                                    <option value="selection">Selected Range ({previewMeta.selectionRange || 'A1'})</option>
+                                    <option value="selection">Selected Range ({formatRangeLabel(previewMeta.selectionRange)})</option>
                                 </select>
                             ) : appType === 'slides' ? (
                                 <div className="space-y-1.5">
@@ -428,10 +443,10 @@ export default function OfficePrintPreviewDialog({
                         {appType === 'excel' && (
                             <div className="space-y-2.5 pt-2 border-t border-slate-500/20">
                                 <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedCls}`}>Sheet Scaling, Titles &amp; Layout</div>
-                                <select value={settings.scaleMode} onChange={(e) => updateSetting({ scaleMode: e.target.value })} className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}>
-                                    <option value="actual">Actual Size (100%)</option>
-                                    <option value="fitCols">Fit All Columns on 1 Page Wide</option>
-                                    <option value="fitRows">Fit All Rows on 1 Page Tall</option>
+                                <select value={(!settings.scaleExplicit && settings.scaleMode === 'fitCols') ? 'actual' : (settings.scaleMode || 'actual')} onChange={(e) => updateSetting({ scaleMode: e.target.value, scaleExplicit: true })} className={`w-full px-2.5 py-1.5 rounded-lg border text-xs ${inputCls}`}>
+                                    <option value="actual">Normal (100%)</option>
+                                    <option value="fitCols">Fit All Columns to Width</option>
+                                    <option value="fitRows">Fit All Rows to Height</option>
                                     <option value="fitPage">Fit Sheet on 1 Page</option>
                                     <option value="custom">Custom Scale %</option>
                                 </select>
@@ -443,7 +458,7 @@ export default function OfficePrintPreviewDialog({
                                             max={200}
                                             step={5}
                                             value={Number(settings.scalePercent) || 100}
-                                            onChange={(e) => updateSetting({ scalePercent: Number(e.target.value) })}
+                                            onChange={(e) => updateSetting({ scaleMode: 'custom', scaleExplicit: true, scalePercent: Number(e.target.value) })}
                                             className="flex-1 accent-emerald-600"
                                         />
                                         <span className="font-mono text-[11px] w-10 text-right">{settings.scalePercent || 100}%</span>
@@ -554,22 +569,116 @@ export default function OfficePrintPreviewDialog({
                             </div>
                         )}
 
-                        {/* Header & Footer Inclusion */}
+                        {/* Header & Footer Inclusion (Google Sheets & Excel Parity) */}
                         <div className="pt-2 border-t border-slate-500/20 space-y-2">
                             <label className="flex items-center gap-2 font-semibold cursor-pointer">
                                 <input type="checkbox" checked={Boolean(settings.includeHeaderFooter)} onChange={(e) => updateSetting({ includeHeaderFooter: e.target.checked })} className="rounded text-indigo-600" />
-                                Print Headers &amp; Footers
+                                Headers &amp; Footers
                             </label>
-                            {onOpenHeaderFooter && (
-                                <button type="button" onClick={onOpenHeaderFooter} className="text-[11px] text-indigo-500 hover:underline font-medium">
-                                    Edit Header/Footer Text &amp; Tokens &rarr;
-                                </button>
+                            {appType === 'excel' && settings.includeHeaderFooter && onChangeHeaderFooter && (
+                                <div className="pl-2 space-y-1.5 text-[11px]">
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                        {[
+                                            {
+                                                label: 'Page numbers',
+                                                checked: `${hf.footer?.left || ''}${hf.footer?.center || ''}${hf.footer?.right || ''}${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[Page]'),
+                                                onToggle: (on) => onChangeHeaderFooter({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    footer: { ...hf.footer, right: on ? 'Page &[Page] of &[Pages]' : '' }
+                                                })
+                                            },
+                                            {
+                                                label: 'Workbook title',
+                                                checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[Title]') || `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[File]'),
+                                                onToggle: (on) => onChangeHeaderFooter({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    header: { ...hf.header, left: on ? '&[File]' : '' }
+                                                })
+                                            },
+                                            {
+                                                label: 'Sheet name',
+                                                checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}`.includes('&[Sheet]'),
+                                                onToggle: (on) => onChangeHeaderFooter({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    header: { ...hf.header, center: on ? '&[Sheet]' : '' }
+                                                })
+                                            },
+                                            {
+                                                label: 'Current date',
+                                                checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}${hf.footer?.left || ''}${hf.footer?.center || ''}${hf.footer?.right || ''}`.includes('&[Date]'),
+                                                onToggle: (on) => onChangeHeaderFooter({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    header: { ...hf.header, right: on ? '&[Date]' : '' }
+                                                })
+                                            },
+                                            {
+                                                label: 'Current time',
+                                                checked: `${hf.header?.left || ''}${hf.header?.center || ''}${hf.header?.right || ''}${hf.footer?.left || ''}${hf.footer?.center || ''}${hf.footer?.right || ''}`.includes('&[Time]'),
+                                                onToggle: (on) => onChangeHeaderFooter({
+                                                    ...hf,
+                                                    enabled: true,
+                                                    footer: { ...hf.footer, left: on ? '&[Time]' : '' }
+                                                })
+                                            }
+                                        ].map((item) => (
+                                            <label key={item.label} className="flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={item.checked}
+                                                    onChange={(e) => item.onToggle(e.target.checked)}
+                                                    className="rounded text-emerald-600"
+                                                />
+                                                <span className="truncate">{item.label}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                    <select
+                                        value=""
+                                        onChange={(e) => {
+                                            const preset = EXCEL_HF_PRESETS.find((p) => p.id === e.target.value);
+                                            if (!preset) return;
+                                            onChangeHeaderFooter({
+                                                ...hf,
+                                                enabled: preset.id !== 'none',
+                                                header: { ...preset.header },
+                                                footer: { ...preset.footer }
+                                            });
+                                        }}
+                                        className={`w-full px-2 py-1 rounded-lg border text-[11px] ${inputCls}`}
+                                    >
+                                        <option value="">Header/Footer Preset...</option>
+                                        {EXCEL_HF_PRESETS.map((p) => (
+                                            <option key={p.id} value={p.id}>{p.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
                             )}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                {onOpenHeaderFooter && (
+                                    <button type="button" onClick={onOpenHeaderFooter} className="text-[11px] text-indigo-500 hover:underline font-medium">
+                                        Edit custom fields &rarr;
+                                    </button>
+                                )}
+                                {appType === 'excel' && onSwitchViewMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { onSwitchViewMode('page_layout'); onClose?.(); }}
+                                        className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline font-medium"
+                                    >
+                                        Edit inline on sheet &rarr;
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     </aside>
 
                     {/* Live Sheet Preview Pane */}
-                    <div className={`office-excel-print-stage flex-1 overflow-auto p-6 flex flex-col items-center gap-6 ${isDark ? 'bg-slate-800/70' : 'bg-slate-200/80'}`}>
+                    <div className={`office-excel-print-stage flex-1 overflow-auto p-6 ${isDark ? 'bg-slate-800/70' : 'bg-slate-200/80'}`}>
+                        <div className="min-w-full w-fit flex flex-col items-center gap-6 mx-auto">
                         {appType === 'excel' && excelPreviewSheets.map((page, pIdx) => {
                             const pageHf = getEffectiveSheetHeaderFooter({ title, headerFooter }, page.sheet);
                             const bands = settings.includeHeaderFooter
@@ -595,11 +704,17 @@ export default function OfficePrintPreviewDialog({
                                 <div
                                     key={`${page.name}_${pIdx}`}
                                     style={{
+                                        width: `${Math.round(pageAspectStyle.width * previewZoom)}px`,
+                                        minHeight: `${Math.round(pageAspectStyle.minHeight * previewZoom)}px`
+                                    }}
+                                    className="office-excel-print-wrap relative shrink-0"
+                                >
+                                <div
+                                    style={{
                                         width: pageAspectStyle.width,
                                         minHeight: pageAspectStyle.minHeight,
                                         transform: `scale(${previewZoom})`,
-                                        transformOrigin: 'top center',
-                                        marginBottom: `${(previewZoom - 1) * pageAspectStyle.minHeight}px`
+                                        transformOrigin: 'top left'
                                     }}
                                     className={`office-excel-print-card relative bg-white text-slate-900 shadow-2xl rounded-xs flex flex-col justify-between shrink-0 overflow-hidden ${
                                         settings.blackAndWhite ? 'grayscale' : ''
@@ -672,58 +787,70 @@ export default function OfficePrintPreviewDialog({
                                             <div className="text-[10px] font-bold text-slate-600 mb-1">
                                                 {page.name} — Page {pIdx + 1} of {excelPreviewSheets.length}
                                             </div>
-                                            <table className="border-collapse text-[9px] table-fixed">
-                                                {settings.printRowColHeaders && (
-                                                    <thead>
-                                                        <tr className="bg-slate-100 text-slate-600">
-                                                            <th className="w-7 border border-slate-300 py-0.5">#</th>
-                                                            {(page.colIndices || []).map((cIdx, ci) => (
-                                                                <th
-                                                                    key={ci}
-                                                                    style={{ width: `${Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96)}px` }}
-                                                                    className="border border-slate-300 py-0.5 font-semibold"
-                                                                >
-                                                                    {colLetter(cIdx)}
-                                                                </th>
+                                            {(() => {
+                                                const getColW = (cIdx) => Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96);
+                                                const tableTotalW = (settings.printRowColHeaders ? 28 : 0) + (page.colIndices || []).reduce((acc, cIdx) => acc + getColW(cIdx), 0);
+                                                return (
+                                                    <table style={{ width: `${tableTotalW}px` }} className="border-collapse text-[11px] table-fixed">
+                                                        <colgroup>
+                                                            {settings.printRowColHeaders && <col style={{ width: '28px' }} />}
+                                                            {(page.colIndices || []).map((cIdx) => (
+                                                                <col key={`pcol_${cIdx}`} style={{ width: `${getColW(cIdx)}px` }} />
                                                             ))}
-                                                        </tr>
-                                                    </thead>
-                                                )}
-                                                <tbody>
-                                                    {(page.rowNumbers || []).map((rNum, rPos) => (
-                                                        <tr key={`${rNum}_${rPos}`} style={{ height: `${Math.max(18, Number(page.rowHeights?.[rNum]) || 26)}px` }}>
-                                                            {settings.printRowColHeaders && (
-                                                                <td className="border border-slate-300 bg-slate-100 text-center font-semibold text-slate-600">{rNum}</td>
-                                                            )}
-                                                            {(page.colIndices || []).map((cIdx, ci) => {
-                                                                const ref = `${colLetter(cIdx)}${rNum}`;
-                                                                const cell = page.cells?.[ref] || {};
-                                                                if (cell.isMergedChild) return null;
-                                                                const disp = cell.val ?? '';
-                                                                const textColor = cell.color || (isLightHexColor(cell.bg) ? '#0f172a' : (cell.bg ? '#ffffff' : '#0f172a'));
-                                                                return (
-                                                                    <td
-                                                                        key={`${ref}_${ci}`}
-                                                                        colSpan={cell.colSpan > 1 ? Math.min(cell.colSpan, page.colIndices.length - ci) : undefined}
-                                                                        rowSpan={cell.rowSpan > 1 ? Math.min(cell.rowSpan, page.rowNumbers.length - rPos) : undefined}
-                                                                        style={{
-                                                                            width: `${Math.max(36, Number(page.colWidths?.[colLetter(cIdx)]) || 96)}px`,
-                                                                            backgroundColor: cell.bg || '#ffffff',
-                                                                            color: textColor,
-                                                                            fontWeight: cell.bold ? 700 : 400,
-                                                                            fontStyle: cell.italic ? 'italic' : 'normal',
-                                                                            textAlign: cell.align || (typeof disp === 'number' ? 'right' : 'left')
-                                                                        }}
-                                                                        className={`px-1 py-0.5 truncate ${settings.printGridlines ? 'border border-slate-300' : ''}`}
-                                                                    >
-                                                                        {String(disp)}
-                                                                    </td>
-                                                                );
-                                                            })}
-                                                        </tr>
-                                                    ))}
-                                                </tbody>
-                                            </table>
+                                                        </colgroup>
+                                                        {settings.printRowColHeaders && (
+                                                            <thead>
+                                                                <tr className="bg-slate-100 text-slate-600">
+                                                                    <th className="w-7 border border-slate-300 py-0.5 text-[10px]">#</th>
+                                                                    {(page.colIndices || []).map((cIdx, ci) => (
+                                                                        <th
+                                                                            key={ci}
+                                                                            className="border border-slate-300 py-0.5 text-[10px] font-semibold"
+                                                                        >
+                                                                            {colLetter(cIdx)}
+                                                                        </th>
+                                                                    ))}
+                                                                </tr>
+                                                            </thead>
+                                                        )}
+                                                        <tbody>
+                                                            {(page.rowNumbers || []).map((rNum, rPos) => (
+                                                                <tr key={`${rNum}_${rPos}`} style={{ height: `${Math.max(18, Number(page.rowHeights?.[rNum]) || 26)}px` }}>
+                                                                    {settings.printRowColHeaders && (
+                                                                        <td className="border border-slate-300 bg-slate-100 text-center text-[10px] font-semibold text-slate-600">{rNum}</td>
+                                                                    )}
+                                                                    {(page.colIndices || []).map((cIdx, ci) => {
+                                                                        const ref = `${colLetter(cIdx)}${rNum}`;
+                                                                        const cell = page.cells?.[ref] || {};
+                                                                        if (cell.isMergedChild) return null;
+                                                                        const disp = typeof previewMeta.formatCell === 'function'
+                                                                            ? previewMeta.formatCell(cell)
+                                                                            : String(cell.val ?? '');
+                                                                        const textColor = cell.color || (isLightHexColor(cell.bg) ? '#0f172a' : (cell.bg ? '#ffffff' : '#0f172a'));
+                                                                        return (
+                                                                            <td
+                                                                                key={`${ref}_${ci}`}
+                                                                                colSpan={cell.colSpan > 1 ? Math.min(cell.colSpan, page.colIndices.length - ci) : undefined}
+                                                                                rowSpan={cell.rowSpan > 1 ? Math.min(cell.rowSpan, page.rowNumbers.length - rPos) : undefined}
+                                                                                style={{
+                                                                                    backgroundColor: cell.bg || '#ffffff',
+                                                                                    color: textColor,
+                                                                                    fontWeight: cell.bold ? 700 : 400,
+                                                                                    fontStyle: cell.italic ? 'italic' : 'normal',
+                                                                                    textAlign: cell.align || (typeof cell.val === 'number' ? 'right' : 'left')
+                                                                                }}
+                                                                                className={`px-1.5 py-0.5 truncate ${settings.printGridlines ? 'border border-slate-300' : ''}`}
+                                                                            >
+                                                                                {String(disp)}
+                                                                            </td>
+                                                                        );
+                                                                    })}
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                );
+                                            })()}
                                         </div>
                                     </div>
 
@@ -756,6 +883,7 @@ export default function OfficePrintPreviewDialog({
                                             </div>
                                         )}
                                     </div>
+                                </div>
                                 </div>
                             );
                         })}
@@ -908,6 +1036,7 @@ export default function OfficePrintPreviewDialog({
                                 </div>
                             );
                         })}
+                        </div>
                     </div>
                 </div>
             </div>

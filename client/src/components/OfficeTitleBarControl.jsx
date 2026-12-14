@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 
 /**
- * Shared MS 365 for the Web Title + Location Popover + AutoSave [ON/OFF] Pill.
+ * Shared Google-Docs/Sheets-style Title + Location Popover + Online/Offline Auto-Sync Status Pill.
  * Used across LabSheet (WorkbookHeaderBar), LabDocs, and LabSlides.
  */
 export default function OfficeTitleBarControl({
@@ -20,16 +20,17 @@ export default function OfficeTitleBarControl({
     mediaDocId = null,
     isDirty = false,
     saving = false,
-    syncStatus = 'idle', // 'saved' | 'saving' | 'dirty' | 'offline' | 'offline-draft' | 'conflict' | 'error' | 'idle'
+    syncStatus = 'idle', // 'saved' | 'saving' | 'syncing' | 'offline' | 'offline-draft' | 'conflict' | 'error' | 'idle'
     isOnline = true,
-    autoSaveEnabled = false,
+    canCloudSync = true,
+    offlineSavedLocal = false,
+    lastSavedAt = null,
     openRenameSignal = 0,
     onTitleDraftChange,
     onCommitRename,
-    onToggleAutoSave,
+    onRetrySync,
     onOpenSaveAs,
-    onOpenVersionHistory,
-    showAutoSaveSwitch = true
+    onOpenVersionHistory
 }) {
     const [popoverOpen, setPopoverOpen] = useState(false);
     const [popoverNameDraft, setPopoverNameDraft] = useState(title || '');
@@ -71,32 +72,98 @@ export default function OfficeTitleBarControl({
         onCommitRename?.(clean);
     };
 
+    const savedAtLabel = (() => {
+        if (!lastSavedAt) return '';
+        try {
+            const d = lastSavedAt instanceof Date ? lastSavedAt : new Date(lastSavedAt);
+            if (!Number.isNaN(d.getTime())) {
+                return ` at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+            }
+        } catch {}
+        return '';
+    })();
+
     const statusUi = (() => {
         if (!isOnline || syncStatus === 'offline' || syncStatus === 'offline-draft') {
-            return { icon: CloudOff, text: 'Offline Draft', cls: 'text-rose-500' };
+            return {
+                icon: CloudOff,
+                text: 'Saved offline',
+                cls: 'text-amber-500',
+                pillCls: isDark ? 'bg-amber-950/50 border-amber-500/30 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700',
+                title: 'Offline — changes are saved locally on this device and will sync automatically when connected'
+            };
         }
         if (saving || syncStatus === 'saving' || syncStatus === 'syncing') {
-            return { icon: RefreshCw, text: 'Saving...', cls: 'text-amber-500 animate-spin' };
+            return {
+                icon: RefreshCw,
+                text: 'Saving...',
+                cls: 'text-sky-500 animate-spin',
+                pillCls: isDark ? 'bg-sky-950/40 border-sky-500/30 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700',
+                title: 'Syncing latest changes to Cloud & local offline backup'
+            };
         }
-        if (syncStatus === 'error' || syncStatus === 'conflict') {
-            return { icon: RefreshCw, text: syncStatus === 'conflict' ? 'Merged' : 'Retry', cls: 'text-amber-500' };
+        if (syncStatus === 'error') {
+            return {
+                icon: CloudOff,
+                text: 'Sync issue — Retry',
+                cls: 'text-rose-500',
+                pillCls: isDark ? 'bg-rose-950/40 border-rose-500/40 text-rose-300 hover:bg-rose-900/50' : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100',
+                title: 'Cloud sync paused — local copy is safe. Click to retry sync.',
+                clickable: Boolean(onRetrySync)
+            };
+        }
+        if (syncStatus === 'conflict') {
+            return {
+                icon: CheckCircle2,
+                text: 'Merged',
+                cls: 'text-emerald-500',
+                pillCls: isDark ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700',
+                title: 'Merged latest collaborator changes cleanly'
+            };
         }
         if (isDirty) {
-            return { icon: Clock, text: autoSaveEnabled ? 'Pending save...' : 'Unsaved changes', cls: 'text-amber-500' };
+            if (!canCloudSync) {
+                return {
+                    icon: CheckCircle2,
+                    text: 'Saved locally',
+                    cls: 'text-emerald-500',
+                    pillCls: isDark ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-300' : 'bg-emerald-50/80 border-emerald-200 text-emerald-700',
+                    title: 'Saved locally in offline storage — sign in to sync across devices'
+                };
+            }
+            return {
+                icon: offlineSavedLocal ? CheckCircle2 : RefreshCw,
+                text: offlineSavedLocal ? 'Saved locally • Syncing...' : 'Syncing...',
+                cls: offlineSavedLocal ? 'text-sky-500' : 'text-sky-500 animate-spin',
+                pillCls: isDark ? 'bg-slate-800/80 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-700',
+                title: 'Saved locally on device — syncing to Cloud'
+            };
         }
         if (hasDocId) {
-            return { icon: CheckCircle2, text: 'Saved to Cloud', cls: 'text-emerald-500' };
+            return {
+                icon: CheckCircle2,
+                text: 'Saved to Cloud',
+                cls: 'text-emerald-500',
+                pillCls: isDark ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-300' : 'bg-emerald-50/80 border-emerald-200 text-emerald-700',
+                title: `All changes saved to Cloud${savedAtLabel}`
+            };
         }
-        return { icon: Cloud, text: 'Local Draft', cls: 'text-slate-400' };
+        return {
+            icon: Cloud,
+            text: offlineSavedLocal ? 'Saved locally (Auto-sync)' : 'Ready • Auto-sync',
+            cls: 'text-emerald-500',
+            pillCls: isDark ? 'bg-slate-800/70 border-slate-700 text-slate-300' : 'bg-slate-100 border-slate-200 text-slate-600',
+            title: 'Auto-saves locally & to Cloud automatically as you edit'
+        };
     })();
 
     const locationLabel = isDriveFile
-        ? 'Google Drive'
+        ? 'Google Drive (Auto-sync)'
         : mediaDocId
-            ? 'Cloud + Office Media Folder'
+            ? 'Cloud + Office Media Folder (Auto-sync)'
             : hasDocId
-                ? 'LabRec Cloud Document'
-                : 'Unsaved Draft (This Device)';
+                ? 'LabRec Cloud Document (Auto-sync)'
+                : 'Device Offline Cache (Auto-syncs Online)';
 
     const StatusIcon = statusUi.icon;
 
@@ -180,7 +247,7 @@ export default function OfficeTitleBarControl({
                                         }}
                                         className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1"
                                     >
-                                        <Check size={12} /> Save
+                                        <Check size={12} /> Apply
                                     </button>
                                 )}
                             </div>
@@ -243,39 +310,26 @@ export default function OfficeTitleBarControl({
                 )}
             </div>
 
-            {/* AutoSave Toggle Pill + Cloud Status */}
-            {showAutoSaveSwitch && canEdit && (
+            {/* Google Docs/Sheets-style Always-On Online/Offline Sync Pill */}
+            {statusUi.clickable ? (
                 <button
                     type="button"
-                    role="switch"
-                    aria-checked={Boolean(autoSaveEnabled)}
-                    onClick={() => onToggleAutoSave?.(!autoSaveEnabled)}
-                    title={autoSaveEnabled ? 'AutoSave is ON — click to switch to Manual Save' : 'AutoSave is OFF — click to enable Cloud AutoSave'}
-                    className={`hidden sm:inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-full border text-[11px] font-semibold transition shrink-0 ${
-                        autoSaveEnabled
-                            ? isDark
-                                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                                : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                            : isDark
-                                ? 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
-                                : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900'
-                    }`}
+                    onClick={() => onRetrySync?.()}
+                    title={statusUi.title}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium transition shrink-0 ${statusUi.pillCls}`}
                 >
-                    <span>AutoSave</span>
-                    <span
-                        className={`inline-flex items-center w-7 h-3.5 rounded-full p-0.5 transition-colors ${
-                            autoSaveEnabled ? 'bg-emerald-600 justify-end' : isDark ? 'bg-slate-700 justify-start' : 'bg-slate-300 justify-start'
-                        }`}
-                    >
-                        <span className="w-2.5 h-2.5 rounded-full bg-white shadow-xs" />
-                    </span>
+                    <StatusIcon size={12} className={statusUi.cls} />
+                    <span className="hidden sm:inline">{statusUi.text}</span>
                 </button>
+            ) : (
+                <span
+                    title={statusUi.title}
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium shrink-0 ${statusUi.pillCls}`}
+                >
+                    <StatusIcon size={12} className={statusUi.cls} />
+                    <span className="hidden sm:inline">{statusUi.text}</span>
+                </span>
             )}
-
-            <span className={`hidden lg:inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                <StatusIcon size={12} className={statusUi.cls} />
-                <span>{statusUi.text}</span>
-            </span>
         </div>
     );
 }

@@ -33,7 +33,6 @@ export default function OfficeSaveAsModal({
     const [mode, setMode] = useState('cloud'); // 'cloud' | 'folder' | 'download'
     const [newTitle, setNewTitle] = useState('');
     const [openInNewTab, setOpenInNewTab] = useState(true);
-    const [enableAutoSave, setEnableAutoSave] = useState(true);
     const [folderList, setFolderList] = useState([]);
     const [selectedSubfolder, setSelectedSubfolder] = useState(defaultFolder);
     const [customSubfolder, setCustomSubfolder] = useState('');
@@ -65,7 +64,7 @@ export default function OfficeSaveAsModal({
         setBusy(true);
         try {
             if (mode === 'cloud') {
-                await onSaveCloudCopy?.({ title: cleanTitle, openInNewTab, enableAutoSave });
+                await onSaveCloudCopy?.({ title: cleanTitle, openInNewTab, enableAutoSave: true });
             } else if (mode === 'folder') {
                 const folderName = customSubfolder.trim() || selectedSubfolder || defaultFolder;
                 const matchedFolder = folderList.find((f) => f.name === folderName);
@@ -159,27 +158,16 @@ export default function OfficeSaveAsModal({
                         />
                     </div>
 
-                    {mode === 'cloud' && (
+                    {mode === 'cloud' && appType === 'excel' && (
                         <div className="space-y-2 text-[11px]">
-                            {appType === 'excel' && (
-                                <label className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        checked={openInNewTab}
-                                        onChange={(e) => setOpenInNewTab(e.target.checked)}
-                                        className="accent-emerald-600"
-                                    />
-                                    <span>Open saved copy in a new workbook tab</span>
-                                </label>
-                            )}
                             <label className="flex items-center gap-2 cursor-pointer">
                                 <input
                                     type="checkbox"
-                                    checked={enableAutoSave}
-                                    onChange={(e) => setEnableAutoSave(e.target.checked)}
+                                    checked={openInNewTab}
+                                    onChange={(e) => setOpenInNewTab(e.target.checked)}
                                     className="accent-emerald-600"
                                 />
-                                <span>Turn AutoSave ON for the new copy</span>
+                                <span>Open saved copy in a new workbook tab</span>
                             </label>
                         </div>
                     )}

@@ -263,7 +263,7 @@ export const EXCEL_SHORTCUT_CATALOG = [
     {
         category: 'General & File',
         items: [
-            ['Ctrl/Cmd + S', 'Save immediately to Cloud'],
+            ['Ctrl/Cmd + S', 'Sync immediately to Cloud & Offline storage'],
             ['Ctrl/Cmd + P', 'Open Print Preview & Settings'],
             ['Ctrl/Cmd + Z', 'Undo last edit'],
             ['Ctrl/Cmd + Y / Ctrl+Shift+Z', 'Redo'],
@@ -1398,7 +1398,7 @@ export function createWorkbookTabRecord(overrides = {}) {
         redoStack: Array.isArray(overrides.redoStack) ? overrides.redoStack : [],
         isDirty: Boolean(overrides.isDirty),
         isPristineStarter: Boolean(overrides.isPristineStarter),
-        autoSaveEnabled: overrides.autoSaveEnabled !== undefined ? Boolean(overrides.autoSaveEnabled) : Boolean(overrides.docId)
+        autoSaveEnabled: true
     };
 }
 

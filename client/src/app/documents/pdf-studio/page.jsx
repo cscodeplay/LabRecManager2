@@ -3387,7 +3387,7 @@ export default function PdfStudioPage() {
                     // 1. Try standard CloudVault documents table first (/api/documents/:id)
                     try {
                         const docRes = await api.get(`/documents/${docIdParam}`);
-                        const d = docRes.data?.data;
+                        const d = docRes.data?.data?.document || docRes.data?.data;
                         if (d && (d.url || d.filePath)) {
                             const fileUrl = d.url || d.filePath;
                             const arrayBuffer = await fetchPdfBuffer(fileUrl);
@@ -3572,7 +3572,7 @@ export default function PdfStudioPage() {
                 } else {
                     try {
                         const docRes = await api.get(`/documents/${fileItem.id}`);
-                        const d = docRes.data?.data;
+                        const d = docRes.data?.data?.document || docRes.data?.data;
                         if (d && (d.url || d.filePath)) {
                             const buffer = await fetchPdfBuffer(d.url || d.filePath);
                             const blob = new Blob([buffer], { type: 'application/pdf' });

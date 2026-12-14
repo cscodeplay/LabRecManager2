@@ -301,65 +301,76 @@ export default function SheetTabsFooter({
                     <div
                         role="group"
                         aria-label="Workbook views"
-                        className={`flex items-center gap-0.5 px-1 py-0.5 rounded border ${
-                            isDark ? 'border-slate-800 bg-slate-900/70' : 'border-slate-200 bg-white'
+                        className={`flex items-center gap-0.5 px-1 py-0.5 rounded-lg border ${
+                            isDark ? 'border-slate-800 bg-slate-900/80' : 'border-slate-200 bg-white shadow-2xs'
                         }`}
                     >
-                        <button
-                            type="button"
-                            onClick={() => onSetViewMode('normal')}
-                            aria-label="Normal View"
-                            aria-pressed={viewMode === 'normal'}
-                            title="Normal View (Ctrl+Alt+1)"
-                            className={`p-1 rounded transition ${
-                                viewMode === 'normal'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-                            }`}
-                        >
-                            <Table2 size={11} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => onSetViewMode('page_layout')}
-                            aria-label="Page Layout View"
-                            aria-pressed={viewMode === 'page_layout'}
-                            title="Page Layout View — Rulers, Margins, Headers & Footers (Ctrl+Alt+2)"
-                            className={`p-1 rounded transition ${
-                                viewMode === 'page_layout'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-                            }`}
-                        >
-                            <LayoutTemplate size={11} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => onSetViewMode('page_break')}
-                            aria-label="Page Break Preview"
-                            aria-pressed={viewMode === 'page_break'}
-                            title="Page Break Preview (Ctrl+Alt+3)"
-                            className={`p-1 rounded transition ${
-                                viewMode === 'page_break'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-                            }`}
-                        >
-                            <Scissors size={11} />
-                        </button>
-                        {onOpenPrintMargins && (
-                            <button
-                                type="button"
-                                onClick={onOpenPrintMargins}
-                                aria-label="Print Margins View"
-                                title="Print Margins View..."
-                                className={`p-1 rounded transition ${
-                                    isDark ? 'text-indigo-400 hover:bg-slate-800' : 'text-indigo-600 hover:bg-indigo-50'
-                                }`}
-                            >
-                                <Sliders size={11} />
-                            </button>
-                        )}
+                        {[
+                            {
+                                id: 'normal',
+                                label: 'Normal View',
+                                hint: 'Standard spreadsheet grid (Ctrl+Alt+1)',
+                                active: viewMode === 'normal',
+                                icon: Table2,
+                                onClick: () => onSetViewMode('normal')
+                            },
+                            {
+                                id: 'page_layout',
+                                label: 'Page Layout',
+                                hint: 'Edit headers, footers & margins on pages (Ctrl+Alt+2)',
+                                active: viewMode === 'page_layout',
+                                icon: LayoutTemplate,
+                                onClick: () => onSetViewMode('page_layout')
+                            },
+                            {
+                                id: 'page_break',
+                                label: 'Page Break Preview',
+                                hint: 'View page numbers & drag blue break lines (Ctrl+Alt+3)',
+                                active: viewMode === 'page_break',
+                                icon: Scissors,
+                                onClick: () => onSetViewMode('page_break')
+                            },
+                            ...(onOpenPrintMargins ? [{
+                                id: 'print_margins',
+                                label: 'Print & Margins',
+                                hint: 'Print setup, headers & draggable margins (Ctrl+P)',
+                                active: false,
+                                accent: true,
+                                icon: Sliders,
+                                onClick: onOpenPrintMargins
+                            }] : [])
+                        ].map((item) => {
+                            const Icon = item.icon;
+                            return (
+                                <div key={item.id} className="relative group/vtip">
+                                    <button
+                                        type="button"
+                                        onClick={item.onClick}
+                                        aria-label={item.label}
+                                        aria-pressed={item.active}
+                                        title={`${item.label} — ${item.hint}`}
+                                        className={`p-1.5 rounded transition flex items-center justify-center ${
+                                            item.active
+                                                ? 'bg-emerald-600 text-white shadow-xs'
+                                                : item.accent
+                                                    ? (isDark ? 'text-indigo-400 hover:bg-slate-800' : 'text-indigo-600 hover:bg-indigo-50')
+                                                    : (isDark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-100' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900')
+                                        }`}
+                                    >
+                                        <Icon size={12} />
+                                    </button>
+                                    <div
+                                        role="tooltip"
+                                        className={`pointer-events-none opacity-0 group-hover/vtip:opacity-100 group-focus-within/vtip:opacity-100 transition-opacity duration-100 absolute bottom-full right-0 mb-2 z-[140] px-2.5 py-1.5 rounded-lg border shadow-xl whitespace-nowrap text-[11px] ${
+                                            isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-slate-900 border-slate-800 text-white'
+                                        }`}
+                                    >
+                                        <div className="font-bold">{item.label}</div>
+                                        <div className="text-[10px] text-slate-300">{item.hint}</div>
+                                    </div>
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
 

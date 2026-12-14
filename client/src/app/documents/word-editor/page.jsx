@@ -4,7 +4,6 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
     ArrowLeft,
-    Save,
     Download,
     FileText,
     Bold,
@@ -99,9 +98,14 @@ import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
 import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
 import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeTitleBarControl from '@/components/OfficeTitleBarControl';
-import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
+import {
+    saveOfflineDraft,
+    findPendingOfflineDraft,
+    clearOfflineDraft as clearIndexedOfflineDraft,
+    shouldRestoreOfflineDraft
+} from '@/lib/officeOfflineStore';
 import OfficeCommentsDrawer from '@/components/OfficeCommentsDrawer';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGUAGES } from '@/lib/i18n';
@@ -134,7 +138,7 @@ const WORD_SHORTCUT_CATALOG = [
     {
         category: 'File & Review',
         items: [
-            ['Ctrl/Cmd + S', 'Save immediately to Cloud'],
+            ['Ctrl/Cmd + S', 'Sync immediately to Cloud & Offline storage'],
             ['Ctrl/Cmd + P', 'Open Print Preview & Settings'],
             ['Ctrl/Cmd + F / H', 'Open Find & Replace'],
             ['Ctrl/Cmd + K', 'Insert / Edit Hyperlink'],
@@ -369,10 +373,10 @@ export default function WordEditorPage() {
     const [docDir, setDocDir] = useState(appLanguage === 'ur' ? 'rtl' : 'ltr');
     const [isDriveFile, setIsDriveFile] = useState(Boolean(driveFileIdParam));
     const [isDirty, setIsDirty] = useState(false);
-    const [autoSaveEnabled, setAutoSaveEnabled] = useState(Boolean(docIdParam));
     const [showSaveAsModal, setShowSaveAsModal] = useState(false);
-    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
     const [showCommandPalette, setShowCommandPalette] = useState(false);
+    const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const [offlineSavedLocal, setOfflineSavedLocal] = useState(false);
     const [openRenameSignal, setOpenRenameSignal] = useState(0);
     const [ribbonMode, setRibbonMode] = useState(() => (
         typeof window !== 'undefined' && localStorage.getItem('labrec_word_ribbon_mode') === 'classic'
@@ -401,7 +405,8 @@ export default function WordEditorPage() {
     const countsTimerRef = useRef(null);
     const savedSelectionRef = useRef(null);
     const recognitionRef = useRef(null);
-    const autoSavePromptedRef = useRef(false);
+    const createDocInFlightRef = useRef(null);
+    const savingRef = useRef(false);
     const isDirtyRef = useRef(false);
     isDirtyRef.current = isDirty;
 
@@ -862,68 +867,87 @@ export default function WordEditorPage() {
 
     const ensureDocumentId = useCallback(async (overrideTitle, { saveToMediaFolder = false } = {}) => {
         if (docId) return docId;
+        if (createDocInFlightRef.current) {
+            return createDocInFlightRef.current;
+        }
         const payload = buildWordPayload();
         const effectiveTitle = String(overrideTitle || title || 'Untitled Document').trim();
-        const res = await api.post('/office/documents', {
-            title: effectiveTitle,
-            docType: 'word',
-            content: payload
-        });
-        const newId = res.data?.data?.id || null;
-        if (newId) {
-            setDocId(newId);
-            setTitle(effectiveTitle);
-            setAutoSaveEnabled(true);
-            setIsDirty(false);
-            if (saveToMediaFolder) {
-                try {
-                    const mRes = await api.post('/office/documents/save-to-media-files', {
-                        officeDocId: newId,
-                        docType: 'word',
-                        format: 'docx',
-                        title: effectiveTitle,
-                        content: payload
-                    });
-                    if (mRes.data?.data?.mediaDocId) {
-                        setMediaDocId(mRes.data.data.mediaDocId);
-                    }
-                } catch {}
+        const promise = (async () => {
+            const res = await api.post('/office/documents', {
+                title: effectiveTitle,
+                docType: 'word',
+                mediaDocId: mediaDocId || undefined,
+                metadata: mediaDocId ? { documentId: mediaDocId } : undefined,
+                content: payload
+            });
+            const newId = res.data?.data?.id || null;
+            if (newId) {
+                setDocId(newId);
+                setTitle(effectiveTitle);
+                setIsDirty(false);
+                if (saveToMediaFolder || mediaDocId) {
+                    try {
+                        const mRes = await api.post('/office/documents/save-to-media-files', {
+                            officeDocId: newId,
+                            documentId: mediaDocId || undefined,
+                            docType: 'word',
+                            format: 'docx',
+                            title: effectiveTitle,
+                            content: payload
+                        });
+                        if (mRes.data?.data?.mediaDocId) {
+                            setMediaDocId(mRes.data.data.mediaDocId);
+                        }
+                    } catch {}
+                }
+                if (typeof window !== 'undefined') {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('id', newId);
+                    url.searchParams.delete('docId');
+                    window.history.replaceState(null, '', url.toString());
+                }
             }
-            if (typeof window !== 'undefined') {
-                const url = new URL(window.location.href);
-                url.searchParams.set('id', newId);
-                window.history.replaceState(null, '', url.toString());
-            }
+            return newId;
+        })();
+        createDocInFlightRef.current = promise;
+        try {
+            return await promise;
+        } finally {
+            createDocInFlightRef.current = null;
         }
-        return newId;
-    }, [docId, title, buildWordPayload]);
+    }, [docId, mediaDocId, title, buildWordPayload]);
 
-    // Auto-save debounced (respects AutoSave ON/OFF and Pre-AutoSave prompt for unnamed drafts)
-    const triggerAutoSave = useCallback((overrideSuggestions = null) => {
+    // Always-on IndexedDB offline backup + debounced Cloud sync (Google Docs style)
+    const triggerAutoSave = useCallback((overrideSuggestions = null, { immediate = false } = {}) => {
         if (isInitialLoading) return;
         setIsDirty(true);
 
-        if (!autoSaveEnabled) {
-            setSaveStatus('dirty');
-            return;
+        const draftKey = docId || mediaDocId || activeTabId || 'word_active';
+        const localPayload = editorRef.current ? buildWordPayload() : null;
+        if (localPayload && Array.isArray(overrideSuggestions)) {
+            localPayload.suggestions = overrideSuggestions;
+        }
+        if (localPayload) {
+            saveOfflineDraft('word', draftKey, {
+                docId: docId || null,
+                mediaDocId: mediaDocId || null,
+                title: title || 'Untitled Document',
+                content: localPayload,
+                pendingSync: true,
+                updatedAt: Date.now()
+            }).then(() => setOfflineSavedLocal(true)).catch(() => {});
         }
 
-        if (!docId) {
-            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-            if (!skipPrompt) {
-                if (!autoSavePromptedRef.current) {
-                    autoSavePromptedRef.current = true;
-                    setShowAutoSavePrompt(true);
-                }
-                setSaveStatus('dirty');
-                return;
-            }
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isAuthenticated) {
+            setSaveStatus('offline');
+            return;
         }
 
         setSaveStatus('saving');
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
         autoSaveTimerRef.current = setTimeout(async () => {
+            savingRef.current = true;
             try {
                 if (!editorRef.current) return;
                 const payload = buildWordPayload();
@@ -933,24 +957,20 @@ export default function WordEditorPage() {
 
                 let activeDocId = docId;
                 if (!activeDocId) {
-                    const createRes = await api.post('/office/documents', {
-                        title: title || 'Untitled Document',
-                        docType: 'word',
-                        content: payload
-                    });
-                    if (createRes.data?.success && createRes.data.data?.id) {
-                        activeDocId = createRes.data.data.id;
-                        setDocId(activeDocId);
-                    }
+                    activeDocId = await ensureDocumentId(title);
                 } else {
-                    await api.put(`/office/documents/${activeDocId}`, {
+                    const putRes = await api.put(`/office/documents/${activeDocId}`, {
                         title,
                         mediaDocId: mediaDocId || undefined,
                         content: payload
                     });
+                    if (putRes.data?.data?.id && putRes.data.data.id !== activeDocId) {
+                        activeDocId = putRes.data.data.id;
+                        setDocId(activeDocId);
+                    }
                 }
 
-                // In-place auto-sync with media files on longer 8s idle debounce when already linked
+                // In-place auto-sync with media files on 4s idle debounce when linked
                 if (mediaDocId && activeDocId) {
                     if (mediaSyncTimerRef.current) clearTimeout(mediaSyncTimerRef.current);
                     mediaSyncTimerRef.current = setTimeout(() => {
@@ -962,47 +982,79 @@ export default function WordEditorPage() {
                             documentId: mediaDocId,
                             officeDocId: activeDocId
                         }).catch(() => {});
-                    }, 8000);
+                    }, 4000);
                 }
 
                 setSaveStatus('saved');
                 setIsDirty(false);
+                setOfflineSavedLocal(false);
                 setLastSavedTime(new Date());
+                await clearIndexedOfflineDraft('word', draftKey).catch(() => {});
+                if (activeDocId && activeDocId !== draftKey) {
+                    await clearIndexedOfflineDraft('word', activeDocId).catch(() => {});
+                }
             } catch (err) {
-                console.error('Auto-save failed:', err);
-                setSaveStatus('offline');
+                console.error('Auto-sync failed:', err);
+                const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) || !err?.response;
+                setSaveStatus(isOffline ? 'offline' : 'error');
+            } finally {
+                savingRef.current = false;
             }
-        }, 1200);
-    }, [docId, mediaDocId, title, buildWordPayload, isInitialLoading, autoSaveEnabled]);
+        }, immediate ? 50 : 1000);
+    }, [docId, mediaDocId, activeTabId, title, buildWordPayload, ensureDocumentId, isInitialLoading, isAuthenticated]);
 
-    const handleForceSaveWord = useCallback(async ({ overrideTitle = null, saveToMediaFolder = false, enableAutoSaveAfter = null } = {}) => {
+    const handleForceSaveWord = useCallback(async ({ overrideTitle = null, saveToMediaFolder = false } = {}) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        const draftKey = docId || mediaDocId || activeTabId || 'word_active';
+        savingRef.current = true;
         try {
-            setSaveStatus('saving');
-            const effectiveTitle = String(overrideTitle || title || 'Untitled Document').trim();
-            const activeId = await ensureDocumentId(effectiveTitle, { saveToMediaFolder });
             const payload = buildWordPayload();
+            const effectiveTitle = String(overrideTitle || title || 'Untitled Document').trim();
+            await saveOfflineDraft('word', draftKey, {
+                docId: docId || null,
+                mediaDocId: mediaDocId || null,
+                title: effectiveTitle,
+                content: payload,
+                pendingSync: true,
+                updatedAt: Date.now()
+            });
+            setOfflineSavedLocal(true);
+
+            if ((typeof navigator !== 'undefined' && !navigator.onLine) || !isAuthenticated) {
+                setSaveStatus('offline');
+                toast('Offline — document saved locally on this device', { icon: '💾' });
+                return docId || null;
+            }
+
+            setSaveStatus('saving');
+            const activeId = await ensureDocumentId(effectiveTitle, { saveToMediaFolder });
             if (activeId) {
-                await api.put(`/office/documents/${activeId}`, {
+                const putRes = await api.put(`/office/documents/${activeId}`, {
                     title: effectiveTitle,
                     mediaDocId: mediaDocId || undefined,
                     content: payload
                 });
+                const finalId = putRes.data?.data?.id || activeId;
+                if (finalId !== activeId) setDocId(finalId);
             }
-            if (enableAutoSaveAfter !== null) setAutoSaveEnabled(Boolean(enableAutoSaveAfter));
             setTitle(effectiveTitle);
             setIsDirty(false);
+            setOfflineSavedLocal(false);
             setSaveStatus('saved');
             setLastSavedTime(new Date());
-            toast.success('Document saved to Cloud');
+            await clearIndexedOfflineDraft('word', draftKey).catch(() => {});
+            toast.success('All changes synced to Cloud');
             return activeId;
         } catch (err) {
-            console.error('Manual save failed:', err);
-            setSaveStatus('offline');
-            toast.error('Failed to save document');
+            console.error('Sync failed:', err);
+            const isOffline = (typeof navigator !== 'undefined' && !navigator.onLine) || !err?.response;
+            setSaveStatus(isOffline ? 'offline' : 'error');
+            toast[isOffline ? 'success' : 'error'](isOffline ? 'Saved locally — will sync when online' : 'Could not sync to Cloud (saved locally)');
             return null;
+        } finally {
+            savingRef.current = false;
         }
-    }, [title, mediaDocId, buildWordPayload, ensureDocumentId]);
+    }, [docId, mediaDocId, activeTabId, title, isAuthenticated, buildWordPayload, ensureDocumentId]);
 
     const handleCommitRenameWord = useCallback(async (nextTitle) => {
         const cleanTitle = String(nextTitle || '').trim() || 'Untitled Document';
@@ -1014,11 +1066,15 @@ export default function WordEditorPage() {
             return;
         }
         try {
-            await api.put(`/office/documents/${docId}`, {
+            const putRes = await api.put(`/office/documents/${docId}`, {
                 title: cleanTitle,
                 mediaDocId: mediaDocId || undefined
             });
+            if (putRes.data?.data?.id && putRes.data.data.id !== docId) {
+                setDocId(putRes.data.data.id);
+            }
             setSaveStatus('saved');
+            setLastSavedTime(new Date());
             if (changed) toast.success(`Renamed to "${cleanTitle}"`);
         } catch (err) {
             console.error('Failed to rename Word document:', err);
@@ -1026,31 +1082,26 @@ export default function WordEditorPage() {
         }
     }, [docId, mediaDocId, title]);
 
-    const handleToggleAutoSaveWord = useCallback((nextEnabled) => {
-        if (!nextEnabled) {
-            setAutoSaveEnabled(false);
-            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
-            toast('AutoSave turned off — press Ctrl+S to save manually');
-            return;
-        }
-        if (!isAuthenticated) {
-            toast.error('Sign in to enable Cloud AutoSave');
-            return;
-        }
-        if (docId) {
-            setAutoSaveEnabled(true);
-            if (isDirty) handleForceSaveWord({ enableAutoSaveAfter: true });
-            toast.success('AutoSave enabled');
-            return;
-        }
-        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-        if (skipPrompt) {
-            setAutoSaveEnabled(true);
-            handleForceSaveWord({ enableAutoSaveAfter: true });
-        } else {
-            setShowAutoSavePrompt(true);
-        }
-    }, [isAuthenticated, docId, isDirty, handleForceSaveWord]);
+    // Track online/offline connectivity and auto-flush pending IndexedDB edits on reconnect
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onOnline = () => {
+            setIsOnline(true);
+            if (isDirtyRef.current || offlineSavedLocal) {
+                triggerAutoSave(null, { immediate: true });
+            }
+        };
+        const onOffline = () => {
+            setIsOnline(false);
+            setSaveStatus('offline');
+        };
+        window.addEventListener('online', onOnline);
+        window.addEventListener('offline', onOffline);
+        return () => {
+            window.removeEventListener('online', onOnline);
+            window.removeEventListener('offline', onOffline);
+        };
+    }, [offlineSavedLocal, triggerAutoSave]);
 
     const handleToggleRibbonModeWord = useCallback(() => {
         setRibbonMode((prev) => {
@@ -1064,14 +1115,14 @@ export default function WordEditorPage() {
 
     useEffect(() => {
         const onBeforeUnload = (e) => {
-            if (isDirtyRef.current && (!autoSaveEnabled || !docId)) {
+            if (savingRef.current) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         };
         window.addEventListener('beforeunload', onBeforeUnload);
         return () => window.removeEventListener('beforeunload', onBeforeUnload);
-    }, [autoSaveEnabled, docId]);
+    }, []);
 
     const handleEnsureSavedWord = useCallback(async ({ saveToMedia = false } = {}) => {
         const activeId = await ensureDocumentId();
@@ -1222,34 +1273,58 @@ export default function WordEditorPage() {
                             };
                         }
                     } else {
-                        try {
-                            const res = await api.get(`/office/documents/${docIdParam}`);
-                            if (res.data?.success && res.data.data) {
-                                d = res.data.data;
+                        let res = await api.get(`/office/documents/${docIdParam}`).catch(() => null);
+                        const hasWordContent = Boolean(res?.data?.success && res.data?.data?.current_content);
+                        if (!hasWordContent) {
+                            const parsedRes = await api.get(`/office/documents/${docIdParam}/download-parsed`).catch(() => null);
+                            if (parsedRes?.data?.success && parsedRes.data.data) {
+                                const parsed = parsedRes.data.data;
+                                d = {
+                                    id: parsed.officeDocId || null,
+                                    title: parsed.title || 'Document',
+                                    metadata: { documentId: parsed.mediaDocId || (!parsed.officeDocId ? docIdParam : null) },
+                                    current_content: parsed.content,
+                                    updated_at: parsed.updated_at
+                                };
                             }
-                        } catch {
-                            try {
-                                const parsedRes = await api.get(`/office/documents/${docIdParam}/download-parsed`);
-                                if (parsedRes.data?.success && parsedRes.data.data) {
-                                    const parsed = parsedRes.data.data;
-                                    d = {
-                                        id: parsed.officeDocId || docIdParam,
-                                        title: parsed.title || 'Document',
-                                        metadata: parsed.mediaDocId ? { documentId: parsed.mediaDocId } : {},
-                                        current_content: parsed.content
-                                    };
-                                }
-                            } catch {}
+                        } else {
+                            d = res.data.data;
                         }
                     }
                     if (d) {
-                        setTitle(d.title || 'Untitled Document');
-                        setDocId(d.id);
-                        setAutoSaveEnabled(true);
-                        setIsDirty(false);
-                        if (d.metadata?.documentId) setMediaDocId(d.metadata.documentId);
-                        if (d.current_content) {
-                            applyLoadedContentState(d.current_content);
+                        const resolvedMedia = d.metadata?.documentId || null;
+                        const pendingOffline = await findPendingOfflineDraft('word', {
+                            docId: d.id,
+                            mediaDocId: resolvedMedia
+                        });
+                        const serverMs = d.updated_at ? new Date(d.updated_at).getTime() : 0;
+                        const useOffline = shouldRestoreOfflineDraft(pendingOffline, serverMs);
+                        setTitle((useOffline ? pendingOffline.title : d.title) || 'Untitled Document');
+                        setDocId(d.id || null);
+                        if (resolvedMedia) setMediaDocId(resolvedMedia);
+                        if (useOffline) {
+                            applyLoadedContentState(pendingOffline.content || {});
+                            setIsDirty(true);
+                            setOfflineSavedLocal(true);
+                            toast('Restored unsynced offline edits — syncing...', { icon: '🔄' });
+                        } else {
+                            setIsDirty(false);
+                            setSaveStatus('saved');
+                            if (d.current_content) {
+                                applyLoadedContentState(d.current_content);
+                            }
+                        }
+                    } else {
+                        const offlineFallback = await findPendingOfflineDraft('word', { docId: docIdParam, mediaDocId: docIdParam });
+                        if (offlineFallback?.content) {
+                            setTitle(offlineFallback.title || 'Offline Document');
+                            setDocId(offlineFallback.docId || null);
+                            if (offlineFallback.mediaDocId) setMediaDocId(offlineFallback.mediaDocId);
+                            applyLoadedContentState(offlineFallback.content);
+                            setIsDirty(true);
+                            setOfflineSavedLocal(true);
+                            setSaveStatus('offline');
+                            toast('Opened offline cached document — changes will sync when online');
                         }
                     }
                 } catch (err) {
@@ -1378,30 +1453,36 @@ export default function WordEditorPage() {
             setShowWelcomeHub(false);
             toast.loading(`Opening "${fileItem.name}"...`, { id: 'word-open' });
             if (fileItem.id) {
-                try {
-                    const res = await api.get(`/office/documents/${fileItem.id}`);
-                    const d = res.data?.data;
-                    if (d) {
-                        setDocId(d.id);
-                        setAutoSaveEnabled(true);
-                        setIsDirty(false);
-                        setMediaDocId(d.metadata?.documentId || null);
-                        setTitle(d.title || fileItem.name);
-                        applyLoadedContentState(d.current_content || {});
-                        toast.success(`Opened "${fileItem.name}"!`, { id: 'word-open' });
-                        return;
-                    }
-                } catch {
-                    const parsedRes = await api.get(`/office/documents/${fileItem.id}/download-parsed`);
-                    const parsed = parsedRes.data?.data;
-                    if (parsed) {
-                        setDocId(parsed.officeDocId || null);
-                        setMediaDocId(parsed.mediaDocId || fileItem.id);
-                        setTitle(parsed.title || fileItem.name.replace(/\.[^/.]+$/, ''));
-                        applyLoadedContentState(parsed.content || {});
-                        toast.success(`Parsed and opened "${fileItem.name}"!`, { id: 'word-open' });
-                        return;
-                    }
+                const res = await api.get(`/office/documents/${fileItem.id}`).catch(() => null);
+                const d = res?.data?.data;
+                if (d && d.current_content) {
+                    const resolvedMedia = d.metadata?.documentId || null;
+                    const pendingOffline = await findPendingOfflineDraft('word', { docId: d.id, mediaDocId: resolvedMedia });
+                    const useOffline = shouldRestoreOfflineDraft(pendingOffline, d.updated_at ? new Date(d.updated_at).getTime() : 0);
+                    setDocId(d.id);
+                    setMediaDocId(resolvedMedia);
+                    setTitle((useOffline ? pendingOffline.title : d.title) || fileItem.name);
+                    applyLoadedContentState((useOffline ? pendingOffline.content : d.current_content) || {});
+                    setIsDirty(Boolean(useOffline));
+                    setOfflineSavedLocal(Boolean(useOffline));
+                    toast.success(`Opened "${fileItem.name}"!`);
+                    return;
+                }
+                const parsedRes = await api.get(`/office/documents/${fileItem.id}/download-parsed`).catch(() => null);
+                const parsed = parsedRes?.data?.data;
+                if (parsed) {
+                    const officeId = parsed.officeDocId || null;
+                    const mId = parsed.mediaDocId || fileItem.id;
+                    const pendingOffline = await findPendingOfflineDraft('word', { docId: officeId, mediaDocId: mId });
+                    const useOffline = shouldRestoreOfflineDraft(pendingOffline, parsed.updated_at ? new Date(parsed.updated_at).getTime() : 0);
+                    setDocId(officeId);
+                    setMediaDocId(mId);
+                    setTitle((useOffline ? pendingOffline.title : parsed.title) || fileItem.name.replace(/\.[^/.]+$/, ''));
+                    applyLoadedContentState((useOffline ? pendingOffline.content : parsed.content) || {});
+                    setIsDirty(Boolean(useOffline));
+                    setOfflineSavedLocal(Boolean(useOffline));
+                    toast.success(`Opened "${fileItem.name}"!`);
+                    return;
                 }
             }
             if (fileItem.url) {
@@ -2192,7 +2273,7 @@ export default function WordEditorPage() {
     }, [ensureDocumentId, buildWordPayload, title, printSettings, headerFooter]);
 
     const wordPaletteCommands = useMemo(() => [
-        { id: 'save', category: 'File', label: 'Save Document', shortcut: 'Ctrl+S', keywords: 'save cloud', onRun: () => handleForceSaveWord() },
+        { id: 'save', category: 'File', label: 'Sync Now (Cloud & Offline)', shortcut: 'Ctrl+S', keywords: 'save cloud sync offline', onRun: () => handleForceSaveWord() },
         { id: 'rename', category: 'File', label: 'Rename Document', keywords: 'rename title', onRun: () => setOpenRenameSignal((n) => n + 1) },
         { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy folder download', onRun: () => setShowSaveAsModal(true) },
         { id: 'export-pdf', category: 'File', label: 'Export to PDF (.pdf)', keywords: 'pdf download', onRun: () => handleExport('pdf') },
@@ -2436,12 +2517,14 @@ export default function WordEditorPage() {
                                 isDirty={isDirty}
                                 saving={saveStatus === 'saving'}
                                 syncStatus={saveStatus}
-                                isOnline={saveStatus !== 'offline'}
-                                autoSaveEnabled={autoSaveEnabled}
+                                isOnline={isOnline}
+                                canCloudSync={isAuthenticated || Boolean(shareTokenParam)}
+                                offlineSavedLocal={offlineSavedLocal}
+                                lastSavedAt={lastSavedTime}
                                 openRenameSignal={openRenameSignal}
                                 onTitleDraftChange={(val) => setTitle(val)}
                                 onCommitRename={handleCommitRenameWord}
-                                onToggleAutoSave={handleToggleAutoSaveWord}
+                                onRetrySync={() => handleForceSaveWord()}
                                 onOpenSaveAs={() => setShowSaveAsModal(true)}
                                 onOpenVersionHistory={() => setShowHistory(true)}
                             />
@@ -2455,7 +2538,7 @@ export default function WordEditorPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                        {/* Tell Me Command Search + Save Button */}
+                        {/* Tell Me Command Search */}
                         <button
                             type="button"
                             onClick={() => setShowCommandPalette(true)}
@@ -2467,16 +2550,6 @@ export default function WordEditorPage() {
                             <Search size={12} className="text-blue-500" />
                             <span className="hidden xl:inline">Tell Me</span>
                             <span className="text-[10px] font-mono opacity-60">Alt+Q</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => handleForceSaveWord()}
-                            disabled={saveStatus === 'saving'}
-                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-                            title="Save document to Cloud (Ctrl+S)"
-                        >
-                            <Save size={13} />
-                            <span className="hidden sm:inline">{saveStatus === 'saving' ? 'Saving...' : 'Save'}</span>
                         </button>
 
                         {/* School Automation Buttons */}
@@ -2556,9 +2629,9 @@ export default function WordEditorPage() {
                                         onClick={() => { handleSaveToOfficeMediaFiles(); setShowExportMenu(false); }}
                                         className="w-full text-left px-3 py-2 rounded-lg text-xs font-semibold text-rose-500 hover:bg-rose-500/10 flex items-center gap-2 transition"
                                     >
-                                        <Save size={14} className="shrink-0 text-rose-500" />
+                                        <Cloud size={14} className="shrink-0 text-rose-500" />
                                         <div className="flex flex-col">
-                                            <span>Save to Office Media Files</span>
+                                            <span>Export to Office Media Files</span>
                                             <span className="text-[10px] text-slate-400 font-normal">CloudVault &gt; Word Documents</span>
                                         </div>
                                     </button>
@@ -2717,10 +2790,6 @@ export default function WordEditorPage() {
                                 <button onClick={() => { createFreshWordDoc('Untitled Document', '<h1>Untitled Document</h1><p>Start writing here...</p>'); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Plus size={13} /> New Blank Document
                                 </button>
-                                <button onClick={() => { handleForceSaveWord(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
-                                    <span className="flex items-center gap-2"><Save size={13} className="text-blue-500" /> Save Document</span>
-                                    <span className="text-[10px] text-slate-400 font-mono">Ctrl+S</span>
-                                </button>
                                 <button onClick={() => { setOpenRenameSignal((n) => n + 1); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 ${isDark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>
                                     <Pencil size={13} /> Rename Document...
                                 </button>
@@ -2729,7 +2798,7 @@ export default function WordEditorPage() {
                                     <span className="text-[10px] text-slate-400 font-mono">Ctrl+Shift+S</span>
                                 </button>
                                 <button onClick={() => { handleSaveToOfficeMediaFiles(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 text-rose-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-rose-50'}`}>
-                                    <Save size={13} /> Save to Office Media Files
+                                    <Cloud size={13} /> Export to Office Media Files
                                 </button>
                                 <button onClick={() => { handleOpenMailMerge(); setActiveMenu(null); }} className={`w-full text-left px-3 py-1.5 flex items-center gap-2 text-emerald-500 font-semibold ${isDark ? 'hover:bg-slate-800' : 'hover:bg-emerald-50'}`}>
                                     <Users size={13} /> Batch Mail Merge (Roster)
@@ -4978,7 +5047,7 @@ export default function WordEditorPage() {
                 hasDocId={Boolean(docId)}
                 isAuthenticated={isAuthenticated}
                 downloadFormats={WORD_SAVE_AS_FORMATS}
-                onSaveCloudCopy={async ({ title: copyTitle, enableAutoSave }) => {
+                onSaveCloudCopy={async ({ title: copyTitle }) => {
                     const payload = buildWordPayload();
                     const res = await api.post('/office/documents', {
                         title: copyTitle,
@@ -4990,9 +5059,9 @@ export default function WordEditorPage() {
                         setDocId(saved.id);
                         setMediaDocId(null);
                         setTitle(saved.title || copyTitle);
-                        setAutoSaveEnabled(Boolean(enableAutoSave));
                         setIsDirty(false);
                         setSaveStatus('saved');
+                        setLastSavedTime(new Date());
                         if (typeof window !== 'undefined') {
                             const url = new URL(window.location.href);
                             url.searchParams.set('id', saved.id);
@@ -5018,29 +5087,6 @@ export default function WordEditorPage() {
                     handleExport(format || 'docx');
                 }}
                 onClose={() => setShowSaveAsModal(false)}
-            />
-
-            <OfficeAutoSavePromptModal
-                isOpen={showAutoSavePrompt}
-                isDark={isDark}
-                appType="word"
-                defaultTitle={title || 'Untitled Document'}
-                isAuthenticated={isAuthenticated}
-                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
-                    setShowAutoSavePrompt(false);
-                    setAutoSaveEnabled(true);
-                    await handleForceSaveWord({
-                        overrideTitle: nextTitle,
-                        saveToMediaFolder: destination === 'media',
-                        enableAutoSaveAfter: true
-                    });
-                }}
-                onKeepManualSave={() => {
-                    setShowAutoSavePrompt(false);
-                    setAutoSaveEnabled(false);
-                    toast('Manual Save mode active — use Ctrl+S to save');
-                }}
-                onClose={() => setShowAutoSavePrompt(false)}
             />
 
             <OfficeCommandPaletteModal

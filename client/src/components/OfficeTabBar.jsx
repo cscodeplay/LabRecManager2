@@ -80,7 +80,7 @@ export default function OfficeTabBar({
                                 {tab.title || theme.defaultName}
                             </span>
                             {tab.isDirty && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" title="Unsaved changes" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" title="Syncing changes / Saved locally" />
                             )}
                             {onCloseTab && (
                                 <button

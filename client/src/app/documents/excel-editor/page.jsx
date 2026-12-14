@@ -29,10 +29,18 @@ import OfficeOpenImportMenu from '@/components/OfficeOpenImportMenu';
 import OfficeAppWelcomeHub from '@/components/OfficeAppWelcomeHub';
 import OfficeShareModal from '@/components/OfficeShareModal';
 import OfficeSaveAsModal from '@/components/OfficeSaveAsModal';
-import OfficeAutoSavePromptModal, { AUTOSAVE_SKIP_PROMPT_KEY } from '@/components/OfficeAutoSavePromptModal';
 import OfficeCommandPaletteModal from '@/components/OfficeCommandPaletteModal';
 import OfficeHeaderFooterModal from '@/components/OfficeHeaderFooterModal';
 import OfficePrintPreviewDialog from '@/components/OfficePrintPreviewDialog';
+import {
+    saveOfflineDraft,
+    findPendingOfflineDraft,
+    clearOfflineDraft as clearIndexedOfflineDraft,
+    saveWorkspaceSnapshot,
+    loadWorkspaceSnapshot,
+    shouldRestoreOfflineDraft,
+    sanitizeCachedWorkbookTab
+} from '@/lib/officeOfflineStore';
 import OfficeVersionHistorySidebar, {
     OfficeVersionPreviewCanvas,
     useOfficeVersionHistory
@@ -160,7 +168,7 @@ function LabSheetsWorkspaceInner() {
                 if (savedRaw) {
                     const parsed = JSON.parse(savedRaw);
                     if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
-                        return parsed.tabs.map((t) => createWorkbookTabRecord(t));
+                        return parsed.tabs.map((t) => createWorkbookTabRecord(sanitizeCachedWorkbookTab(t)));
                     }
                 }
             } catch {}
@@ -206,26 +214,58 @@ function LabSheetsWorkspaceInner() {
     const canEdit = activeTab?.permission === 'edit';
     const canDownload = activeTab?.permission === 'edit' || activeTab?.permission === 'download';
 
-    // Persist tabs cleanly into sessionStorage + localStorage so navigating from Cloud preserves open tabs
+    // Persist tabs safely to IndexedDB (unlimited quota) + compact localStorage/sessionStorage fallback
+    const workspaceHydratedRef = useRef(false);
     useEffect(() => {
-        if (typeof window === 'undefined') return;
-        try {
+        if (typeof window === 'undefined' || workspaceHydratedRef.current) return;
+        workspaceHydratedRef.current = true;
+        const hasQueryTarget = Boolean(searchParams?.get('docId') || searchParams?.get('id') || searchParams?.get('shareToken') || searchParams?.get('fileUrl') || searchParams?.get('driveFileId'));
+        if (hasQueryTarget) return;
+        loadWorkspaceSnapshot(TAB_STORAGE_KEY).then((snap) => {
+            if (!snap || !Array.isArray(snap.tabs) || snap.tabs.length === 0) return;
+            setTabs((prev) => {
+                // Only hydrate from IndexedDB if current state is untouched starter (meaning localStorage was empty/truncated)
+                if (prev.length === 1 && prev[0]?.isPristineStarter && !prev[0]?.isDirty) {
+                    if (snap.activeTabId && snap.tabs.some((t) => t.id === snap.activeTabId)) {
+                        setActiveTabId(snap.activeTabId);
+                    }
+                    return snap.tabs.map((t) => createWorkbookTabRecord(sanitizeCachedWorkbookTab(t)));
+                }
+                return prev;
+            });
+        }).catch(() => {});
+    }, [searchParams]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const timer = setTimeout(() => {
             const serializable = tabs.slice(0, 12).map((t) => ({
                 ...t,
                 undoStack: [],
                 redoStack: []
             }));
-            const payload = JSON.stringify({
-                activeTabId,
-                tabs: serializable
-            });
-            sessionStorage.setItem(TAB_STORAGE_KEY, payload);
-            localStorage.setItem(TAB_STORAGE_KEY, payload);
-        } catch {}
+            const snap = { activeTabId, tabs: serializable };
+            saveWorkspaceSnapshot(TAB_STORAGE_KEY, snap).catch(() => {});
+            try {
+                const payload = JSON.stringify(snap);
+                if (payload.length < 3_500_000) {
+                    sessionStorage.setItem(TAB_STORAGE_KEY, payload);
+                    localStorage.setItem(TAB_STORAGE_KEY, payload);
+                }
+            } catch {}
+        }, 250);
+        return () => clearTimeout(timer);
     }, [tabs, activeTabId]);
+
+    const latestSheetsByTabRef = useRef(new Map());
 
     // Helper to update the currently active tab (or target tabId) immutably
     const updateTab = useCallback((updater, targetId = activeTabIdRef.current) => {
+        if (typeof updater === 'object' && updater?.sheets) {
+            latestSheetsByTabRef.current.set(targetId, updater.sheets);
+        } else {
+            latestSheetsByTabRef.current.delete(targetId);
+        }
         setTabs((prev) => prev.map((t) => {
             if (t.id !== targetId) return t;
             const patch = typeof updater === 'function' ? updater(t) : updater;
@@ -248,6 +288,12 @@ function LabSheetsWorkspaceInner() {
     const [formulaPointSheetNotice, setFormulaPointSheetNotice] = useState(null);
     const [formulaInput, setFormulaInput] = useState('');
     const [saving, setSaving] = useState(false);
+    const [lastSavedAt, setLastSavedAt] = useState(null);
+    const [offlineSavedLocal, setOfflineSavedLocal] = useState(false);
+    const savingRef = useRef(false);
+    const mediaSyncTimerRef = useRef(null);
+    const createDocInFlightRef = useRef(new Map());
+    const lastFailedSaveSigRef = useRef('');
 
     const [fillPreviewRange, setFillPreviewRange] = useState(null);
     const [fillPreviewMap, setFillPreviewMap] = useState({});
@@ -314,7 +360,6 @@ function LabSheetsWorkspaceInner() {
     const [validationTarget, setValidationTarget] = useState('A1');
     const [authRequiredPrompt, setAuthRequiredPrompt] = useState(false);
     const [showSaveAsModal, setShowSaveAsModal] = useState(false);
-    const [showAutoSavePrompt, setShowAutoSavePrompt] = useState(false);
     const [showCommandPalette, setShowCommandPalette] = useState(false);
     const [openRenameSignal, setOpenRenameSignal] = useState(0);
     const [ribbonMode, setRibbonMode] = useState(() => (
@@ -322,7 +367,6 @@ function LabSheetsWorkspaceInner() {
             ? 'classic'
             : 'simplified'
     ));
-    const autoSavePromptedTabsRef = useRef(new Set());
 
     // Find & Replace
     const [findQuery, setFindQuery] = useState('');
@@ -431,29 +475,41 @@ function LabSheetsWorkspaceInner() {
     // NON-DESTRUCTIVE MULTI-WORKBOOK OPENER & URL INITIALIZATION
     // =========================================================================
     const openWorkbookInTab = useCallback((recordInput, { replaceCurrentIfStarter = true } = {}) => {
+        const sanitized = sanitizeCachedWorkbookTab(recordInput);
         const nextRecord = createWorkbookTabRecord({
-            ...recordInput,
+            ...sanitized,
             isPristineStarter: false
         });
 
         setTabs((prev) => {
-            if (nextRecord.docId) {
-                const existing = prev.find((t) => t.docId === nextRecord.docId);
-                if (existing) {
-                    setActiveTabId(existing.id);
-                    return prev.map((t) => (
-                        t.id === existing.id
-                            ? {
-                                ...t,
-                                title: nextRecord.title,
-                                sheets: nextRecord.sheets,
-                                version: nextRecord.version,
-                                permission: nextRecord.permission,
-                                shareToken: nextRecord.shareToken || t.shareToken
-                            }
-                            : t
-                    ));
-                }
+            const matchExisting = prev.find((t) =>
+                (nextRecord.docId && t.docId === nextRecord.docId) ||
+                (nextRecord.mediaDocId && t.mediaDocId === nextRecord.mediaDocId)
+            );
+            if (matchExisting) {
+                setActiveTabId(matchExisting.id);
+                return prev.map((t) => (
+                    t.id === matchExisting.id
+                        ? {
+                            ...t,
+                            docId: nextRecord.docId || t.docId,
+                            mediaDocId: nextRecord.mediaDocId || t.mediaDocId,
+                            title: nextRecord.title,
+                            sheets: nextRecord.sheets,
+                            activeSheetIndex: nextRecord.activeSheetIndex ?? t.activeSheetIndex,
+                            condRules: nextRecord.condRules ?? t.condRules,
+                            namedRanges: nextRecord.namedRanges ?? t.namedRanges,
+                            freezeRows: nextRecord.freezeRows ?? t.freezeRows,
+                            freezeCols: nextRecord.freezeCols ?? t.freezeCols,
+                            headerFooter: nextRecord.headerFooter ?? t.headerFooter,
+                            printSettings: nextRecord.printSettings ?? t.printSettings,
+                            version: nextRecord.version,
+                            permission: nextRecord.permission,
+                            shareToken: nextRecord.shareToken || t.shareToken,
+                            isDirty: Boolean(nextRecord.isDirty)
+                        }
+                        : t
+                ));
             }
 
             const curActive = prev.find((t) => t.id === activeTabIdRef.current);
@@ -473,14 +529,44 @@ function LabSheetsWorkspaceInner() {
         liveEditRef.current.isEditing = false;
     }, []);
 
-    // Load document from URL query params (?docId, ?id, ?shareToken, ?fileUrl)
+    // Helper: Resolve activeSheet whether backend stored index number or sheet name string
+    const resolveLoadedActiveSheetIndex = useCallback((content, loadedSheets) => {
+        if (typeof content?.activeSheet === 'number' && content.activeSheet >= 0 && content.activeSheet < loadedSheets.length) {
+            return content.activeSheet;
+        }
+        if (typeof content?.activeSheet === 'string') {
+            const idx = loadedSheets.findIndex((s) => s.name === content.activeSheet);
+            if (idx >= 0) return idx;
+        }
+        return 0;
+    }, []);
+
+    // Helper: Merge IndexedDB offline draft if user edited offline and later reloaded
+    const mergePendingOfflineDraftIfNewer = useCallback(async ({ docId, mediaDocId, updatedAt, content, title }) => {
+        try {
+            const pending = await findPendingOfflineDraft('excel', { docId, mediaDocId });
+            const serverMs = updatedAt ? new Date(updatedAt).getTime() : 0;
+            if (shouldRestoreOfflineDraft(pending, serverMs) && Array.isArray(pending.content?.sheets)) {
+                toast('Restored unsynced offline changes — syncing...', { icon: '🔄' });
+                return {
+                    title: pending.title || title,
+                    content: pending.content,
+                    isDirty: true
+                };
+            }
+        } catch {}
+        return { title, content, isDirty: false };
+    }, []);
+
+    // Load document from URL query params (?docId, ?id, ?shareToken, ?driveFileId, ?fileUrl)
     const loadedQueryRef = useRef('');
     useEffect(() => {
         const qDocId = searchParams?.get('docId') || searchParams?.get('id');
         const qShare = searchParams?.get('shareToken');
         const qFileUrl = searchParams?.get('fileUrl');
+        const qDriveId = searchParams?.get('driveFileId');
         const qTitle = searchParams?.get('title');
-        const sig = `${qDocId || ''}|${qShare || ''}|${qFileUrl || ''}`;
+        const sig = `${qDocId || ''}|${qShare || ''}|${qDriveId || ''}|${qFileUrl || ''}`;
         if (!sig.replace(/\|/g, '') || loadedQueryRef.current === sig) return;
         loadedQueryRef.current = sig;
 
@@ -505,13 +591,15 @@ function LabSheetsWorkspaceInner() {
                     const content = typeof d.current_content === 'string'
                         ? JSON.parse(d.current_content || '{}')
                         : (d.current_content || {});
+                    const loadedSheets = Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }];
                     openWorkbookInTab({
                         docId: d.id,
                         shareToken: qShare,
                         permission: d.permission || 'view',
                         version: Number(d.version) || 1,
                         title: d.title || 'Shared Workbook',
-                        sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
+                        sheets: loadedSheets,
+                        activeSheetIndex: resolveLoadedActiveSheetIndex(content, loadedSheets),
                         condRules: content.condRules || [],
                         namedRanges: content.namedRanges || {},
                         freezeRows: Number(content.freezeRows ?? (content.freezeHeader ? 1 : 0)),
@@ -519,6 +607,31 @@ function LabSheetsWorkspaceInner() {
                         headerFooter: content.headerFooter || null,
                         printSettings: content.printSettings || createDefaultPrintSettings('excel')
                     });
+                    return;
+                }
+
+                if (qDriveId) {
+                    const res = await api.get(`/office/documents/drive/${encodeURIComponent(qDriveId)}`);
+                    if (res?.data?.success && res.data.data) {
+                        const d = res.data.data;
+                        const content = d.current_content || d.content || {};
+                        const loadedSheets = Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }];
+                        openWorkbookInTab({
+                            docId: d.id || null,
+                            isDriveFile: true,
+                            version: Number(d.version) || 1,
+                            permission: 'edit',
+                            title: d.title || qTitle || 'Drive Workbook',
+                            sheets: loadedSheets,
+                            activeSheetIndex: resolveLoadedActiveSheetIndex(content, loadedSheets),
+                            condRules: content.condRules || [],
+                            namedRanges: content.namedRanges || {},
+                            freezeRows: Number(content.freezeRows ?? (content.freezeHeader ? 1 : 0)),
+                            freezeCols: Number(content.freezeCols ?? (content.freezeCol ? 1 : 0)),
+                            headerFooter: content.headerFooter || null,
+                            printSettings: content.printSettings || createDefaultPrintSettings('excel')
+                        }, { replaceCurrentIfStarter: true });
+                    }
                     return;
                 }
 
@@ -535,23 +648,60 @@ function LabSheetsWorkspaceInner() {
                     if (res?.data?.success && res.data.data) {
                         const d = res.data.data;
                         const rawContent = d.current_content ?? d.content ?? d;
-                        const content = typeof rawContent === 'string'
+                        const parsedContent = typeof rawContent === 'string'
                             ? JSON.parse(rawContent || '{}')
                             : (rawContent || {});
+                        // Never assign a CloudVault Document.id into docId when officeDocId is null
+                        const resolvedOfficeDocId = d.officeDocId !== undefined ? d.officeDocId : (d.current_content ? d.id : null);
+                        const resolvedMediaDocId = d.mediaDocId || d.metadata?.documentId || (!resolvedOfficeDocId ? qDocId : null);
+                        const merged = await mergePendingOfflineDraftIfNewer({
+                            docId: resolvedOfficeDocId,
+                            mediaDocId: resolvedMediaDocId,
+                            updatedAt: d.updated_at,
+                            content: parsedContent,
+                            title: d.title || qTitle || 'Workbook'
+                        });
+                        const content = merged.content || parsedContent;
+                        const loadedSheets = Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }];
                         openWorkbookInTab({
-                            docId: d.officeDocId || d.id || qDocId,
-                            mediaDocId: d.mediaDocId || d.metadata?.documentId || null,
-                            title: d.title || qTitle || 'Workbook',
+                            docId: resolvedOfficeDocId || null,
+                            mediaDocId: resolvedMediaDocId,
+                            title: merged.title || d.title || qTitle || 'Workbook',
                             version: Number(d.version) || 1,
                             permission: d.permission || 'edit',
-                            sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
+                            sheets: loadedSheets,
+                            activeSheetIndex: resolveLoadedActiveSheetIndex(content, loadedSheets),
                             condRules: content.condRules || [],
                             namedRanges: content.namedRanges || {},
                             freezeRows: Number(content.freezeRows ?? (content.freezeHeader ? 1 : 0)),
                             freezeCols: Number(content.freezeCols ?? (content.freezeCol ? 1 : 0)),
                             headerFooter: content.headerFooter || null,
-                            printSettings: content.printSettings || createDefaultPrintSettings('excel')
+                            printSettings: content.printSettings || createDefaultPrintSettings('excel'),
+                            isDirty: merged.isDirty
                         }, { replaceCurrentIfStarter: true });
+                        return;
+                    }
+
+                    // Offline fallback: if API failed because we're offline, recover from IndexedDB!
+                    const offlinePending = await findPendingOfflineDraft('excel', { docId: qDocId, mediaDocId: qDocId });
+                    if (offlinePending?.content?.sheets) {
+                        const loadedSheets = offlinePending.content.sheets;
+                        openWorkbookInTab({
+                            docId: offlinePending.docId || null,
+                            mediaDocId: offlinePending.mediaDocId || qDocId,
+                            title: offlinePending.title || qTitle || 'Offline Workbook',
+                            sheets: loadedSheets,
+                            activeSheetIndex: resolveLoadedActiveSheetIndex(offlinePending.content, loadedSheets),
+                            condRules: offlinePending.content.condRules || [],
+                            namedRanges: offlinePending.content.namedRanges || {},
+                            freezeRows: Number(offlinePending.content.freezeRows ?? 0),
+                            freezeCols: Number(offlinePending.content.freezeCols ?? 0),
+                            headerFooter: offlinePending.content.headerFooter || null,
+                            printSettings: offlinePending.content.printSettings || createDefaultPrintSettings('excel'),
+                            isDirty: true
+                        }, { replaceCurrentIfStarter: true });
+                        setOfflineSavedLocal(true);
+                        toast('Opened offline cached workbook — changes will sync when online');
                     }
                     return;
                 }
@@ -573,7 +723,7 @@ function LabSheetsWorkspaceInner() {
         };
 
         hydrateFromQuery();
-    }, [searchParams, accessToken, openWorkbookInTab]);
+    }, [searchParams, accessToken, openWorkbookInTab, mergePendingOfflineDraftIfNewer, resolveLoadedActiveSheetIndex]);
 
     // Fetch live school profile context (school name, logo crest) for Headers, Footers & Page Layout
     useEffect(() => {
@@ -672,6 +822,48 @@ function LabSheetsWorkspaceInner() {
         }
     }, [updateTab]);
 
+    const scheduleMediaBinarySync = useCallback((tabSnapshot, titleOverride = null, contentOverride = null) => {
+        if (!tabSnapshot?.mediaDocId || !isAuthenticated || !navigator.onLine) return;
+        if (mediaSyncTimerRef.current) clearTimeout(mediaSyncTimerRef.current);
+        mediaSyncTimerRef.current = setTimeout(async () => {
+            const latest = tabsRef.current.find((t) => t.id === tabSnapshot.id) || tabSnapshot;
+            if (!latest?.mediaDocId || !latest?.docId) return;
+            const sh = latestSheetsByTabRef.current.get(latest.id) || latest.sheets;
+            const fRows = Number(sh[latest.activeSheetIndex || 0]?.freezeRows ?? latest.freezeRows ?? 0);
+            const fCols = Number(sh[latest.activeSheetIndex || 0]?.freezeCols ?? latest.freezeCols ?? 0);
+            const payloadContent = contentOverride || {
+                sheets: sh,
+                activeSheet: latest.activeSheetIndex || 0,
+                freezeHeader: fRows > 0,
+                freezeCol: fCols > 0,
+                freezeRows: fRows,
+                freezeCols: fCols,
+                condRules: latest.condRules || [],
+                namedRanges: latest.namedRanges || {},
+                headerFooter: latest.headerFooter,
+                printSettings: latest.printSettings
+            };
+            try {
+                await api.post('/office/documents/save-to-media-files', {
+                    officeDocId: latest.docId,
+                    documentId: latest.mediaDocId,
+                    docType: 'excel',
+                    format: 'xlsx',
+                    title: String(titleOverride || latest.title || 'Untitled Spreadsheet').trim(),
+                    content: payloadContent
+                });
+            } catch (err) {
+                console.warn('[LabSheets] Background CloudVault .xlsx sync warning:', err?.response?.data?.message || err?.message);
+            }
+        }, 3500);
+    }, [isAuthenticated]);
+
+    useEffect(() => {
+        return () => {
+            if (mediaSyncTimerRef.current) clearTimeout(mediaSyncTimerRef.current);
+        };
+    }, []);
+
     const collab = useSpreadsheetCollab({
         docId: activeTab?.docId || null,
         shareToken: activeTab?.shareToken || null,
@@ -680,8 +872,25 @@ function LabSheetsWorkspaceInner() {
         activeSheetName: activeSheet?.name || 'Sheet1',
         selectedCell,
         title: activeTab?.title || 'Untitled Spreadsheet',
+        onDocIdResolved: ({ oldDocId, docId: resolvedId, mediaDocId: resolvedMediaId, version: nextVer }) => {
+            setTabs((prev) => prev.map((t) => (
+                t.docId === oldDocId || (resolvedMediaId && t.mediaDocId === resolvedMediaId)
+                    ? { ...t, docId: resolvedId, mediaDocId: resolvedMediaId || t.mediaDocId, version: nextVer }
+                    : t
+            )));
+        },
         onVersionUpdate: (nextVer, targetDocId) => {
+            setLastSavedAt(new Date());
+            setOfflineSavedLocal(false);
+            lastFailedSaveSigRef.current = '';
+            const matchedTab = tabsRef.current.find((t) => t.docId === targetDocId || (t.mediaDocId && t.docId === targetDocId));
             setTabs((prev) => prev.map((t) => (t.docId === targetDocId ? { ...t, version: nextVer, isDirty: false } : t)));
+            if (matchedTab) {
+                clearIndexedOfflineDraft('excel', targetDocId || matchedTab.id).catch(() => {});
+                if (matchedTab.mediaDocId) {
+                    scheduleMediaBinarySync({ ...matchedTab, docId: targetDocId });
+                }
+            }
         },
         onRemoteOps: applyRemoteOpsToTab,
         onRemoteSync: applyRemoteFullSync,
@@ -763,6 +972,9 @@ function LabSheetsWorkspaceInner() {
             ? [...(tab.undoStack || []).slice(-39), undoSnapshot]
             : tab.undoStack;
 
+        latestSheetsByTabRef.current.set(tab.id, nextSheets);
+        lastFailedSaveSigRef.current = '';
+
         updateTab({
             sheets: nextSheets,
             undoStack: nextUndoStack,
@@ -777,6 +989,7 @@ function LabSheetsWorkspaceInner() {
                 .map(([sheetName, updates]) => ({ type: 'cell_batch', sheetName, updates }));
             if (ops.length > 0) collab.queueOps(tab.docId, ops);
         }
+        return nextSheets;
     }, [activeSheetIndex, collab, updateTab]);
 
     // Synchronous commit for any active cell edit (CRITICAL click-away fix!)
@@ -2200,131 +2413,170 @@ function LabSheetsWorkspaceInner() {
     const saveActiveWorkbook = useCallback(async ({
         silent = false,
         titleOverride = null,
-        saveToMediaFolder = true,
-        enableAutoSave = null
+        saveToMediaFolder = false,
+        targetTabId = null
     } = {}) => {
         commitPendingEditIfAny();
-        const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+        const tab = tabsRef.current.find((t) => t.id === (targetTabId || activeTabIdRef.current));
         if (!tab || tab.permission !== 'edit') return null;
 
-        const effectiveTitle = String(titleOverride || tab.title || 'Untitled Spreadsheet').trim();
+        // If a create-doc POST is already running for this tab, await it so parallel triggers never duplicate docs
+        const inflightCreate = createDocInFlightRef.current.get(tab.id);
+        if (inflightCreate && !tab.docId) {
+            try { await inflightCreate; } catch {}
+        }
+
+        const freshTab = tabsRef.current.find((t) => t.id === tab.id) || tab;
+        const freshSheets = latestSheetsByTabRef.current.get(freshTab.id) || freshTab.sheets;
+        const effectiveTitle = String(titleOverride || freshTab.title || 'Untitled Spreadsheet').trim();
+        const sheetIdx = Math.min(freshTab.activeSheetIndex || 0, Math.max(0, freshSheets.length - 1));
+        const fRows = Number(freshSheets[sheetIdx]?.freezeRows ?? freshTab.freezeRows ?? freezeRows ?? 0);
+        const fCols = Number(freshSheets[sheetIdx]?.freezeCols ?? freshTab.freezeCols ?? freezeCols ?? 0);
+        const contentPayload = {
+            sheets: freshSheets,
+            activeSheet: sheetIdx,
+            freezeHeader: fRows > 0,
+            freezeCol: fCols > 0,
+            freezeRows: fRows,
+            freezeCols: fCols,
+            condRules: freshTab.condRules || [],
+            namedRanges: freshTab.namedRanges || {},
+            headerFooter: freshTab.headerFooter,
+            printSettings: freshTab.printSettings
+        };
+        const draftKey = freshTab.docId || freshTab.mediaDocId || freshTab.id;
+
+        // Always persist locally in IndexedDB first so offline / connectivity drops never lose data
+        await saveOfflineDraft('excel', draftKey, {
+            docId: freshTab.docId || null,
+            mediaDocId: freshTab.mediaDocId || null,
+            title: effectiveTitle,
+            content: contentPayload,
+            pendingSync: true,
+            updatedAt: Date.now()
+        });
+        setOfflineSavedLocal(true);
+
+        if ((typeof navigator !== 'undefined' && !navigator.onLine) || (!isAuthenticated && !freshTab.shareToken)) {
+            collab.setSyncStatus('offline-draft');
+            if (!silent) {
+                toast.success('Saved locally on this device — will sync to Cloud when online');
+            }
+            return freshTab.docId || null;
+        }
+
+        savingRef.current = true;
         setSaving(true);
         try {
-            if (tab.docId) {
-                const flushed = await collab.flushPendingOpsNow();
-                if (flushed && !titleOverride && !saveToMediaFolder) {
-                    updateTab({
-                        isDirty: false,
-                        ...(enableAutoSave !== null ? { autoSaveEnabled: Boolean(enableAutoSave) } : {})
-                    }, tab.id);
-                    if (!silent) toast.success('Saved!');
-                    return tab.docId;
-                }
-            }
-
             const payload = {
                 title: effectiveTitle,
                 docType: 'excel',
-                mediaDocId: tab.mediaDocId || undefined,
-                content: {
-                    sheets: tab.sheets,
-                    activeSheet: tab.activeSheetIndex,
-                    freezeHeader: freezeRows > 0,
-                    freezeCol: freezeCols > 0,
-                    freezeRows,
-                    freezeCols,
-                    condRules: tab.condRules || [],
-                    namedRanges: tab.namedRanges || {},
-                    headerFooter: tab.headerFooter,
-                    printSettings: tab.printSettings
-                }
+                mediaDocId: freshTab.mediaDocId || undefined,
+                content: contentPayload
             };
 
-            const res = tab.docId
-                ? await api.put(`/office/documents/${tab.docId}`, payload, { headers: collab.getCollabHeaders() })
-                : await api.post('/office/documents', payload);
+            let savePromise;
+            if (freshTab.docId) {
+                savePromise = api.put(`/office/documents/${freshTab.docId}`, payload, { headers: collab.getCollabHeaders() });
+            } else {
+                savePromise = api.post('/office/documents', payload);
+                createDocInFlightRef.current.set(freshTab.id, savePromise);
+            }
+
+            const res = await savePromise;
 
             if (res.data?.success && res.data.data) {
                 const saved = res.data.data;
-                let linkedMediaId = saved.media_doc_id || tab.mediaDocId || null;
-                if (saveToMediaFolder && (!linkedMediaId || !silent)) {
+                const resolvedId = saved.id || freshTab.docId;
+                let linkedMediaId = saved.mediaDocId || saved.metadata?.documentId || freshTab.mediaDocId || null;
+
+                // Always keep linked CloudVault .xlsx synced (immediately on explicit export, or on idle debounce for auto-sync)
+                if (saveToMediaFolder) {
                     try {
                         const mRes = await api.post('/office/documents/save-to-media-files', {
-                            officeDocId: saved.id,
+                            officeDocId: resolvedId,
                             documentId: linkedMediaId || undefined,
                             docType: 'excel',
+                            format: 'xlsx',
                             title: effectiveTitle,
-                            content: payload.content
+                            content: contentPayload
                         });
                         linkedMediaId = mRes.data?.data?.mediaDocId || mRes.data?.data?.id || linkedMediaId;
                     } catch (cloudErr) {
                         console.warn('Cloud Media folder sync warning:', cloudErr?.response?.data?.message || cloudErr?.message);
                     }
+                } else if (linkedMediaId) {
+                    scheduleMediaBinarySync({
+                        ...freshTab,
+                        docId: resolvedId,
+                        mediaDocId: linkedMediaId,
+                        title: effectiveTitle
+                    }, effectiveTitle, contentPayload);
                 }
+
+                lastFailedSaveSigRef.current = '';
+                setLastSavedAt(new Date());
+                setOfflineSavedLocal(false);
                 updateTab({
-                    docId: saved.id,
+                    docId: resolvedId,
                     title: effectiveTitle,
                     mediaDocId: linkedMediaId,
-                    version: Number(saved.version) || tab.version + 1,
+                    version: Number(saved.version) || (freshTab.version + 1),
                     isDirty: false,
                     isPristineStarter: false,
-                    autoSaveEnabled: enableAutoSave !== null ? Boolean(enableAutoSave) : true
-                }, tab.id);
-                collab.clearOfflineDraft(saved.id);
-                if (!silent) toast.success('Workbook saved to Cloud!');
-                return saved.id;
+                    autoSaveEnabled: true
+                }, freshTab.id);
+
+                if (collab.syncStatus !== 'saved') collab.setSyncStatus('saved');
+                await Promise.all([
+                    clearIndexedOfflineDraft('excel', draftKey),
+                    resolvedId && resolvedId !== draftKey ? clearIndexedOfflineDraft('excel', resolvedId) : Promise.resolve(),
+                    collab.clearOfflineDraft(resolvedId)
+                ]).catch(() => {});
+
+                if (!silent) toast.success('All changes synced to Cloud!');
+                return resolvedId;
             }
         } catch (err) {
-            if (!silent) toast.error(err.response?.data?.message || 'Save failed');
+            const status = err.response?.status;
+            const offline = (typeof navigator !== 'undefined' && !navigator.onLine) || !err.response;
+            lastFailedSaveSigRef.current = `${freshTab.id}:${freshTab.version}:${effectiveTitle}:${JSON.stringify(freshSheets)?.length || 0}`;
+            if (offline) {
+                collab.setSyncStatus('offline-draft');
+                if (!silent) toast('Offline — changes saved safely on this device', { icon: '💾' });
+            } else {
+                collab.setSyncStatus('error');
+                if (!silent) toast.error(err.response?.data?.message || `Sync failed (${status || 'error'})`);
+            }
         } finally {
+            createDocInFlightRef.current.delete(freshTab.id);
+            savingRef.current = false;
             setSaving(false);
         }
         return null;
-    }, [commitPendingEditIfAny, collab, freezeRows, freezeCols, updateTab]);
+    }, [commitPendingEditIfAny, collab, freezeRows, freezeCols, isAuthenticated, scheduleMediaBinarySync, updateTab]);
 
     const handleCommitRename = useCallback(async (nextTitle) => {
         const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
         if (!tab || tab.permission !== 'edit') return;
         const cleanTitle = String(nextTitle || '').trim() || 'Untitled Spreadsheet';
         const changed = cleanTitle !== tab.title;
-        updateTab({ title: cleanTitle, ...(tab.docId ? {} : { isDirty: true }) }, tab.id);
-        if (!tab.docId || !isAuthenticated) return;
+        updateTab({ title: cleanTitle, ...(tab.docId ? {} : { isDirty: true, isPristineStarter: false }) }, tab.id);
+        if (!tab.docId || (!isAuthenticated && !tab.shareToken)) return;
         try {
-            await api.put(`/office/documents/${tab.docId}`, {
+            const res = await api.put(`/office/documents/${tab.docId}`, {
                 title: cleanTitle,
                 mediaDocId: tab.mediaDocId || undefined
             }, { headers: collab.getCollabHeaders() });
+            if (res.data?.data?.id && res.data.data.id !== tab.docId) {
+                updateTab({ docId: res.data.data.id }, tab.id);
+            }
+            setLastSavedAt(new Date());
             if (changed) toast.success(`Renamed to "${cleanTitle}"`);
         } catch (err) {
             toast.error(err.response?.data?.message || 'Failed to rename cloud workbook');
         }
     }, [collab, isAuthenticated, updateTab]);
-
-    const handleToggleAutoSave = useCallback((nextEnabled) => {
-        const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
-        if (!tab || tab.permission !== 'edit') return;
-        if (!nextEnabled) {
-            updateTab({ autoSaveEnabled: false }, tab.id);
-            toast('AutoSave turned off — press Ctrl+S to save manually');
-            return;
-        }
-        if (!isAuthenticated) {
-            toast.error('Sign in to enable Cloud AutoSave');
-            return;
-        }
-        if (tab.docId) {
-            updateTab({ autoSaveEnabled: true }, tab.id);
-            if (tab.isDirty) saveActiveWorkbook({ silent: true, enableAutoSave: true });
-            toast.success('AutoSave enabled');
-            return;
-        }
-        const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-        if (skipPrompt) {
-            saveActiveWorkbook({ enableAutoSave: true });
-        } else {
-            setShowAutoSavePrompt(true);
-        }
-    }, [isAuthenticated, saveActiveWorkbook, updateTab]);
 
     const handleToggleRibbonMode = useCallback(() => {
         setRibbonMode((prev) => {
@@ -2336,68 +2588,153 @@ function LabSheetsWorkspaceInner() {
         });
     }, []);
 
-    // Debounced AutoSave when AutoSave is ON + dirty tab
+    // Instant local IndexedDB draft backup on edit + clean online Cloud sync (zero AutoSave toggles, zero flicker loops)
     useEffect(() => {
-        if (!activeTab?.autoSaveEnabled || !activeTab?.isDirty || !canEdit || !isAuthenticated || !collab.isOnline || saving) {
+        if (!activeTab?.isDirty || activeTab?.isPristineStarter || !canEdit) {
             return undefined;
         }
-        if (!activeTab?.docId) {
-            if (activeTab.isPristineStarter) return undefined;
-            const skipPrompt = typeof window !== 'undefined' && localStorage.getItem(AUTOSAVE_SKIP_PROMPT_KEY) === '1';
-            if (!skipPrompt && !autoSavePromptedTabsRef.current.has(activeTab.id)) {
-                autoSavePromptedTabsRef.current.add(activeTab.id);
-                setShowAutoSavePrompt(true);
-                return undefined;
-            }
-            if (!skipPrompt) return undefined;
+        const draftKey = activeTab.docId || activeTab.mediaDocId || activeTab.id;
+        const sheetsLen = Array.isArray(activeTab.sheets) ? activeTab.sheets.length : 1;
+        const cellEstimate = activeTab.sheets?.reduce((sum, s) => sum + Object.keys(s?.cells || {}).length, 0) || 0;
+        const editSig = `${activeTab.id}:${activeTab.version}:${activeTab.title}:${sheetsLen}:${cellEstimate}:${collab.isOnline}`;
+
+        const localTimer = setTimeout(() => {
+            const fRows = Number(activeSheet?.freezeRows ?? activeTab.freezeRows ?? 0);
+            const fCols = Number(activeSheet?.freezeCols ?? activeTab.freezeCols ?? 0);
+            saveOfflineDraft('excel', draftKey, {
+                docId: activeTab.docId || null,
+                mediaDocId: activeTab.mediaDocId || null,
+                title: activeTab.title || 'Untitled Spreadsheet',
+                content: {
+                    sheets: activeTab.sheets,
+                    activeSheet: activeTab.activeSheetIndex || 0,
+                    freezeHeader: fRows > 0,
+                    freezeCol: fCols > 0,
+                    freezeRows: fRows,
+                    freezeCols: fCols,
+                    condRules: activeTab.condRules || [],
+                    namedRanges: activeTab.namedRanges || {},
+                    headerFooter: activeTab.headerFooter,
+                    printSettings: activeTab.printSettings
+                },
+                pendingSync: true,
+                updatedAt: Date.now()
+            }).then(() => setOfflineSavedLocal(true)).catch(() => {});
+        }, 220);
+
+        if ((!isAuthenticated && !activeTab.shareToken) || !collab.isOnline) {
+            return () => clearTimeout(localTimer);
         }
-        const timer = setTimeout(() => {
-            saveActiveWorkbook({ silent: true, enableAutoSave: true });
-        }, 1800);
-        return () => clearTimeout(timer);
+
+        // Prevent infinite retry flicker if this exact snapshot already failed while online
+        if (lastFailedSaveSigRef.current === editSig) {
+            return () => clearTimeout(localTimer);
+        }
+
+        const cloudTimer = setTimeout(() => {
+            if (savingRef.current) return;
+            // For existing synced tabs, collab.queueOps handles fast cell deltas unless metadata/sheet-level changes need full PUT
+            saveActiveWorkbook({ silent: true, targetTabId: activeTab.id });
+        }, activeTab.docId ? 1600 : 1100);
+
+        return () => {
+            clearTimeout(localTimer);
+            clearTimeout(cloudTimer);
+        };
     }, [
-        activeTab?.id, activeTab?.autoSaveEnabled, activeTab?.isDirty, activeTab?.docId,
-        activeTab?.isPristineStarter, canEdit, isAuthenticated, collab.isOnline, saving, saveActiveWorkbook
+        activeTab, activeSheet, canEdit, isAuthenticated, collab.isOnline, saveActiveWorkbook
     ]);
 
-    // Warn before unloading tab when manual unsaved edits exist
+    // When browser comes back online, clear any prior error gate and sync dirty tabs automatically
+    const prevOnlineRef = useRef(collab.isOnline);
     useEffect(() => {
+        if (!prevOnlineRef.current && collab.isOnline) {
+            lastFailedSaveSigRef.current = '';
+            const cur = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+            if (cur?.isDirty && !cur?.isPristineStarter && canEdit && (isAuthenticated || cur.shareToken)) {
+                saveActiveWorkbook({ silent: true, targetTabId: cur.id });
+            }
+        }
+        prevOnlineRef.current = collab.isOnline;
+    }, [collab.isOnline, canEdit, isAuthenticated, saveActiveWorkbook]);
+
+    // Warn before unloading ONLY while an active network save is still in flight; flush offline drafts on visibility hide
+    useEffect(() => {
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') {
+                const cur = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+                if (cur?.isDirty && !cur?.isPristineStarter && cur.permission === 'edit') {
+                    const draftKey = cur.docId || cur.mediaDocId || cur.id;
+                    saveOfflineDraft('excel', draftKey, {
+                        docId: cur.docId || null,
+                        mediaDocId: cur.mediaDocId || null,
+                        title: cur.title || 'Untitled Spreadsheet',
+                        content: {
+                            sheets: latestSheetsByTabRef.current.get(cur.id) || cur.sheets,
+                            activeSheet: cur.activeSheetIndex || 0,
+                            condRules: cur.condRules || [],
+                            namedRanges: cur.namedRanges || {},
+                            headerFooter: cur.headerFooter,
+                            printSettings: cur.printSettings
+                        },
+                        pendingSync: true,
+                        updatedAt: Date.now()
+                    }).catch(() => {});
+                    if (cur.docId && navigator.onLine) {
+                        collab.flushPendingOpsNow().catch(() => {});
+                    }
+                }
+            }
+        };
         const handleBeforeUnload = (e) => {
-            const hasManualUnsaved = tabsRef.current.some(
-                (t) => t.isDirty && !t.isPristineStarter && (!t.autoSaveEnabled || !t.docId)
-            );
-            if (hasManualUnsaved) {
+            if (savingRef.current) {
                 e.preventDefault();
                 e.returnValue = '';
             }
         };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('beforeunload', handleBeforeUnload);
-        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-    }, []);
+        return () => {
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('beforeunload', handleBeforeUnload);
+        };
+    }, [collab]);
 
     const handleEnsureSavedForShare = useCallback(async ({ saveToMedia = false } = {}) => {
         const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
         let docId = tab?.docId || null;
         if (!docId || tab?.isDirty) {
-            const savedId = await saveActiveWorkbook();
+            const savedId = await saveActiveWorkbook({ silent: true, saveToMediaFolder: saveToMedia });
             if (savedId) docId = savedId;
         }
         if (!docId) return { docId: null, mediaDocId: null };
 
-        let mediaDocId = tab?.mediaDocId || null;
+        const freshTab = tabsRef.current.find((t) => t.id === tab?.id) || tab;
+        let mediaDocId = freshTab?.mediaDocId || null;
         if (saveToMedia && !mediaDocId) {
             try {
-                const mediaRes = await api.post('/office/documents/save-to-media-files', { docId });
+                const mediaRes = await api.post('/office/documents/save-to-media-files', {
+                    officeDocId: docId,
+                    docType: 'excel',
+                    format: 'xlsx',
+                    title: freshTab?.title || 'Untitled Spreadsheet',
+                    content: {
+                        sheets: freshTab?.sheets || sheets,
+                        activeSheet: freshTab?.activeSheetIndex || 0,
+                        freezeRows,
+                        freezeCols
+                    }
+                });
                 mediaDocId = mediaRes.data?.data?.mediaDocId || mediaRes.data?.data?.mediaDoc?.id || null;
                 if (mediaDocId) {
-                    updateTab({ mediaDocId }, tab?.id || activeTabIdRef.current);
+                    updateTab({ mediaDocId }, freshTab?.id || activeTabIdRef.current);
                 }
             } catch {
                 // Non-fatal: share link still works via office document ID
             }
         }
         return { docId, mediaDocId };
-    }, [saveActiveWorkbook, updateTab]);
+    }, [saveActiveWorkbook, updateTab, sheets, freezeRows, freezeCols]);
 
     const handleMakeCopy = useCallback(() => {
         commitPendingEditIfAny();
@@ -2455,28 +2792,43 @@ function LabSheetsWorkspaceInner() {
             if (res?.data?.success && res.data.data) {
                 const d = res.data.data;
                 const rawContent = d.current_content ?? d.content ?? d;
-                const content = typeof rawContent === 'string'
+                const parsedContent = typeof rawContent === 'string'
                     ? JSON.parse(rawContent || '{}')
                     : (rawContent || {});
+                // Never fall back to fileItem.id (CloudVault Document.id) when officeDocId is null
+                const resolvedOfficeDocId = d.officeDocId !== undefined ? d.officeDocId : (d.current_content ? d.id : null);
+                const resolvedMediaDocId = d.mediaDocId || d.metadata?.documentId || (!resolvedOfficeDocId ? fileItem.id : null);
+                const merged = await mergePendingOfflineDraftIfNewer({
+                    docId: resolvedOfficeDocId,
+                    mediaDocId: resolvedMediaDocId,
+                    updatedAt: d.updated_at,
+                    content: parsedContent,
+                    title: d.title || fileItem.name || 'Workbook'
+                });
+                const content = merged.content || parsedContent;
+                const loadedSheets = Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }];
                 openWorkbookInTab({
-                    docId: d.officeDocId || d.id || fileItem.id,
-                    mediaDocId: d.mediaDocId || d.metadata?.documentId || null,
-                    title: d.title || fileItem.name || 'Workbook',
+                    docId: resolvedOfficeDocId || null,
+                    mediaDocId: resolvedMediaDocId,
+                    title: merged.title || d.title || fileItem.name || 'Workbook',
                     version: Number(d.version) || 1,
                     permission: d.permission || 'edit',
-                    sheets: Array.isArray(content.sheets) && content.sheets.length ? content.sheets : [{ name: 'Sheet1', cells: {} }],
+                    sheets: loadedSheets,
+                    activeSheetIndex: resolveLoadedActiveSheetIndex(content, loadedSheets),
                     condRules: content.condRules || [],
                     namedRanges: content.namedRanges || {},
                     freezeRows: Number(content.freezeRows ?? (content.freezeHeader ? 1 : 0)),
                     freezeCols: Number(content.freezeCols ?? (content.freezeCol ? 1 : 0)),
-                    headerFooter: content.headerFooter || null
+                    headerFooter: content.headerFooter || null,
+                    printSettings: content.printSettings || createDefaultPrintSettings('excel'),
+                    isDirty: merged.isDirty
                 }, { replaceCurrentIfStarter: true });
                 toast.success(`Opened "${d.title || fileItem.name}"`);
             }
         } catch {
             toast.error('Failed to open cloud workbook');
         }
-    }, [commitPendingEditIfAny, openWorkbookInTab]);
+    }, [commitPendingEditIfAny, openWorkbookInTab, mergePendingOfflineDraftIfNewer, resolveLoadedActiveSheetIndex]);
 
     const handleExportXlsx = useCallback(async () => {
         if (!canDownload) {
@@ -4291,7 +4643,7 @@ function LabSheetsWorkspaceInner() {
     }, [collab.comments]);
 
     const excelPaletteCommands = useMemo(() => [
-        { id: 'save', category: 'File', label: 'Save Workbook', shortcut: 'Ctrl+S', keywords: 'cloud save sync', disabled: !canEdit, onRun: () => saveActiveWorkbook() },
+        { id: 'save', category: 'File', label: 'Sync Now (Cloud & Offline)', shortcut: 'Ctrl+S', keywords: 'cloud save sync offline', disabled: !canEdit, onRun: () => saveActiveWorkbook() },
         { id: 'rename', category: 'File', label: 'Rename Workbook', keywords: 'title name file', disabled: !canEdit, onRun: () => setOpenRenameSignal((n) => n + 1) },
         { id: 'save-as', category: 'File', label: 'Save As / Save a Copy', shortcut: 'Ctrl+Shift+S', keywords: 'copy duplicate folder download', onRun: () => setShowSaveAsModal(true) },
         { id: 'revisions', category: 'File', label: 'Open Version History Sidebar', keywords: 'version history revisions restore compare', onRun: () => handleOpenRevisions(false) },
@@ -4447,14 +4799,19 @@ function LabSheetsWorkspaceInner() {
                 isDriveFile={Boolean(activeTab?.isDriveFile)}
                 mediaDocId={activeTab?.mediaDocId || null}
                 isDirty={Boolean(activeTab?.isDirty)}
-                autoSaveEnabled={Boolean(activeTab?.autoSaveEnabled)}
-                onToggleAutoSave={handleToggleAutoSave}
+                lastSavedAt={lastSavedAt}
+                offlineSavedLocal={offlineSavedLocal}
                 openRenameSignal={openRenameSignal}
                 onOpenSaveAs={() => setShowSaveAsModal(true)}
                 onOpenCommandPalette={() => setShowCommandPalette(true)}
                 saving={saving}
                 syncStatus={collab.syncStatus}
                 isOnline={collab.isOnline}
+                onRetrySync={() => {
+                    lastFailedSaveSigRef.current = '';
+                    collab.retrySync();
+                    saveActiveWorkbook({ silent: false });
+                }}
                 offlineDraftInfo={collab.offlineDraftInfo}
                 onRestoreOfflineDraft={() => {
                     if (collab.offlineDraftInfo?.ops?.length) {
@@ -4533,7 +4890,6 @@ function LabSheetsWorkspaceInner() {
                 onTriggerLocalUpload={() => localFileInputRef.current?.click()}
                 onOpenMediaFiles={() => setShowCloudOpenModal(true)}
                 onOpenGoogleDrive={() => setShowCloudOpenModal(true)}
-                onSave={() => saveActiveWorkbook()}
                 onRename={() => setOpenRenameSignal((n) => n + 1)}
                 onSaveAs={() => setShowSaveAsModal(true)}
                 onMakeCopy={handleMakeCopy}
@@ -5678,7 +6034,7 @@ function LabSheetsWorkspaceInner() {
                                 freezeCols,
                                 headerFooter: activeTab?.headerFooter,
                                 printSettings: activeTab?.printSettings,
-                                autoSaveEnabled: Boolean(enableAutoSave),
+                                autoSaveEnabled: true,
                                 isDirty: false
                             }, { replaceCurrentIfStarter: false });
                         } else {
@@ -5687,7 +6043,7 @@ function LabSheetsWorkspaceInner() {
                                 mediaDocId: null,
                                 title: saved.title || copyTitle,
                                 version: Number(saved.version) || 1,
-                                autoSaveEnabled: Boolean(enableAutoSave),
+                                autoSaveEnabled: true,
                                 isDirty: false
                             });
                         }
@@ -5729,31 +6085,6 @@ function LabSheetsWorkspaceInner() {
                 onClose={() => setShowSaveAsModal(false)}
             />
 
-            <OfficeAutoSavePromptModal
-                isOpen={showAutoSavePrompt}
-                isDark={isDark}
-                appType="excel"
-                defaultTitle={activeTab?.title || 'Untitled Spreadsheet'}
-                isAuthenticated={isAuthenticated}
-                onConfirmAutoSave={async ({ title: nextTitle, destination }) => {
-                    setShowAutoSavePrompt(false);
-                    await saveActiveWorkbook({
-                        titleOverride: nextTitle,
-                        saveToMediaFolder: destination === 'media',
-                        enableAutoSave: true
-                    });
-                }}
-                onKeepManualSave={() => {
-                    setShowAutoSavePrompt(false);
-                    if (activeTab?.id) {
-                        autoSavePromptedTabsRef.current.add(activeTab.id);
-                        updateTab({ autoSaveEnabled: false }, activeTab.id);
-                    }
-                    toast('Manual Save mode active — use Ctrl+S to save');
-                }}
-                onClose={() => setShowAutoSavePrompt(false)}
-            />
-
             <OfficeCommandPaletteModal
                 isOpen={showCommandPalette}
                 isDark={isDark}
@@ -5791,6 +6122,7 @@ function LabSheetsWorkspaceInner() {
                 printSettings={activePrintSettings}
                 onChangePrintSettings={(nextSettings) => handleUpdatePrintSettings(nextSettings)}
                 headerFooter={effectiveHeaderFooter}
+                onChangeHeaderFooter={(nextHf) => handleApplyHeaderFooter(nextHf)}
                 onOpenHeaderFooter={() => {
                     setShowPrintPreview(false);
                     setShowHeaderFooterModal(true);
@@ -5821,6 +6153,7 @@ function LabSheetsWorkspaceInner() {
                     sheets,
                     activeSheetIndex,
                     selectionRange,
+                    formatCell: formatCellDisplayValue,
                     schoolName: schoolContext?.school?.name || schoolContext?.school?.code || 'LabSuite',
                     authorName: [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'Instructor'
                 }}

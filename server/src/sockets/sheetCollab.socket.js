@@ -48,14 +48,15 @@ function registerSheetCollabSocket(io, socket) {
             const docs = await prisma.$queryRawUnsafe(`
                 SELECT "id", "school_id", "created_by"
                 FROM "office_documents"
-                WHERE "id" = $1::uuid AND "is_archived" = FALSE
+                WHERE ("id" = $1::uuid OR "metadata"->>'documentId' = $2) AND "is_archived" = FALSE
                 LIMIT 1
-            `, docId).catch(() => []);
+            `, docId, String(docId)).catch(() => []);
 
             if (docs.length === 0) {
                 socket.emit('sheet:error', { docId, code: 'NOT_FOUND', message: 'Workbook not found' });
                 return;
             }
+            const effectiveDocId = docs[0].id;
 
             const perm = await resolveOfficeDocPermission(docs[0], socket.authenticatedUser || null, shareToken);
             if (!perm) {
@@ -63,11 +64,11 @@ function registerSheetCollabSocket(io, socket) {
                 return;
             }
 
-            const roomName = `sheet-${docId}`;
+            const roomName = `sheet-${effectiveDocId}`;
             socket.join(roomName);
-            socket.joinedSheetIds.add(docId);
+            socket.joinedSheetIds.add(effectiveDocId);
 
-            const room = getRoomMap(docId);
+            const room = getRoomMap(effectiveDocId);
             const authUser = socket.authenticatedUser;
             const userId = authUser?.id || `guest_${socket.id}`;
             const displayName = authUser
@@ -88,7 +89,7 @@ function registerSheetCollabSocket(io, socket) {
                 joinedAt: Date.now()
             });
 
-            emitPresence(io, docId);
+            emitPresence(io, effectiveDocId);
         } catch (err) {
             console.warn('[SheetCollab] join error:', err.message);
         }
@@ -102,7 +103,7 @@ function registerSheetCollabSocket(io, socket) {
         const room = sheetRooms.get(docId);
         if (room && room.delete(socket.id)) {
             if (room.size === 0) sheetRooms.delete(docId);
-            emitPresence(io, docId);
+            emitPresence(io, effectiveDocId);
         }
     });
 
@@ -172,7 +173,7 @@ function registerSheetCollabSocket(io, socket) {
             const room = sheetRooms.get(docId);
             if (room && room.delete(socket.id)) {
                 if (room.size === 0) sheetRooms.delete(docId);
-                emitPresence(io, docId);
+                emitPresence(io, effectiveDocId);
             }
         }
         socket.joinedSheetIds.clear();

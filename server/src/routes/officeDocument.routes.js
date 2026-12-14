@@ -335,7 +335,7 @@ async function buildExcelJsBuffer(sheets = [], options = {}) {
         const pendingMerges = [];
 
         Object.entries(cells).forEach(([rawKey, cellData]) => {
-            if (!cellData || cellData.mergedInto) return;
+            if (!cellData || cellData.mergedInto || cellData.isMergedChild) return;
             const key = String(rawKey).toUpperCase().replace(/\$/g, '');
             if (!/^[A-Z]+[0-9]+$/.test(key)) return;
 
@@ -388,7 +388,7 @@ async function buildExcelJsBuffer(sheets = [], options = {}) {
                 if (Object.keys(borderObj).length > 0) cell.border = borderObj;
             }
 
-            const effectiveFmt = cellData.format || cellData.formatType;
+            const effectiveFmt = cellData.format || cellData.formatType || cellData.numFormat;
             if (effectiveFmt === 'inr' || effectiveFmt === 'currency') {
                 const curCode = String(cellData.currency || defaultCurrency || 'INR').toUpperCase();
                 cell.numFmt = CURRENCY_NUMFMT_MAP[curCode] || `${curCode} #,##0.00`;
@@ -427,6 +427,224 @@ async function canAccessStandardDoc(standardDoc, user) {
         select: { id: true }
     }).catch(() => null);
     return Boolean(share);
+}
+
+async function canEditStandardDoc(standardDoc, user) {
+    if (!user || !standardDoc) return false;
+    if (standardDoc.uploadedById === user.id) return true;
+    if (standardDoc.schoolId === user.schoolId && ['admin', 'principal'].includes(String(user.role || '').toLowerCase())) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Parses a standard CloudVault Document buffer into canonical Office editor content
+ * (`excel`, `presentation`, or `word`) without mutating database state.
+ */
+async function parseStandardDocIntoContent(standardDoc) {
+    const ext = String(standardDoc.fileType || path.extname(standardDoc.name || '')).replace(/^\./, '').toLowerCase();
+    const cleanTitle = (standardDoc.name || 'Document').replace(/\.[^/.]+$/, '');
+    const buffer = await readStandardDocumentBuffer(standardDoc);
+
+    if (!buffer) {
+        return { error: 'Document file bytes could not be located on storage', ext, cleanTitle };
+    }
+
+    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+        const parsedContent = parseSpreadsheetBufferToSheets(buffer);
+        return { docType: 'excel', cleanTitle, content: parsedContent, ext };
+    }
+
+    if (['pptx', 'ppt'].includes(ext)) {
+        let parsedDeck;
+        try {
+            parsedDeck = await parsePptxBuffer(buffer);
+        } catch {
+            try {
+                const asJson = JSON.parse(buffer.toString('utf8'));
+                parsedDeck = { slides: asJson.slides || [] };
+            } catch {
+                parsedDeck = { slides: [] };
+            }
+        }
+        return {
+            docType: 'presentation',
+            cleanTitle,
+            ext,
+            content: { activeSlide: 0, slides: parsedDeck.slides }
+        };
+    }
+
+    let html = '';
+    let plainText = '';
+    if (ext === 'docx' || ext === 'doc' || (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
+        const [htmlRes, textRes] = await Promise.all([
+            mammoth.convertToHtml({ buffer }),
+            mammoth.extractRawText({ buffer })
+        ]);
+        html = htmlRes.value || '';
+        plainText = textRes.value || '';
+    } else if (ext === 'html' || ext === 'htm') {
+        html = buffer.toString('utf8');
+        plainText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    } else {
+        plainText = buffer.toString('utf8');
+        html = plainText
+            .split(/\n{2,}/)
+            .map(p => `<p>${p.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`)
+            .join('');
+    }
+
+    return {
+        docType: 'word',
+        cleanTitle,
+        ext,
+        content: {
+            html: html || `<p>${plainText}</p>`,
+            plainText,
+            wordCount: plainText ? plainText.trim().split(/\s+/).length : 0
+        }
+    };
+}
+
+/**
+ * Resolves (and optionally atomically provisions) the linked office_documents row
+ * for a CloudVault Document ID (`documents.id`) so edits/saves never hit 404.
+ */
+async function resolveOrProvisionOfficeDocFromStandardId(standardDocId, req, { allowCreate = true } = {}) {
+    const standardDoc = await prisma.document.findUnique({ where: { id: standardDocId } }).catch(() => null);
+    if (!standardDoc || standardDoc.deletedAt) {
+        return null;
+    }
+
+    const allowed = await canAccessStandardDoc(standardDoc, req.user);
+    if (!allowed) {
+        return { status: req.user ? 403 : 401, message: 'You do not have permission to access this file' };
+    }
+
+    await ensureOfficeCollabSchema();
+
+    const linkedExisting = await prisma.$queryRawUnsafe(`
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
+               "metadata", COALESCE("version", 1) AS "version", "is_archived", "updated_at"
+        FROM "office_documents"
+        WHERE "metadata"->>'documentId' = $1 AND "is_archived" = FALSE
+        LIMIT 1
+    `, standardDoc.id).catch(() => []);
+
+    if (linkedExisting.length > 0) {
+        const perm = await resolveOfficeDocPermission(linkedExisting[0], req.user, req);
+        if (!perm) {
+            return { status: req.user ? 403 : 401, message: 'You do not have permission to access this file' };
+        }
+        return { officeDoc: linkedExisting[0], standardDoc, permission: perm, createdNew: false };
+    }
+
+    const canEditStd = await canEditStandardDoc(standardDoc, req.user);
+    const parsed = await parseStandardDocIntoContent(standardDoc);
+    if (parsed.error) {
+        if (!allowCreate || !canEditStd) {
+            return { status: 404, message: parsed.error };
+        }
+        // Fallback minimal content when unlinked binary bytes are unavailable during a save repair
+        const ext = parsed.ext;
+        const fallbackDocType = ['xlsx', 'xls', 'csv'].includes(ext)
+            ? 'excel'
+            : ['pptx', 'ppt'].includes(ext)
+                ? 'presentation'
+                : 'word';
+        parsed.docType = fallbackDocType;
+        parsed.content = fallbackDocType === 'excel'
+            ? { activeSheet: 0, sheets: [{ id: 'sheet_1', name: 'Sheet1', rows: 1000, cols: 26, cells: {} }] }
+            : fallbackDocType === 'presentation'
+                ? { activeSlide: 0, slides: [] }
+                : { html: '<p></p>', plainText: '', wordCount: 0 };
+        delete parsed.error;
+    }
+
+    if (!allowCreate || !canEditStd) {
+        return {
+            officeDoc: null,
+            standardDoc,
+            permission: canEditStd ? 'edit' : 'view',
+            parsed
+        };
+    }
+
+    const ownerId = standardDoc.uploadedById || req.user?.id;
+    const targetSchoolId = standardDoc.schoolId || req.user?.schoolId;
+    if (!ownerId || !targetSchoolId) {
+        return { officeDoc: null, standardDoc, permission: 'view', parsed };
+    }
+
+    const provisioned = await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1))`, String(standardDoc.id));
+        const again = await tx.$queryRawUnsafe(`
+            SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
+                   "metadata", COALESCE("version", 1) AS "version", "is_archived", "updated_at"
+            FROM "office_documents"
+            WHERE "metadata"->>'documentId' = $1 AND "is_archived" = FALSE
+            LIMIT 1
+        `, standardDoc.id);
+        if (again.length > 0) {
+            return { row: again[0], createdNew: false };
+        }
+
+        const initialMeta = {
+            documentId: standardDoc.id,
+            fileUrl: standardDoc.url || null
+        };
+        const inserted = await tx.$queryRawUnsafe(`
+            INSERT INTO "office_documents" (
+                "id", "school_id", "created_by", "title", "doc_type", "current_content",
+                "metadata", "version", "created_at", "updated_at"
+            ) VALUES (
+                gen_random_uuid(), $1::uuid, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, 1, NOW(), NOW()
+            )
+            RETURNING "id", "school_id", "created_by", "title", "doc_type", "current_content",
+                      "metadata", "version", "is_archived", "updated_at"
+        `,
+            targetSchoolId,
+            ownerId,
+            parsed.cleanTitle,
+            parsed.docType,
+            JSON.stringify(parsed.content || {}),
+            JSON.stringify(initialMeta)
+        );
+
+        const authorInfo = resolveAuthorInfo(req);
+        await tx.$queryRawUnsafe(`
+            INSERT INTO "office_document_revisions" (
+                "id", "document_id", "author_id", "version_number", "version_name",
+                "is_named", "is_auto", "author_name", "author_color",
+                "collaborator_ids", "diff_meta", "snapshot", "change_summary", "created_at"
+            ) VALUES (
+                gen_random_uuid(), $1::uuid, $2::uuid, 1, 'Imported from CloudVault',
+                FALSE, TRUE, $3, $4,
+                $5::jsonb, $6::jsonb, $7::jsonb, 'Linked CloudVault file', NOW()
+            )
+        `,
+            inserted[0].id,
+            req.user?.id || ownerId,
+            authorInfo.authorName,
+            authorInfo.authorColor,
+            JSON.stringify([{ id: authorInfo.authorId, name: authorInfo.authorName, color: authorInfo.authorColor, count: 1 }]),
+            JSON.stringify({ summary: 'Linked CloudVault file', stats: { added: 1, updated: 0, deleted: 0, formulas: 0, totalChanged: 1 }, authors: [{ id: authorInfo.authorId, name: authorInfo.authorName, color: authorInfo.authorColor, count: 1 }] }),
+            JSON.stringify(parsed.content || {})
+        ).catch(() => {});
+
+        return { row: inserted[0], createdNew: true };
+    });
+
+    const perm = await resolveOfficeDocPermission(provisioned.row, req.user, req);
+    return {
+        officeDoc: provisioned.row,
+        standardDoc,
+        permission: perm || 'edit',
+        createdNew: provisioned.createdNew,
+        parsed
+    };
 }
 
 /**
@@ -1135,9 +1353,12 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
 
     let existingDoc = null;
     if (!createCopy && documentId) {
-        existingDoc = await prisma.document.findFirst({
-            where: { id: documentId, schoolId, uploadedById: userId }
+        const candidate = await prisma.document.findFirst({
+            where: { id: documentId, schoolId, deletedAt: null }
         }).catch(() => null);
+        if (candidate && (await canEditStandardDoc(candidate, req.user))) {
+            existingDoc = candidate;
+        }
     }
     if (!createCopy && !existingDoc && targetSubfolder?.id) {
         existingDoc = await prisma.document.findFirst({
@@ -1163,8 +1384,10 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
     } else if (normalizedType === 'excel') {
         fileBuffer = await buildExcelJsBuffer(content?.sheets || [], {
             title: cleanTitle,
-            freezeHeader: content?.freezeHeader,
-            freezeCol: content?.freezeCol,
+            freezeRows: content?.freezeRows,
+            freezeCols: content?.freezeCols,
+            freezeHeader: content?.freezeHeader || Number(content?.freezeRows) > 0,
+            freezeCol: content?.freezeCol || Number(content?.freezeCols) > 0,
             printSettings: content?.printSettings,
             headerFooter: content?.headerFooter
         });
@@ -1234,6 +1457,11 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
         }
 
         if (existingDocs.length > 0 && (await resolveOfficeDocPermission(existingDocs[0], req.user, req)) === 'edit') {
+            const mergedMeta = {
+                ...(existingDocs[0].metadata && typeof existingDocs[0].metadata === 'object' ? existingDocs[0].metadata : {}),
+                documentId: document.id,
+                fileUrl: finalUrl
+            };
             const upd = await prisma.$queryRawUnsafe(`
                 UPDATE "office_documents" SET
                     "title" = $1,
@@ -1241,8 +1469,8 @@ router.post('/save-to-media-files', authenticate, upload.single('file'), asyncHa
                     "metadata" = $3::jsonb,
                     "updated_at" = NOW()
                 WHERE "id" = $4::uuid
-                RETURNING "id", "title", "doc_type", "current_content", "updated_at"
-            `, cleanTitle, JSON.stringify(content || {}), JSON.stringify({ documentId: document.id, fileUrl: finalUrl }), existingDocs[0].id);
+                RETURNING "id", "title", "doc_type", "current_content", "metadata", COALESCE("version", 1) AS "version", "updated_at"
+            `, cleanTitle, JSON.stringify(content || {}), JSON.stringify(mergedMeta), existingDocs[0].id);
             officeDoc = upd[0];
         } else {
             const ins = await prisma.$queryRawUnsafe(`
@@ -1583,7 +1811,8 @@ router.get('/:id/download-parsed', optionalAuth, asyncHandler(async (req, res) =
 
     // 1. Check office_documents directly
     const officeRows = await prisma.$queryRawUnsafe(`
-        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content", "metadata", "updated_at"
+        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content", "metadata",
+               COALESCE("version", 1) AS "version", "updated_at"
         FROM "office_documents"
         WHERE "id" = $1::uuid
     `, docId).catch(() => []);
@@ -1601,113 +1830,51 @@ router.get('/:id/download-parsed', optionalAuth, asyncHandler(async (req, res) =
                 mediaDocId: doc.metadata?.documentId || null,
                 title: doc.title,
                 docType: doc.doc_type,
+                version: Number(doc.version) || 1,
+                updated_at: doc.updated_at,
                 permission: perm,
                 content: doc.current_content || {}
             }
         });
     }
 
-    // 2. Fallback: Load standard CloudVault Document & parse its actual file content
-    const standardDoc = await prisma.document.findUnique({ where: { id: docId } });
-    if (!standardDoc || standardDoc.deletedAt) {
+    // 2. Fallback: Load standard CloudVault Document, find or provision its linked office_documents record
+    const resolved = await resolveOrProvisionOfficeDocFromStandardId(docId, req, { allowCreate: true });
+    if (!resolved) {
         return res.status(404).json({ success: false, message: 'Document not found' });
     }
-
-    const allowed = await canAccessStandardDoc(standardDoc, req.user);
-    if (!allowed) {
-        return res.status(403).json({ success: false, message: 'You do not have permission to access this file' });
+    if (resolved.status) {
+        return res.status(resolved.status).json({ success: false, message: resolved.message });
     }
-
-    // Also see if an office_document links to this standardDoc id in metadata
-    const linkedOffice = await prisma.$queryRawUnsafe(`
-        SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content"
-        FROM "office_documents"
-        WHERE "metadata"->>'documentId' = $1 AND "is_archived" = FALSE
-        LIMIT 1
-    `, standardDoc.id).catch(() => []);
-
-    if (linkedOffice.length > 0 && (await resolveOfficeDocPermission(linkedOffice[0], req.user, req))) {
+    if (resolved.officeDoc) {
+        const doc = resolved.officeDoc;
         return res.json({
             success: true,
             data: {
-                officeDocId: linkedOffice[0].id,
-                mediaDocId: standardDoc.id,
-                title: linkedOffice[0].title || standardDoc.name.replace(/\.[^/.]+$/, ''),
-                docType: linkedOffice[0].doc_type,
-                content: linkedOffice[0].current_content || {}
+                officeDocId: doc.id,
+                mediaDocId: resolved.standardDoc.id,
+                title: doc.title || resolved.standardDoc.name.replace(/\.[^/.]+$/, ''),
+                docType: doc.doc_type,
+                version: Number(doc.version) || 1,
+                updated_at: doc.updated_at,
+                permission: resolved.permission || 'edit',
+                content: doc.current_content || {}
             }
         });
     }
 
-    const ext = String(standardDoc.fileType || path.extname(standardDoc.name || '')).replace(/^\./, '').toLowerCase();
-    const cleanTitle = (standardDoc.name || 'Document').replace(/\.[^/.]+$/, '');
-    const buffer = await readStandardDocumentBuffer(standardDoc);
-
-    if (!buffer) {
-        return res.status(404).json({ success: false, message: 'Document file bytes could not be located on storage' });
-    }
-
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
-        const parsedContent = parseSpreadsheetBufferToSheets(buffer);
-        return res.json({
-            success: true,
-            data: { officeDocId: null, mediaDocId: standardDoc.id, title: cleanTitle, docType: 'excel', content: parsedContent }
-        });
-    }
-
-    if (['pptx', 'ppt'].includes(ext)) {
-        let parsedDeck;
-        try {
-            parsedDeck = await parsePptxBuffer(buffer);
-        } catch {
-            const asJson = JSON.parse(buffer.toString('utf8'));
-            parsedDeck = { slides: asJson.slides || [] };
-        }
-        return res.json({
-            success: true,
-            data: {
-                officeDocId: null,
-                mediaDocId: standardDoc.id,
-                title: cleanTitle,
-                docType: 'presentation',
-                content: { activeSlide: 0, slides: parsedDeck.slides }
-            }
-        });
-    }
-
-    // Word / HTML / TXT / JSON fallback
-    let html = '';
-    let plainText = '';
-    if (ext === 'docx' || ext === 'doc' || (buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b)) {
-        const [htmlRes, textRes] = await Promise.all([
-            mammoth.convertToHtml({ buffer }),
-            mammoth.extractRawText({ buffer })
-        ]);
-        html = htmlRes.value || '';
-        plainText = textRes.value || '';
-    } else if (ext === 'html' || ext === 'htm') {
-        html = buffer.toString('utf8');
-        plainText = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    } else {
-        plainText = buffer.toString('utf8');
-        html = plainText
-            .split(/\n{2,}/)
-            .map(p => `<p>${p.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>')}</p>`)
-            .join('');
-    }
-
+    // View-only standard document without pre-existing office link
     return res.json({
         success: true,
         data: {
             officeDocId: null,
-            mediaDocId: standardDoc.id,
-            title: cleanTitle,
-            docType: 'word',
-            content: {
-                html: html || `<p>${plainText}</p>`,
-                plainText,
-                wordCount: plainText ? plainText.trim().split(/\s+/).length : 0
-            }
+            mediaDocId: resolved.standardDoc.id,
+            title: resolved.parsed?.cleanTitle || (resolved.standardDoc.name || 'Document').replace(/\.[^/.]+$/, ''),
+            docType: resolved.parsed?.docType || 'word',
+            version: 1,
+            updated_at: resolved.standardDoc.updatedAt,
+            permission: resolved.permission || 'view',
+            content: resolved.parsed?.content || {}
         }
     });
 }));
@@ -2285,27 +2452,47 @@ router.post('/', authenticate, asyncHandler(async (req, res) => {
  * @desc    Save / Auto-save Document Content & Title (owner, collaborator, or public edit link)
  */
 router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
-    const docId = req.params.id;
+    const requestedId = req.params.id;
     const title = req.body.title;
     const content = req.body.content ?? req.body.current_content;
     const metadata = req.body.metadata;
 
     await ensureOfficeCollabSchema();
 
-    const existing = await prisma.$queryRawUnsafe(`
+    let existing = await prisma.$queryRawUnsafe(`
         SELECT "id", "school_id", "created_by", "doc_type", "metadata", "current_content", COALESCE("version", 1) AS "version"
         FROM "office_documents" WHERE "id" = $1::uuid
-    `, docId);
+    `, requestedId).catch(() => []);
 
+    let resolvedStandardDoc = null;
     if (existing.length === 0) {
-        return res.status(404).json({ success: false, message: 'Document not found' });
+        const resolved = await resolveOrProvisionOfficeDocFromStandardId(requestedId, req, { allowCreate: true });
+        if (!resolved) {
+            return res.status(404).json({ success: false, message: 'Document not found' });
+        }
+        if (resolved.status) {
+            return res.status(resolved.status).json({ success: false, message: resolved.message });
+        }
+        if (!resolved.officeDoc) {
+            return res.status(403).json({ success: false, message: 'You have view-only access to this document' });
+        }
+        existing = [resolved.officeDoc];
+        resolvedStandardDoc = resolved.standardDoc;
     }
+
+    const docId = existing[0].id;
     const perm = await resolveOfficeDocPermission(existing[0], req.user, req);
     if (perm !== 'edit') {
         return res.status(perm || req.user ? 403 : 401).json({ success: false, message: 'You have view-only access to this document' });
     }
 
     const cleanTitle = typeof title === 'string' && title.trim() ? title.trim() : null;
+    const mergedMetadata = metadata && typeof metadata === 'object'
+        ? {
+            ...(existing[0].metadata && typeof existing[0].metadata === 'object' ? existing[0].metadata : {}),
+            ...metadata
+        }
+        : null;
     const updated = await prisma.$queryRawUnsafe(`
         UPDATE "office_documents" SET
             "title" = COALESCE($1, "title"),
@@ -2318,22 +2505,22 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
     `,
         cleanTitle,
         content ? JSON.stringify(content) : null,
-        metadata ? JSON.stringify(metadata) : null,
+        mergedMetadata ? JSON.stringify(mergedMetadata) : null,
         docId
     );
 
     // Keep linked CloudVault Media document name synchronized on rename
-    if (cleanTitle) {
-        const meta = existing[0].metadata && typeof existing[0].metadata === 'object' ? existing[0].metadata : {};
-        const linkedMediaDocId = req.body.mediaDocId || meta.documentId;
-        if (linkedMediaDocId) {
-            const docType = String(existing[0].doc_type || '').toLowerCase();
-            const ext = docType === 'excel' ? 'xlsx' : docType === 'presentation' ? 'pptx' : 'docx';
-            await prisma.document.updateMany({
-                where: { id: linkedMediaDocId, schoolId: existing[0].school_id },
-                data: { name: `${cleanTitle}.${ext}`, updatedAt: new Date() }
-            }).catch(() => {});
-        }
+    const meta = (mergedMetadata || existing[0].metadata) && typeof (mergedMetadata || existing[0].metadata) === 'object'
+        ? (mergedMetadata || existing[0].metadata)
+        : {};
+    const linkedMediaDocId = req.body.mediaDocId || meta.documentId || resolvedStandardDoc?.id || null;
+    if (cleanTitle && linkedMediaDocId) {
+        const docType = String(existing[0].doc_type || '').toLowerCase();
+        const ext = docType === 'excel' ? 'xlsx' : docType === 'presentation' ? 'pptx' : 'docx';
+        await prisma.document.updateMany({
+            where: { id: linkedMediaDocId, schoolId: existing[0].school_id },
+            data: { name: `${cleanTitle}.${ext}`, updatedAt: new Date() }
+        }).catch(() => {});
     }
 
     const authorInfo = resolveAuthorInfo(req);
@@ -2359,7 +2546,14 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
         });
     }
 
-    res.json({ success: true, data: { ...updated[0], version: Number(updated[0].version) || 1 } });
+    res.json({
+        success: true,
+        data: {
+            ...updated[0],
+            mediaDocId: linkedMediaDocId,
+            version: Number(updated[0].version) || 1
+        }
+    });
 }));
 
 /**
@@ -2367,15 +2561,37 @@ router.put('/:id', optionalAuth, asyncHandler(async (req, res) => {
  * @desc    Incremental collaborative delta patch with optimistic concurrency & Socket.IO broadcast
  */
 router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
-    const docId = req.params.id;
+    const requestedId = req.params.id;
     const { baseVersion = null, title = null, sheetPatches = [], clientOpId = null } = req.body || {};
 
     await ensureOfficeCollabSchema();
 
+    let effectiveDocId = requestedId;
+    let resolvedMediaDocId = null;
+    const directCheck = await prisma.$queryRawUnsafe(
+        `SELECT "id" FROM "office_documents" WHERE "id" = $1::uuid AND "is_archived" = FALSE LIMIT 1`,
+        requestedId
+    ).catch(() => []);
+    if (directCheck.length === 0) {
+        const resolved = await resolveOrProvisionOfficeDocFromStandardId(requestedId, req, { allowCreate: true });
+        if (!resolved) {
+            return res.status(404).json({ success: false, message: 'Document not found' });
+        }
+        if (resolved.status) {
+            return res.status(resolved.status).json({ success: false, message: resolved.message });
+        }
+        if (!resolved.officeDoc) {
+            return res.status(403).json({ success: false, message: 'You have view-only access to this workbook' });
+        }
+        effectiveDocId = resolved.officeDoc.id;
+        resolvedMediaDocId = resolved.standardDoc?.id || null;
+    }
+
+    const docId = effectiveDocId;
     const result = await prisma.$transaction(async (tx) => {
         const rows = await tx.$queryRawUnsafe(`
             SELECT "id", "school_id", "created_by", "title", "doc_type", "current_content",
-                   COALESCE("version", 1) AS "version"
+                   "metadata", COALESCE("version", 1) AS "version"
             FROM "office_documents"
             WHERE "id" = $1::uuid AND "is_archived" = FALSE
             FOR UPDATE
@@ -2435,6 +2651,7 @@ router.patch('/:id/cells', optionalAuth, asyncHandler(async (req, res) => {
                 success: true,
                 data: {
                     id: updated[0].id,
+                    mediaDocId: resolvedMediaDocId || doc.metadata?.documentId || null,
                     title: updated[0].title,
                     version: Number(updated[0].version) || (currentVersion + 1),
                     updated_at: updated[0].updated_at

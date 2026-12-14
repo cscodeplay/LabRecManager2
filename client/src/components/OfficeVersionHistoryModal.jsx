@@ -727,10 +727,10 @@ export default function OfficeVersionHistorySidebar({
                     <div className={`p-3.5 rounded-xl border space-y-2 ${isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
                         <div className="flex items-center gap-2 font-bold text-indigo-500">
                             <Cloud size={15} />
-                            <span>Local Draft Session</span>
+                            <span>Local &amp; Offline Sync Active</span>
                         </div>
                         <p className="text-[11px] opacity-75 leading-relaxed">
-                            Save this workbook to Cloud Storage to record permanent collaborator checkpoints, named milestones, cell-level diffs, and cross-session restore points.
+                            Edits are safely stored on this device and automatically sync to Cloud Storage to record permanent collaborator checkpoints, named milestones, and cell-level restore points.
                         </p>
                         {isAuthenticated && canEdit && onSaveToCloud && (
                             <button
@@ -738,7 +738,7 @@ export default function OfficeVersionHistorySidebar({
                                 onClick={onSaveToCloud}
                                 className="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs transition"
                             >
-                                Save Workbook to Cloud
+                                Sync Workbook Now
                             </button>
                         )}
                     </div>
@@ -838,9 +838,9 @@ export default function OfficeVersionHistorySidebar({
                             <div className={`p-4 rounded-xl border text-xs space-y-2.5 text-center ${
                                 isDark ? 'border-slate-800 bg-slate-900/60 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'
                             }`}>
-                                <div className="font-semibold">Unsaved Local Workbook</div>
+                                <div className="font-semibold">Local Offline Session</div>
                                 <div className="text-[11px] opacity-75 leading-relaxed">
-                                    Save this file to Cloud to start tracking collaborator edits and version snapshots.
+                                    Your edits are preserved locally. Sync to Cloud to record collaborator history and version checkpoints.
                                 </div>
                                 {canEdit && isAuthenticated && onSaveToCloud && (
                                     <button
@@ -848,7 +848,7 @@ export default function OfficeVersionHistorySidebar({
                                         onClick={onSaveToCloud}
                                         className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition"
                                     >
-                                        Save to Cloud
+                                        Sync Now
                                     </button>
                                 )}
                             </div>

@@ -36,10 +36,12 @@ const {
     OFFICE_INTEL_COMMAND_CATALOG,
     formatAssistantMessageForCopy,
     normalizeOfficeIntelActionPlan,
-    buildChartDataFromCells
+    buildChartDataFromCells,
+    createWorkbookTabRecord
 } = await import('../src/app/documents/excel-editor/utils/sheetHelpers.js');
 const { executeOfficeIntelPlan } = await import('../src/app/documents/excel-editor/utils/officeIntelExecutor.js');
 const {
+    createDefaultPrintSettings,
     resolveEffectiveMarginsMm,
     getPaperDimensionsPx,
     normalizeHeaderFooterConfig,
@@ -47,6 +49,10 @@ const {
     resolveHeaderFooterToken,
     computeSheetPrintPages
 } = await import('../src/lib/officePrintShareUtils.js');
+const {
+    shouldRestoreOfflineDraft,
+    sanitizeCachedWorkbookTab
+} = await import('../src/lib/officeOfflineStore.js');
 
 test('excelFormulaEngine: ignores blank cells in MIN/MAX/AVERAGE/COUNT and whole col/row ranges', () => {
     const cells = {
@@ -485,4 +491,97 @@ test('officePrintShareUtils: normalizes legacy/sheet H/F and resolves File, Path
     assert.ok(rendered.includes('/Grade12/Term1'));
     assert.ok(rendered.includes('4/5'));
     assert.ok(rendered.includes('2026-10-05'));
+});
+
+test('officePrintShareUtils: keeps default Excel scale at 100% and never rescales on manual break changes', () => {
+    const def = createDefaultPrintSettings('excel');
+    assert.equal(def.scaleMode, 'actual');
+    assert.equal(def.scaleExplicit, false);
+
+    const cells = {};
+    for (let c = 0; c < 18; c++) {
+        const colL = String.fromCharCode(65 + c);
+        cells[`${colL}1`] = { val: `Col ${colL}` };
+        cells[`${colL}2`] = { val: c + 1 };
+    }
+
+    // Legacy cached fitCols without scaleExplicit must stay 100% readable across pages
+    const legacyPlan = computeSheetPrintPages({ name: 'Wide', cells }, {
+        pageSize: 'A4',
+        orientation: 'landscape',
+        margins: 'normal',
+        scaleMode: 'fitCols',
+        scaleExplicit: false
+    });
+    assert.equal(legacyPlan.effectiveScale, 1);
+    assert.ok(legacyPlan.totalPages >= 2);
+
+    // Inserting/moving manual break splits pages without changing scale
+    const withBreak = computeSheetPrintPages({
+        name: 'Wide',
+        cells,
+        pageBreaks: { cols: [4], rows: [] }
+    }, { ...def, pageSize: 'A4', orientation: 'landscape' });
+    assert.equal(withBreak.effectiveScale, 1);
+    assert.equal(withBreak.pages[0].colEnd, 3);
+
+    // Explicit fitCols scales down onto 1 column chunk
+    const explicitFit = computeSheetPrintPages({ name: 'Wide', cells }, {
+        pageSize: 'A4',
+        orientation: 'landscape',
+        scaleMode: 'fitCols',
+        scaleExplicit: true
+    });
+    assert.ok(explicitFit.effectiveScale < 1);
+    assert.equal(explicitFit.colChunks.length, 1);
+});
+
+test('officeOfflineStore & sheetHelpers: sanitizes cached CloudVault docId loop and restores newer offline drafts', () => {
+    const staleCached = sanitizeCachedWorkbookTab({
+        id: 'tab_studentdata',
+        docId: 'std-doc-123',
+        mediaDocId: 'std-doc-123',
+        title: 'studentdata'
+    });
+    assert.equal(staleCached.docId, null);
+    assert.equal(staleCached.mediaDocId, 'std-doc-123');
+
+    const legitimateLinked = sanitizeCachedWorkbookTab({
+        id: 'tab_linked',
+        docId: 'office-doc-456',
+        mediaDocId: 'std-doc-123',
+        title: 'studentdata'
+    });
+    assert.equal(legitimateLinked.docId, 'office-doc-456');
+
+    const tabRec = createWorkbookTabRecord({ title: 'Always Synced', docId: null });
+    assert.equal(tabRec.autoSaveEnabled, true);
+
+    assert.equal(
+        shouldRestoreOfflineDraft({
+            pendingSync: true,
+            content: { sheets: [{ name: 'Sheet1', cells: {} }] },
+            updatedAt: 5000,
+            lastSyncedAt: 1000
+        }, 4000),
+        true
+    );
+    assert.equal(
+        shouldRestoreOfflineDraft({
+            pendingSync: true,
+            content: { sheets: [{ name: 'Sheet1', cells: {} }] },
+            updatedAt: 3000,
+            lastSyncedAt: 1000
+        }, 4000),
+        false
+    );
+    assert.equal(
+        shouldRestoreOfflineDraft({
+            pendingSync: false,
+            content: { sheets: [{ name: 'Sheet1', cells: {} }] },
+            updatedAt: 5000,
+            lastSyncedAt: 1000
+        }, 4000),
+        false
+    );
 });

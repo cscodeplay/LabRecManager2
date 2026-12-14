@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import {
-    Sparkles, Save, Download, Share2, MessageSquare, Clock,
+    Sparkles, Download, Share2, MessageSquare, Clock,
     Database, BarChart2, Copy, Globe, Lock,
     Sun, Moon, ChevronDown, Printer, FileSpreadsheet, FileText, Search,
     Camera, Check, Cloud
@@ -29,14 +29,15 @@ export default function WorkbookHeaderBar({
     isDriveFile,
     mediaDocId,
     isDirty,
-    autoSaveEnabled,
-    onToggleAutoSave,
+    lastSavedAt = null,
+    offlineSavedLocal = false,
     openRenameSignal,
     onOpenSaveAs,
     onOpenCommandPalette,
     saving,
     syncStatus,
     isOnline,
+    onRetrySync,
     offlineDraftInfo,
     onRestoreOfflineDraft,
     onDismissOfflineDraft,
@@ -56,7 +57,6 @@ export default function WorkbookHeaderBar({
     onToggleLabIntel,
     showChartBuilder,
     onToggleChartBuilder,
-    onSave,
     onExportXlsx,
     onExportCsv,
     onOpenPrintPreview,
@@ -109,11 +109,13 @@ export default function WorkbookHeaderBar({
                     saving={saving}
                     syncStatus={syncStatus}
                     isOnline={isOnline}
-                    autoSaveEnabled={autoSaveEnabled}
+                    canCloudSync={isAuthenticated || Boolean(shareToken)}
+                    offlineSavedLocal={offlineSavedLocal}
+                    lastSavedAt={lastSavedAt}
                     openRenameSignal={openRenameSignal}
                     onTitleDraftChange={onTitleChange}
                     onCommitRename={onCommitRename}
-                    onToggleAutoSave={onToggleAutoSave}
+                    onRetrySync={onRetrySync}
                     onOpenSaveAs={onOpenSaveAs}
                     onOpenVersionHistory={hasDocId && isAuthenticated ? onOpenRevisions : undefined}
                 />
@@ -193,19 +195,6 @@ export default function WorkbookHeaderBar({
                             </span>
                         )}
                     </div>
-                )}
-
-                {canEdit && (
-                    <button
-                        type="button"
-                        onClick={onSave}
-                        disabled={saving}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-                        title="Save workbook (Ctrl/Cmd+S)"
-                    >
-                        <Save size={13} />
-                        <span className="hidden sm:inline">{saving ? 'Saving...' : 'Save'}</span>
-                    </button>
                 )}
 
                 {hasDocId && (
